@@ -298,26 +298,36 @@ export class LocalService {
         : defaultRuntimes());
       // 持久事件同时送给管理窗口、外部渠道（从外部建的任务的进度、审批处理结果）、
       // 任务图调度器（推进下游）和验收闸门（交付后核对、审阅）
+      let stage: 'building' | 'desktop_only' | 'open' = 'building';
+      const early: PersistentEvent[] = [];
       const publish = (events: PersistentEvent[]) => {
+        // 要听事件的还没都建好：不许发。用例里直接抛错；真发生了先存着，建好以后补，不让服务起不来，也不悄悄丢（独立审查 2026-12-24 第 1 条）
+        if (stage === 'building') {
+          const problem = `events before services are built: ${events.map((e) => e.type).join(', ')}`;
+          if (process.env.PALDOCK_STRICT_EVENTS === '1') throw new Error(problem);
+          log(problem);
+          return void early.push(...events);
+        }
         service.broadcast(events);
+        if (stage === 'desktop_only') return;
         oldRuns.onEvents(events);
         service.channels.onEvents(events);
         service.scheduler.onEvents(events);
         service.gate.onEvents(events);
         service.coordinator.onEvents(events);
         service.approvals.onEvents(events);
-        service.delivery?.onEvents(events);
-        service.todos?.onEvents(events);
-        service.preferences?.onEvents(events);
-        service.memory?.onEvents(events);
-        service.stopper?.onEvents(events);
-        service.kickoff?.onEvents(events);
-        service.hosted?.onEvents(events);
-        service.outputs?.onEvents(events);
-        service.userActions?.onEvents(events);
-        service.mentions?.onEvents(events);
-        service.requirementReview?.onEvents(events);
-        service.steward?.onEvents(events);
+        service.delivery.onEvents(events);
+        service.todos.onEvents(events);
+        service.preferences.onEvents(events);
+        service.memory.onEvents(events);
+        service.stopper.onEvents(events);
+        service.kickoff.onEvents(events);
+        service.hosted.onEvents(events);
+        service.outputs.onEvents(events);
+        service.userActions.onEvents(events);
+        service.mentions.onEvents(events);
+        service.requirementReview.onEvents(events);
+        service.steward.onEvents(events);
         revokeOnTaskEnd(store, events);
         if (events.some((e) => e.type === 'process.changed' && e.payload.kind === 'job')) service.reportJobs(options.onJobs);
       };
@@ -332,14 +342,11 @@ export class LocalService {
         kick: () => service.supervisor?.kick(),
         oldRuns,
       });
-      // 上次批准后没执行完的 Git 卡片（执行中途退出）如实记失败（AU-06）
-      gitOps.recoverUnfinished();
       // 撤回留底保留 7 天（AU-10）：启动时清一次，之后每天一次
       gitOps.pruneReverted();
       setInterval(() => gitOps.pruneReverted(), 24 * 60 * 60 * 1000).unref();
       // 工作树清理（P4-17）：盘点只读，确认后由宿主执行
       const cleanup = new WorktreeCleanupService({ store, dataRoot, publish, log, oldRuns });
-      cleanup.recoverUnfinished();
       service.mcp = new McpGateway({
         store,
         publish,
@@ -597,6 +604,22 @@ export class LocalService {
         runtime: Object.keys(runtimes).join(', '),
         dataRoot,
       }) };
+      // 都建好了，可以发事件了。上次退出时做到一半的 Git 卡片、工作目录清理如实收尾，不接着做（AU-06、AU-14）；
+      // 换过数据的这次启动，这两样也只告诉桌面
+      stage = restored ? 'desktop_only' : 'open';
+      if (early.length > 0) publish(early);
+      // 收尾出了别的错只记日志，服务照样起来；库坏了的照旧停下
+      const tidy = (what: string, run: () => void) => {
+        try {
+          run();
+        } catch (error) {
+          if (asDamage(error) instanceof DataDamagedError) throw error;
+          log(`${what} recovery failed: ${(error as Error).message}`);
+        }
+      };
+      tidy('git card', () => gitOps.recoverUnfinished());
+      tidy('cleanup card', () => cleanup.recoverUnfinished());
+      stage = 'open';
       // 一个代码项目都没有时先给个人空间备好对话：桌宠和渠道有地方说话（有项目的老用户不动，桌宠落点不变）
       if (!store.tasks.listWorkspaces().some((w) => w.kind === 'project')) service.coordinator.sessions(personal.id);
       service.supervisor.start();
