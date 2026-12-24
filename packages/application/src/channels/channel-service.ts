@@ -22,7 +22,7 @@ import type { StewardService } from '../steward-service.js';
 import type { PlanService } from '../plan-service.js';
 import type { StopService } from '../stop-service.js';
 import type { TaskService } from '../task-service.js';
-import { pairedCard, unsureTitle } from './cards.js';
+import { keptCard, pairedCard, unsureTitle } from './cards.js';
 import { ChannelHub } from './channel-hub.js';
 import { InboundProcessor } from './inbound-processor.js';
 import { ChannelNotifier } from './notifier.js';
@@ -363,6 +363,15 @@ export class ChannelService {
     if (!account) throw new CodedError('not_found', '渠道账号不存在');
     if (to === 'unbound' && account.status !== 'revoked') throw new CodedError('bad_request', '只有已解绑的账号可以重新配对');
     this.deps.publish(this.deps.store.channels.setAccountStatus(accountId, expectedVersion, to).events);
+  }
+
+  /** 数据换过以后停用着的账号，他说这几个还是他的：绑回去；停用期间来过话的回一句。已经不在等的（刚在别处解绑了）不动。 */
+  keepAccounts(accountIds: readonly string[]): void {
+    const { store } = this.deps;
+    const kept = store.restores.waitingAccounts().filter((a) => accountIds.includes(a.id));
+    for (const a of kept) this.deps.publish(store.channels.setAccountStatus(a.id, a.version, 'active').events);
+    const told = new Set(kept.filter((a) => a.told).map((a) => a.id));
+    for (const conversation of store.channels.activeDirectConversations()) if (told.has(conversation.ownerAccountId ?? '')) this.send(conversation, keptCard());
   }
 
   listGroups(): ConversationRecord[] {

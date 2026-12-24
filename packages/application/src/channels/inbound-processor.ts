@@ -8,7 +8,7 @@ import type {
   StorePort,
 } from '@paldock/contracts';
 import type { P2Limits } from '@paldock/domain';
-import { pairingCard } from './cards.js';
+import { pairingCard, waitingCard } from './cards.js';
 import type { InboundOutcome, TimedEnvelope } from './channel-hub.js';
 
 /** 处理一条消息需要的上下文：已识别的渠道账号与会话。 */
@@ -78,7 +78,7 @@ export class InboundProcessor {
 
     const waitMs = this.waitFor(account.id);
     if (waitMs > 0 && (account.status === 'revoked' || account.status === 'unbound')) return reject('rate_limited');
-    if (account.status === 'revoked') return reject('revoked');
+    if (account.status === 'revoked') return this.refuse(account, conversation);
     if (account.status === 'unbound') return address.kind === 'dm' ? this.offerPairing(account, conversation) : reject('unbound');
     if (address.kind === 'group') {
       if (!conversation.groupAllowed) return reject('group_not_allowed');
@@ -93,6 +93,14 @@ export class InboundProcessor {
   private reject(conversation: ConversationRecord, reason: InboundRejection): InboundOutcome {
     this.deps.publish([this.deps.store.channels.audit(conversation.id, conversation.provider, reason)]);
     return 'rejected';
+  }
+
+  /** 停用的账号。数据换过、在等他确认的，单聊里回一次（群里别人也看得到，不说）。 */
+  private refuse(account: ChannelAccountRecord, conversation: ConversationRecord): InboundOutcome {
+    const { restores } = this.deps.store;
+    if (!restores.waitingAccounts().some((a) => a.id === account.id)) return this.reject(conversation, 'revoked');
+    if (conversation.kind === 'dm' && restores.tellWaiting(account.id)) this.deps.reply(conversation, waitingCard());
+    return this.reject(conversation, 'unconfirmed');
   }
 
   /** 未绑定的单聊：只回配对码（已有未过期的就沿用），由用户在桌面确认；消息本身不处理。 */

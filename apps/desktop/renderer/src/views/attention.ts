@@ -1,4 +1,4 @@
-import type { ApprovalRecord, AttentionItem, HeldMessage, OldRunView, RecoveryItem, RecoveryKind, RestoreNotice, WorkspaceRecord } from '@paldock/contracts';
+import type { ApprovalRecord, AttentionItem, HeldMessage, OldRunView, RecoveryItem, RecoveryKind, RestoreNotice, WaitingAccount, WorkspaceRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
 import { ATTENTION_LABEL, CHANNEL_NAME, time } from '../format.js';
@@ -101,14 +101,38 @@ function emptyState(selected: WorkspaceRecord | null): HTMLElement {
   );
 }
 
-/** 数据换成了另一份（从备份恢复，P6-02）：没有自动接着做、没有补发的都写在这里，一直留到他点「知道了」。 */
+/** 数据换成了另一份（从备份恢复，P6-02）：没有自动接着做、没有补发的都写在这里，一直留到他点「知道了」、手机账号都确认过。 */
 function restoreCard(notice: RestoreNotice, act: Act): HTMLElement {
   return h(
     'section',
     { class: 'panel review', 'data-e2e': 'restore-card', 'aria-label': '数据换成了另一份' },
     h('p', {}, h('strong', {}, '数据换成了另一份'), h('span', { class: 'hint' }, ` · ${time(notice.at)}`)),
-    h('ul', {}, ...notice.lines.map((line) => h('li', {}, line))),
-    h('div', { class: 'actions' }, h('button', { type: 'button', 'data-e2e': 'restore-ack', onclick: act(() => call('restore.acknowledge', { seq: notice.seq })) }, '知道了')),
+    notice.accounts.length ? waitingAccounts(notice.accounts, act) : null,
+    ...(notice.lines.length
+      ? [
+          h('ul', {}, ...notice.lines.map((line) => h('li', {}, line))),
+          h('div', { class: 'actions' }, h('button', { type: 'button', 'data-e2e': 'restore-ack', onclick: act(() => call('restore.acknowledge', { seq: notice.seq })) }, '知道了')),
+        ]
+      : []),
+  );
+}
+
+/** 这份数据里绑定着的手机账号：后来解绑过没有，这份数据不知道，先停用，等他说。 */
+function waitingAccounts(accounts: readonly WaitingAccount[], act: Act): HTMLElement {
+  return h(
+    'div',
+    { 'data-e2e': 'restore-accounts' },
+    h('p', {}, h('strong', {}, '这几个手机账号先停用了，等你确认')),
+    h('p', { class: 'hint' }, '这份数据里它们是绑定的，后来解绑过没有，这份数据不知道。确认之前，它们发来的话不处理，也不往那边发东西。'),
+    ...accounts.map((a) =>
+      h(
+        'p',
+        { class: 'waiting-account' },
+        h('span', {}, `${CHANNEL_NAME[a.provider]} · ${a.displayName || '没有名字'}${a.told ? '，停用以后来过消息，没有处理' : ''}`),
+        h('button', { type: 'button', class: 'danger', 'data-e2e': 'restore-unbind', onclick: act(() => call('channel.setAccountStatus', { accountId: a.id, expectedVersion: a.version, status: 'revoked' })) }, '解绑'),
+      ),
+    ),
+    h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', 'data-e2e': 'restore-keep', onclick: act(() => call('restore.keepAccounts', { accountIds: accounts.map((a) => a.id) })) }, '都还是我的，继续用')),
   );
 }
 

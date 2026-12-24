@@ -1213,12 +1213,12 @@ check('全部项目时每张卡写项目名', allDir.cards.length === 7 && allDi
 await page.evaluate(() => {
   const f = window.paldock.__f;
   f['attention.list'] = [];
-  f['restore.notice'] = { seq: 7, at: '2026-12-23T06:00:00.000Z', lines: ['这份数据和上次用的不是同一份，最后一条记录在 12 月 22 日 14:00。', '有 2 条提醒的时间已过，没有补发：「交周报」「一条名字特别特别长的待办'.concat('很长'.repeat(60), '」。')] };
+  f['restore.notice'] = { seq: 7, at: '2026-12-23T06:00:00.000Z', lines: ['这份数据和上次用的不是同一份，最后一条记录在 12 月 22 日 14:00。', '有 2 条提醒的时间已过，没有补发：「交周报」「一条名字特别特别长的待办'.concat('很长'.repeat(60), '」。')], accounts: [{ id: 'acct_1', version: 2, provider: 'feishu', displayName: '名字特别特别长的账号'.repeat(12), told: true }, { id: 'acct_2', version: 2, provider: 'telegram', displayName: '我', told: false }] };
   window.__previewEvent({ type: 'data.restored', aggregateId: 'data', payload: {} });
 });
 await page.waitForSelector('[data-e2e="restore-card"]');
 await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').hasAttribute('data-dot'));
-const restoreSeen = { ...(await badgeOf()), ...(await page.evaluate(() => ({ lines: document.querySelectorAll('[data-e2e="restore-card"] li').length, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }))) };
+const restoreSeen = { ...(await badgeOf()), ...(await page.evaluate(() => ({ lines: document.querySelectorAll('[data-e2e="restore-card"] li').length, accounts: document.querySelectorAll('[data-e2e="restore-unbind"]').length, keep: document.querySelectorAll('[data-e2e="restore-keep"]').length, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }))) };
 await page.evaluate(() => {
   window.paldock.__f['restore.notice'] = null;
   window.__previewEvent({ type: 'data.restore_seen', aggregateId: 'data', payload: { seq: 7 } });
@@ -1298,7 +1298,7 @@ await page.evaluate(() => {
   window.__previewEvent({ type: 'task.status_changed', aggregateId: 'x', payload: {} });
 });
 await page.waitForFunction(() => document.querySelectorAll('[data-e2e="attention-item"]').length === 7);
-check('从备份恢复的说明：两行都在、长标题不撑宽；没有别的事时图标栏一个小点；看过就收', restoreSeen.lines === 2 && restoreSeen.overflow <= 0 && restoreSeen.dot && restoreSeen.text === '' && restoreSeen.label === '有一张从备份恢复的说明', JSON.stringify(restoreSeen));
+check('从备份恢复的说明：两行都在、停用的手机账号每个能解绑、长标题不撑宽；没有别的事时图标栏一个小点；看过就收', restoreSeen.lines === 2 && restoreSeen.accounts === 2 && restoreSeen.keep === 1 && restoreSeen.overflow <= 0 && restoreSeen.dot && restoreSeen.text === '' && restoreSeen.label === '有一张从备份恢复的说明', JSON.stringify(restoreSeen));
 // 设置 → 高级 → 从备份恢复（P6-02）：三种各写各的；比程序新的灰掉并写原因；点了只把名字交给主进程；窄窗口不撑宽
 await page.evaluate(() => {
   const one = (name, over) => ({ name, kind: 'manual', at: '2026-12-22T02:00:00.000Z', database: 58, bytes: 5 * 1024 * 1024, artifacts: true, memory: 2, memoryFailed: 1, desktopSettings: true, ...over });

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
-import { CodedError, HELD_TARGET, type MemoryChecked, type PersistentEvent, type RestoreLoss, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues } from '@paldock/contracts';
+import { CodedError, HELD_TARGET, type ChannelProvider, type MemoryChecked, type PersistentEvent, type RestoreLoss, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues, type WaitingAccount } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
@@ -10,6 +10,8 @@ const KEY = 'restore:';
 /** 记忆要对的项目、对完的（后面是事件号），和 KEY 一样在投递记录里各占一行。 */
 const CHECK = 'restore-memory:';
 const CHECKED = 'restore-memory-done:';
+/** 停用着、等他确认的手机账号，后面是账号编号；acknowledged_at 是回过那一句了。 */
+export const WAITING_ACCOUNT = 'restore-account:';
 /** 前缀的那一段：冒号后面是分号。 */
 const range = (key: string) => `matter_key >= '${key}' AND matter_key < '${key.slice(0, -1)};'`;
 
@@ -34,6 +36,15 @@ const SQL = {
   exceptions: `UPDATE grant_exceptions SET revoked_at = ? WHERE revoked_at IS NULL`,
   // 和刚打开巡检时一样：下一轮只记现状
   inspections: `UPDATE inspection_sources SET baseline_at = NULL, baselined_branches = '[]', issues_since = NULL, issues_etag = NULL`,
+  clients: `UPDATE external_clients SET revoked_at = ? WHERE revoked_at IS NULL`,
+  // 账号不多。存成已解绑：没看过下面那一行的地方（发卡片、旧版本的程序）也都按不能用算
+  bound: `SELECT id FROM channel_accounts WHERE status = 'active' OR id IN (SELECT substr(matter_key, ${WAITING_ACCOUNT.length + 1}) FROM deliveries WHERE ${range(WAITING_ACCOUNT)})`,
+  suspend: `UPDATE channel_accounts SET status = 'revoked', principal_id = NULL, version = version + 1, updated_at = ? WHERE id = ? AND status = 'active' RETURNING provider`,
+  forgetAccounts: `DELETE FROM deliveries WHERE ${range(WAITING_ACCOUNT)}`,
+  waitingAccounts: `
+    SELECT a.id, a.version, a.provider, a.display_name AS displayName, d.acknowledged_at IS NOT NULL AS told
+      FROM deliveries d JOIN channel_accounts a ON a.id = substr(d.matter_key, ${WAITING_ACCOUNT.length + 1})
+     WHERE d.matter_key >= '${WAITING_ACCOUNT}' AND d.matter_key < '${WAITING_ACCOUNT.slice(0, -1)};' ORDER BY a.created_at`,
   enabledInspections: `SELECT count(*) AS n FROM inspection_sources WHERE enabled = 1`,
   // 投递记录里占一行：主键一段就能找到，不用翻事件表；算已解决，摘要和提醒都不会带上它
   record: `
@@ -93,10 +104,32 @@ export class RestoreRepository implements RestoreStorePort {
         cards: this.db.run(SQL.outbox, reason),
         inbound: this.db.run(SQL.inbox),
         plans: plans.length,
+        accounts: this.suspendAccounts(at),
+        clients: this.db.run(SQL.clients, at),
         inspections: this.db.get<{ n: number }>(SQL.enabledInspections)!.n,
         wakes: wakes.map((w) => ({ sessionId: w.sessionId, byUser: w.trigger === 'user_message' })),
       };
     });
+  }
+
+  /** 绑定的手机账号都停用、等他确认；备份里本来就在等的重新等一遍。 */
+  private suspendAccounts(at: string): number {
+    const bound = this.db.all<{ id: string }>(SQL.bound);
+    this.db.run(SQL.forgetAccounts);
+    for (const { id } of bound) {
+      const suspended = this.db.get<{ provider: ChannelProvider }>(SQL.suspend, at, id);
+      if (suspended) this.events.append(id, { type: 'channel.account_changed', payload: { provider: suspended.provider, from: 'active', to: 'revoked' } });
+      this.db.run(SQL.record, WAITING_ACCOUNT + id, at);
+    }
+    return bound.length;
+  }
+
+  waitingAccounts(): WaitingAccount[] {
+    return this.db.all<Omit<WaitingAccount, 'told'> & { told: number }>(SQL.waitingAccounts).map((a) => ({ ...a, told: a.told === 1 }));
+  }
+
+  tellWaiting(accountId: string): boolean {
+    return this.db.run(SQL.acknowledge, this.clock.iso(), WAITING_ACCOUNT + accountId) > 0;
   }
 
   lossSince(since: string): RestoreLoss {

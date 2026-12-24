@@ -213,6 +213,8 @@ code { font: 0.92em/1.4 var(--mono); padding: 0 4px; border: 1px solid var(--bor
 .panel.blocked { border-color: var(--danger); }
 .panel.review { border-color: var(--warn-border); background: var(--warn-bg); }
 .held p { overflow-wrap: anywhere; }
+.waiting-account { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.waiting-account span { overflow-wrap: anywhere; min-width: 0; }
 .panel.personal-note { padding: 8px 12px; background: var(--panel); }
 .panel.personal-note p { margin: 0; }
 .panel.personal-note p + p { margin-top: 4px; }
