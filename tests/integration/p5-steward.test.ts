@@ -67,6 +67,8 @@ beforeEach(async () => {
     remoteOf: async () => 'git@github.com:acme/shop.git',
     token: async () => null,
     lastCommit: (root) => steward.headCommit(root),
+    // 项目目录是假的：当成干净的仓库（合并冲突的用例在 p5-inspection 和 repo-state.test）
+    repoState: async () => ({ readable: true, conflicts: [], inProgress: null }),
     log: () => {},
     now: () => new Date(now),
   });

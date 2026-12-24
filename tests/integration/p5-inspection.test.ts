@@ -3,7 +3,7 @@
  */
 import { GithubReader, InspectionService, type GithubFetch } from '@paldock/application';
 import type { InspectionHitRecord } from '@paldock/contracts';
-import { NO_ORIGIN, NOT_GITHUB } from '@paldock/domain';
+import { NO_ORIGIN, NOT_GITHUB, type RepoState } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -108,8 +108,12 @@ let logs: string[];
 let remote: string | null;
 const tokens = new Map<string, string>();
 
+/** 本地仓库读到的样子；null 时真的去读 git（缺省当成干净的仓库，项目目录是假的）。 */
+let repo: RepoState | null;
+
 function service() {
   return new InspectionService({
+    ...(repo ? { repoState: async () => repo! } : {}),
     store,
     reader: new GithubReader({ fetch: github.fetch, now: () => new Date(now) }),
     remoteOf: async () => remote,
@@ -130,6 +134,7 @@ beforeEach(async () => {
   trouble = [];
   logs = [];
   remote = 'git@github.com:acme/shop.git';
+  repo = { readable: true, conflicts: [], inProgress: null };
   tokens.clear();
 });
 afterEach(() => store.close());
@@ -1140,5 +1145,46 @@ describe('独立审查 6add282：巡检第 3、6、9、10、11 条', () => {
     later(16);
     await s.tick();
     expect(store.inspection.source(ws)!.lastReason).toBeNull();
+  });
+});
+
+describe('本地仓库有没合完的（P5 收尾第 1 项，一日验收单第 7 处偏差）', () => {
+  it('有冲突：阻塞，依据写几个文件和头三个路径；解决后是「恢复了」，24 小时后照常', async () => {
+    const ws = project();
+    const s = service();
+    repo = { readable: true, conflicts: ['a.ts', '文档/说明 甲.md', 'c d.ts', 'e.ts'], inProgress: 'merge' };
+    const stuck = await s.health(ws);
+    expect(stuck).toMatchObject({ health: 'blocked', recovered: false, basis: { kind: 'repo', at: new Date(T0).toISOString(), text: '有 4 个文件的合并冲突没解决：a.ts、文档/说明 甲.md、c d.ts 等' } });
+    later(30);
+    repo = { readable: true, conflicts: ['a.ts'], inProgress: 'merge' };
+    expect(await s.health(ws)).toMatchObject({ health: 'blocked', basis: { at: new Date(T0).toISOString(), text: '有 1 个文件的合并冲突没解决：a.ts' } });
+    later(30);
+    repo = { readable: true, conflicts: [], inProgress: null };
+    expect(await s.health(ws)).toMatchObject({ health: 'ok', recovered: true, basis: { kind: 'repo', at: new Date(now).toISOString(), text: '合并冲突解决了' } });
+    later(25 * 60);
+    expect(await s.health(ws)).toMatchObject({ health: 'ok', recovered: false, basis: { kind: 'commit' } });
+  });
+
+  it('合并做到一半、没有冲突文件：也算阻塞，写做到一半；处理完回到原来的样子', async () => {
+    const ws = project();
+    const s = service();
+    repo = { readable: true, conflicts: [], inProgress: 'merge' };
+    expect(await s.health(ws)).toMatchObject({ health: 'blocked', basis: { kind: 'repo', text: '合并做到一半，还没提交' } });
+    later(5);
+    repo = { readable: true, conflicts: [], inProgress: null };
+    expect(await s.health(ws)).toMatchObject({ health: 'ok', recovered: true, basis: { text: '做到一半的合并处理完了' } });
+  });
+
+  it('仓库读不了：未知，不是正常；有风险、阻塞的证据照样先算', async () => {
+    const ws = project();
+    const s = service();
+    repo = { readable: false, conflicts: [], inProgress: null };
+    expect(await s.health(ws)).toMatchObject({ health: 'unknown', basis: { kind: 'repo', text: '项目目录读不了（不是 git 仓库，或者打不开）' } });
+  });
+
+  it('真去读 git：项目目录不存在就是未知', async () => {
+    repo = null;
+    const ws = project('不存在的 项目');
+    expect(await service().health(ws)).toMatchObject({ health: 'unknown', basis: { kind: 'repo' } });
   });
 });

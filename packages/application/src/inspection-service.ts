@@ -14,6 +14,9 @@ import {
   NO_ORIGIN,
   NOT_GITHUB,
   parseGithubRemote,
+  RECOVERED_BASIS_MS,
+  REPO_UNREADABLE_TEXT,
+  repoTrouble,
   repoLink,
   requestsPerRound,
   UNAUTH_HOURLY_BUDGET,
@@ -22,9 +25,11 @@ import {
   type HealthView,
   type IssueHit,
   type RepoRef,
+  type RepoState,
   type RunSnap,
 } from '@paldock/domain';
 import { git } from './git.js';
+import { repoStateOf } from './repo-state.js';
 import type { GithubReader, Permit, ReadFail, ReadResult } from './github-reader.js';
 import { waitAtMost } from './util.js';
 
@@ -50,6 +55,8 @@ export interface InspectionDeps {
   token(credential: string): Promise<string | null>;
   /** 项目目录最新一次提交（健康的证据）；读不到为 null。缺省跑 `git log -1`。 */
   lastCommit?(rootPath: string): Promise<{ sha: string; at: string } | null>;
+  /** 项目目录有没有没合完的（健康的证据，只读）。缺省见 repo-state.ts。 */
+  repoState?(rootPath: string): Promise<RepoState>;
   /** 一次巡检的命中（底子那次不叫）。 */
   onHits?(workspaceId: string, hits: InspectionHitRecord[]): void;
   /**
@@ -162,6 +169,11 @@ export class InspectionService {
   /** 所有查询排的那一队：一次只跑一个（Y3）。 */
   private queue: Promise<unknown> = Promise.resolve();
   private ticking = false;
+  /**
+   * 每个项目上次看到的没合完（since 头一次看到的时刻，cleared 头一次看到它没了的时刻）：只为算「恢复了」那一条，
+   * 存在内存里，重开 PalDock 就忘了（冲突还在的照样是阻塞，只是起始时刻从重开后算）。
+   */
+  private repoTroubles = new Map<string, { since: string; doneText: string; cleared: string | null }>();
   private stopping = false;
 
   constructor(private readonly deps: InspectionDeps) {
@@ -309,9 +321,35 @@ export class InspectionService {
     const workspace = this.store.tasks.getWorkspace(workspaceId);
     const head = workspace ? await (this.deps.lastCommit ?? headOf)(workspace.rootPath) : null;
     if (head) evidence.push({ kind: 'commit', at: head.at, ref: head.sha, line: 'commit', signal: 'neutral', text: head.sha.slice(0, 7) });
+    if (workspace) evidence.push(...this.repoEvidence(workspaceId, await (this.deps.repoState ?? repoStateOf)(workspace.rootPath)));
     const status = this.store.inspection.status(workspaceId);
     if (status?.stageChangedAt) evidence.push({ kind: 'stage', at: status.stageChangedAt, ref: `stage:${status.stage}`, line: 'stage', signal: 'neutral', text: status.stage });
     return healthOf(evidence, this.now());
+  }
+
+  /**
+   * 项目目录这一条（line 'repo'）：读不了是未知；有没合完的是阻塞，时刻是头一次看到的；处理完以后 24 小时内
+   * 带上「恢复了」那一条（阻塞接着好），过了就不再带。干净、也没有刚处理完的，什么都不带。
+   */
+  private repoEvidence(workspaceId: string, state: RepoState): Evidence[] {
+    const now = this.now().toISOString();
+    const item = (at: string, signal: Evidence['signal'], text: string): Evidence => ({ kind: 'repo', at, ref: `repo@${at}`, line: 'repo', signal, text });
+    if (!state.readable) return [item(now, 'unknown', REPO_UNREADABLE_TEXT)];
+    const seen = this.repoTroubles.get(workspaceId);
+    const trouble = repoTrouble(state);
+    if (trouble) {
+      const since = seen && seen.cleared === null ? seen.since : now;
+      this.repoTroubles.set(workspaceId, { since, doneText: trouble.doneText, cleared: null });
+      return [item(since, 'blocked', trouble.text)];
+    }
+    if (!seen) return [];
+    const cleared = seen.cleared ?? now;
+    if (Date.parse(now) - Date.parse(cleared) > RECOVERED_BASIS_MS) {
+      this.repoTroubles.delete(workspaceId);
+      return [];
+    }
+    this.repoTroubles.set(workspaceId, { ...seen, cleared });
+    return [item(seen.since, 'blocked', ''), item(cleared, 'good', seen.doneText)];
   }
 
   /** 排进那一队；前一个出错不挡后一个。 */

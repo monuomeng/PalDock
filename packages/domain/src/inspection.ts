@@ -234,19 +234,20 @@ export const stageText = (stage: ProjectStage, hasReleaseEvidence: boolean): str
 export type Health = 'ok' | 'risk' | 'blocked' | 'unknown' | 'stale';
 export const HEALTH_TEXT: Record<Health, string> = { ok: '正常', risk: '有风险', blocked: '阻塞', unknown: '未知', stale: '待更新' };
 
-export type EvidenceKind = 'commit' | 'test' | 'task' | 'stage' | 'check';
+export type EvidenceKind = 'commit' | 'test' | 'task' | 'stage' | 'check' | 'repo';
 
 /**
  * 一条证据。每条都能点开看到是哪一条（ref：提交号、任务编号、运行编号……），不写概括的话（监督审「其余部分」）。
  * line 是「同一个问题」的稳定编号（例如 check:<分支>:<工作流编号>）：同一条线只算最新那条。
- * signal：bad 算有风险，blocked 算阻塞，good 和 neutral 都不算坏事（good 接在 bad 后面就是「恢复了」）。
+ * signal：bad 算有风险，blocked 算阻塞，unknown 算未知（项目目录读不了），good 和 neutral 都不算坏事
+ * （good 接在 bad、blocked 后面就是「恢复了」）。
  */
 export interface Evidence {
   kind: EvidenceKind;
   at: string;
   ref: string;
   line: string;
-  signal: 'good' | 'bad' | 'blocked' | 'neutral';
+  signal: 'good' | 'bad' | 'blocked' | 'unknown' | 'neutral';
   text: string;
 }
 
@@ -263,7 +264,7 @@ export interface HealthView {
  * 1 每条线只算最新的那条证据；
  * 2 有线是 blocked → 阻塞，依据是最新的那条；
  * 3 有线是 bad → 有风险，依据是最新的那条 bad；
- * 4 一条证据都没有 → 未知；
+ * 4 有线是 unknown（项目目录读不了）→ 未知，依据是它；一条证据都没有 → 未知；
  * 5 最新的证据早于 30 天 → 待更新，依据是它；
  * 6 否则正常：依据是最新的证据；它若是「恢复了」且已超过 24 小时，换成最新的一条别的证据。
  */
@@ -272,7 +273,8 @@ export function healthOf(evidence: readonly Evidence[], now: Date): HealthView {
   const current = new Map<string, Evidence>();
   const recoveries = new Set<Evidence>();
   for (const e of ordered) {
-    if (e.signal === 'good' && current.get(e.line)?.signal === 'bad') recoveries.add(e);
+    const prev = current.get(e.line)?.signal;
+    if (e.signal === 'good' && (prev === 'bad' || prev === 'blocked')) recoveries.add(e);
     current.set(e.line, e);
   }
   const lines = [...current.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
@@ -281,6 +283,8 @@ export function healthOf(evidence: readonly Evidence[], now: Date): HealthView {
   if (blocked) return { health: 'blocked', basis: blocked, recovered: false };
   const bad = first('bad');
   if (bad) return { health: 'risk', basis: bad, recovered: false };
+  const unreadable = first('unknown');
+  if (unreadable) return { health: 'unknown', basis: unreadable, recovered: false };
   const newest = ordered.at(-1);
   if (!newest) return { health: 'unknown', basis: null, recovered: false };
   const age = now.getTime() - Date.parse(newest.at);
@@ -289,4 +293,40 @@ export function healthOf(evidence: readonly Evidence[], now: Date): HealthView {
   if (age <= RECOVERED_BASIS_MS) return { health: 'ok', basis: newest, recovered: true };
   const plain = [...ordered].reverse().find((e) => !recoveries.has(e));
   return { health: 'ok', basis: plain ?? newest, recovered: false };
+}
+
+/** 本地仓库做到一半的操作（合并、变基、拣选提交、撤销提交）。 */
+export type RepoOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert';
+
+/** 只读地看项目目录得到的样子：读不了、有冲突的文件（git 给的相对路径）、做到一半的操作。 */
+export interface RepoState {
+  readable: boolean;
+  conflicts: string[];
+  inProgress: RepoOperation | null;
+}
+
+const OPERATION_TEXT: Record<RepoOperation, string> = { merge: '合并', rebase: '变基', 'cherry-pick': '拣选提交', revert: '撤销提交' };
+/** 依据里最多列几个冲突文件的路径。 */
+const CONFLICT_PATHS = 3;
+export const REPO_UNREADABLE_TEXT = '项目目录读不了（不是 git 仓库，或者打不开）';
+
+/** `git ls-files -u -z` 的输出：没合完的文件（每个文件有几个阶段就有几行，只算一个），按 git 给的次序。 */
+export function parseUnmerged(out: string): string[] {
+  const paths = out.split('\0').flatMap((entry) => (entry === '' ? [] : [entry.slice(entry.indexOf('\t') + 1)]));
+  return [...new Set(paths)];
+}
+
+/**
+ * 仓库这一条依据的话：有冲突的文件写几个、头三个路径；只有做到一半的操作写是哪一种；都没有为 null。
+ * doneText 是处理完以后「恢复了」那一条的话。
+ */
+export function repoTrouble(state: Pick<RepoState, 'conflicts' | 'inProgress'>): { text: string; doneText: string } | null {
+  const n = state.conflicts.length;
+  if (n > 0) {
+    const shown = state.conflicts.slice(0, CONFLICT_PATHS).map(externalText).join('、');
+    return { text: `有 ${n} 个文件的合并冲突没解决：${shown}${n > CONFLICT_PATHS ? ' 等' : ''}`, doneText: '合并冲突解决了' };
+  }
+  if (!state.inProgress) return null;
+  const op = OPERATION_TEXT[state.inProgress];
+  return { text: `${op}做到一半，${state.inProgress === 'merge' ? '还没提交' : '还没做完'}`, doneText: `做到一半的${op}处理完了` };
 }

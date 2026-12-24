@@ -58,4 +58,5 @@ export * from './personal-data.js';
 export * from './memory-service.js';
 export * from './github-reader.js';
 export * from './inspection-service.js';
+export * from './repo-state.js';
 export * from './steward-service.js';

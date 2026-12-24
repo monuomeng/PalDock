@@ -8,7 +8,7 @@ export type StewardHealth = 'ok' | 'risk' | 'blocked' | 'unknown' | 'stale';
 
 /** 健康的依据：哪一条证据（ref 点开看是哪一条）。 */
 export interface StewardBasis {
-  kind: 'commit' | 'test' | 'task' | 'stage' | 'check';
+  kind: 'commit' | 'test' | 'task' | 'stage' | 'check' | 'repo';
   at: string;
   /** 「12-22 13:55」或今天的「13:55」。 */
   atText: string;

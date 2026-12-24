@@ -6,7 +6,9 @@ import {
   latestCounted,
   lineStep,
   parseGithubRemote,
+  parseUnmerged,
   repoLink,
+  repoTrouble,
   requestsPerRound,
   stageText,
   unauthInterval,
@@ -259,5 +261,36 @@ describe('健康和依据（定死的规则）', () => {
     expect(stageText('released', false)).toBe('待确认上线');
     expect(stageText('released', true)).toBe('已上线');
     expect(stageText('iterating', false)).toBe('迭代');
+  });
+});
+
+describe('本地仓库：合并冲突、做到一半的合并（P5 收尾第 1 项）', () => {
+  it('ls-files -u -z：同一个文件三个阶段只算一个，中文、空格、换行都原样', () => {
+    const entry = (stage: number, path: string) => `100644 ${'a'.repeat(40)} ${stage}\t${path}\0`;
+    const out = [1, 2, 3].map((n) => entry(n, '文档/说明 甲.md')).join('') + entry(2, 'src/a b.ts') + entry(3, 'src/a b.ts') + entry(1, '换\n行.txt');
+    expect(parseUnmerged(out)).toEqual(['文档/说明 甲.md', 'src/a b.ts', '换\n行.txt']);
+    expect(parseUnmerged('')).toEqual([]);
+  });
+
+  it('有冲突的文件：写几个、头三个路径；只有做到一半的操作：写哪一种；干净的没有', () => {
+    expect(repoTrouble({ conflicts: ['a.ts'], inProgress: 'merge' })).toEqual({ text: '有 1 个文件的合并冲突没解决：a.ts', doneText: '合并冲突解决了' });
+    expect(repoTrouble({ conflicts: ['a.ts', 'b.ts', '文档/c d.md', 'e.ts'], inProgress: 'rebase' })!.text).toBe('有 4 个文件的合并冲突没解决：a.ts、b.ts、文档/c d.md 等');
+    expect(repoTrouble({ conflicts: [], inProgress: 'merge' })).toEqual({ text: '合并做到一半，还没提交', doneText: '做到一半的合并处理完了' });
+    expect(repoTrouble({ conflicts: [], inProgress: 'rebase' })!.text).toBe('变基做到一半，还没做完');
+    expect(repoTrouble({ conflicts: [], inProgress: 'cherry-pick' })!.text).toBe('拣选提交做到一半，还没做完');
+    expect(repoTrouble({ conflicts: [], inProgress: 'revert' })!.text).toBe('撤销提交做到一半，还没做完');
+    expect(repoTrouble({ conflicts: [], inProgress: null })).toBeNull();
+  });
+
+  it('健康：仓库这一条阻塞先于有风险；解决后是「恢复了」；读不了是未知，不是正常', () => {
+    const red = ev('2026-12-22T13:00:00Z', 'check:main:1', 'bad');
+    const commit = ev('2026-12-22T14:00:00Z', 'commit', 'neutral', 'commit');
+    const stuck = ev('2026-12-22T09:00:00Z', 'repo', 'blocked', 'repo');
+    expect(healthOf([red, commit, stuck], NOW)).toMatchObject({ health: 'blocked', basis: stuck });
+    const solved = ev('2026-12-22T15:00:00Z', 'repo', 'good', 'repo');
+    expect(healthOf([commit, stuck, solved], NOW)).toMatchObject({ health: 'ok', basis: solved, recovered: true });
+    const unreadable = ev('2026-12-22T15:20:00Z', 'repo', 'unknown', 'repo');
+    expect(healthOf([commit, unreadable], NOW)).toMatchObject({ health: 'unknown', basis: unreadable });
+    expect(healthOf([commit, red, unreadable], NOW)).toMatchObject({ health: 'risk', basis: red });
   });
 });
