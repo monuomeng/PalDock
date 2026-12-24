@@ -78,9 +78,9 @@ async function rehearse(h) {
   return { code, seconds: Math.round((Date.now() - started) / 1000) };
 }
 
-/** 静默卸载：卸载程序先把自己拷到临时目录再跑，叫它的那个马上就返回，所以等安装目录没了。 */
+/** 静默卸载（别的系统上只有它的第一步：请 PalDock 退出）：卸载程序先把自己拷到临时目录再跑，叫它的那个马上就返回，所以等安装目录没了。 */
 async function uninstall(dir, h) {
-  if (!windows) return true;
+  if (!windows) return (await rehearse(h)).code === 0;
   const exe = readdirSync(dir).find((name) => /^Uninstall .*\.exe$/.test(name));
   if (!exe) return false;
   await wait(join(dir, exe), ['/S', '/currentuser'], h.env);
@@ -154,13 +154,33 @@ function click(pid, answers, seconds = 100) {
   );
 }
 
-/** 目录里每个文件的位置、大小、修改时间：前后一样就是没动过。 */
-const prints = (dir) =>
-  readdirSync(dir, { recursive: true })
-    .map((name) => [String(name), statSync(join(dir, String(name)))])
-    .filter(([, s]) => s.isFile())
-    .map(([name, s]) => `${name} ${s.size} ${s.mtimeMs}`)
-    .sort();
+/** 目录里每个文件（正斜杠的相对位置 → 大小、修改时间）；看的时候正好没了的跳过。 */
+const stats = (dir) =>
+  new Map(
+    readdirSync(dir, { recursive: true }).flatMap((name) => {
+      const s = statSync(join(dir, String(name)), { throwIfNoEntry: false });
+      return s?.isFile() ? [[String(name).replaceAll('\\', '/'), { size: s.size, at: s.mtimeMs }]] : [];
+    }),
+  );
+/** 前后一样就是没动过。 */
+const prints = (dir) => [...stats(dir)].map(([name, s]) => `${name} ${s.size} ${s.at}`).sort();
+
+/** 两次之间变了的文件：没了、多了、变大、变小、大小没变但又写过。 */
+function changes(before, after) {
+  const how = (a, b) => (!b ? '没了' : !a ? '多了' : b.size > a.size ? '变大' : b.size < a.size ? '变小' : '又写过');
+  return [...new Set([...before.keys(), ...after.keys()])].sort().flatMap((name) => {
+    const [a, b] = [before.get(name), after.get(name)];
+    return a && b && a.size === b.size && a.at === b.at ? [] : [{ name, how: how(a, b), sizes: `${a?.size ?? '-'} → ${b?.size ?? '-'}` }];
+  });
+}
+/** 平常退出一次就会变的：日志接着写，-wal 并回数据库，只在开着时有的几个文件没了。别的都不该动，数据库也不能没了。 */
+const QUIT_CHANGES = [
+  [/^logs\/(service|desktop)-[\d-]+\.log$/, ['多了', '变大']],
+  [/^(paldock|memory\/proj-.+)\.db$/, ['变大', '变小', '又写过']],
+  [/^(paldock|memory\/proj-.+)\.db-(wal|shm)$/, ['没了', '变大', '变小', '又写过']],
+  [/^(paldock\.lock.*|external-endpoint\.json|memory\/memshim\.pid)$/, ['没了', '又写过']],
+];
+const byQuit = ({ name, how }) => QUIT_CHANGES.some(([pattern, hows]) => pattern.test(name) && hows.includes(how));
 
 /** PalDock 关着的时候，库里每张表的全部内容（表名 → 按列名列出的行）。 */
 function content(dataRoot) {
@@ -358,26 +378,28 @@ const cases = {
   },
 
   async 卸载(d, check, seen) {
-    if (!windows) return;
     const dir = await fresh(d, check);
     await d.open(dir);
     await finishTask(d, '写一个改动');
     await d.page.evaluate(`window.paldock.setLifecycle('login')`);
-    check(!!registered().login, '开机启动没写进去，后面这一步等于没测');
+    if (windows) check(!!registered().login, '开机启动没写进去，后面这一步等于没测');
     await d.closeMainWindow();
     // 收在托盘里、没有长任务：卸载也先请它退出
-    const files = () => prints(d.dataRoot).filter((line) => !/^logs[\\/]|^paldock\.(db|lock|sock)/.test(line));
-    const before = files();
+    const before = stats(d.dataRoot);
     check(await uninstall(dir, d), `安装目录还在：${existsSync(dir) ? readdirSync(dir).slice(0, 8).join(' ') : ''}`);
     check(d.child.exitCode !== null && d.log().includes('quit: installer'), '不是平常那样退出的');
     const left = registered();
     check(left.user.length === 0 && left.shortcuts.length === 0 && !left.login, `留下了：${JSON.stringify(left)}`);
-    const running = json(`Get-CimInstance Win32_Process | ? { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(${quoted(`${dir}\\`)}) } | % { $_.Name }`);
+    const running = !windows ? [] : json(`Get-CimInstance Win32_Process | ? { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(${quoted(`${dir}\\`)}) } | % { $_.Name }`);
     check(running.length === 0, `还有进程：${running.join(' ')}`);
-    check(JSON.stringify(files()) === JSON.stringify(before), '数据目录里的文件变了');
-    check(content(d.dataRoot).check === 'ok', '数据库检查没过');
+    const changed = changes(before, stats(d.dataRoot));
+    seen.变了的文件 = changed.map(({ name, how, sizes }) => `${name} ${how}（${sizes}）`);
+    const odd = changed.filter((c) => !byQuit(c));
+    check(odd.length === 0, `平常退出不会变的变了：${odd.map((c) => `${c.name} ${c.how}`).join('、')}`);
+    const now = content(d.dataRoot);
+    check(now.check === 'ok' && now.tables.tasks.some((t) => t.title === '写一个改动'), `数据库检查：${now.check}，任务：${now.tables.tasks.map((t) => t.title).join('、')}`);
     check(existsSync(join(d.env.PALDOCK_USER_DATA, 'desktop-settings.json')), '桌面设置没了');
-    seen.数据文件 = before.length;
+    seen.数据文件 = before.size;
   },
 
   async 卸载时问数据(d, check, seen) {
