@@ -41,7 +41,10 @@ class FakeProcesses implements ProcessOps {
   killed: number[] = [];
   stubborn = new Set<number>();
   broken = false;
+  /** 列进程要等到它放行：Windows 上列一次要几秒。 */
+  gate: Promise<void> = Promise.resolve();
   async list() {
+    await this.gate;
     return this.broken ? { ok: false as const, reason: 'list_failed' as const, detail: '没有权限' } : { ok: true as const, processes: [{ pid: 1, ppid: 0, name: 'init', startedAt: '2026-01-01T00:00:00.000Z' }, ...this.table] };
   }
   async kill(pid: number) {
@@ -195,6 +198,54 @@ describe('上次的执行器没退干净', () => {
     expect(continues()).toEqual([ids.run]);
     expect(await call('oldRun.list', {})).toEqual([]);
     expect(states()).toEqual([]);
+    expect(logs.filter((l) => / failed/.test(l))).toEqual([]);
+  });
+
+  /** 服务起来了、上次的执行器还在核实（Windows 上列一次进程要几秒）：这时候就能点。返回放行。 */
+  async function startSlow(): Promise<() => void> {
+    let pass = () => {};
+    ps.gate = new Promise((resolve) => (pass = resolve));
+    runtime = new CountingRuntime();
+    const token = createToken();
+    const ipcPath = createIpcPath(dataRoot);
+    service = await LocalService.start({ dataRoot, ipcPath, token, runtime, log: (m) => logs.push(m), oldRuns: { processes: ps, windows: true, pollMs: 20 } });
+    client = new IpcClient(() => {});
+    await client.connect(ipcPath, token);
+    return pass;
+  }
+  const recover = (id: string, action: 'resume' | 'restart' | 'abandon') => call('run.recover', { subtaskId: id, expectedVersion: step(id).version, action });
+
+  it('还在核实时他就点了「恢复」（不是计划里的任务）：核实完接着做，不会一直排着', async () => {
+    const s = await openStore(dataRoot);
+    const { subtask, session } = s.tasks.createTask({ workspaceId: s.tasks.getTask(ids.task)!.workspaceId, title: '单个任务', goal: '写一个文件', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'key-plain-0001' }).record;
+    s.tasks.transitionSubtask(subtask.id, subtask.version, 'running');
+    const run = s.runs.createRun({ subtaskId: subtask.id, sessionId: session.id, runtime: 'claude', nativeThreadId: 'thr_plain' }).record;
+    s.runs.transitionRun(run.id, run.version, 'running');
+    s.runs.setPid(run.id, ROOT + 1);
+    s.runs.setRootStartedAt(run.id, rootStart);
+    s.close();
+    const pass = await startSlow();
+    await recover(subtask.id, 'resume');
+    await held(subtask.id);
+    pass();
+    await until(() => started().includes(subtask.id), '点了「恢复」的接着做');
+    await settle();
+    expect(runtime.started.filter((r) => store().runs.getRun(r.runId)!.subtaskId === subtask.id)).toHaveLength(1);
+    expect(store().runs.getRun(runtime.started.find((r) => store().runs.getRun(r.runId)!.subtaskId === subtask.id)!.runId)!.resumesRunId).toBe(run.id);
+  });
+
+  it.each([
+    ['resume', '恢复', 1],
+    ['restart', '重新开始', 1],
+    ['abandon', '放弃', 0],
+  ] as const)('还在核实时他就点了 %s（计划里的一步）：按他点的「%s」，不另外续做', async (action, _, runs) => {
+    const pass = await startSlow();
+    await recover(ids.a, action);
+    pass();
+    await until(() => started().includes(runs ? ids.a : ids.other), '轮到该做的');
+    await settle();
+    expect(started().filter((id) => id === ids.a)).toHaveLength(runs);
+    if (runs) expect(continues()[0]).toBe(action === 'resume' ? ids.run : null);
     expect(logs.filter((l) => / failed/.test(l))).toEqual([]);
   });
 

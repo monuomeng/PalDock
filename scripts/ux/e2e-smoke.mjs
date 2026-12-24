@@ -33,7 +33,7 @@ function serviceStarts() {
   const logDir = join(dataRoot, 'logs');
   const files = existsSync(logDir) ? readdirSync(logDir).filter((name) => /^service-\d{4}-\d{2}-\d{2}\.log$/.test(name)).sort() : [];
   const text = files.map((name) => readFileSync(join(logDir, name), 'utf8')).join('');
-  return { files, starts: [...text.matchAll(/ starting \(pid (\d+)\)/g)].map((m) => Number(m[1])) };
+  return { files, text, starts: [...text.matchAll(/ starting \(pid (\d+)\)/g)].map((m) => Number(m[1])) };
 }
 const repo = join(work, 'demo repo');
 
@@ -266,7 +266,8 @@ try {
   await openRuns(crash);
   await waitFor(page.evaluate, `!!${q('[data-e2e="run"][data-status="running"]')}`);
   // 从外面结束服务进程（锁文件里的 pid）：装好的包里没有 debugCrashService（2026-12-04 对 mac 包跑冒烟时这一段因此全没过）
-  process.kill(lockPid());
+  // SIGKILL：Windows 上结束进程就是这样，别的系统上也照这个来，重启后才会去核实上次的执行器
+  process.kill(lockPid(), 'SIGKILL');
   await check('服务被结束后显示断开', await waitFor(page.evaluate, `!(${connected})`, 5000));
   // 断开期间切到任务列表：页面写清是连接断了、正在重连（2026-12-04 以前整页只剩「IPC 未连接」），连上后自己重画
   await page.evaluate(`location.hash = '#/tasks'`);
@@ -278,11 +279,13 @@ try {
   await check('被中断的任务显示阻塞与原因', await waitFor(page.evaluate, `${text('[data-e2e="blocked-panel"]')}.includes('服务重启')`), await page.evaluate(text('[data-e2e="blocked-panel"]')));
   await screenshot('blocked');
   await page.evaluate(click('[data-action="resume"]'));
-  await check(
-    '恢复后续做完成（新的执行指回原来那次）',
-    await waitFor(page.evaluate, `${taskStatus} === '待命中' && ${text('[data-e2e="run"][open]')}.includes('续做自')`, 30_000),
-    await page.evaluate(taskStatus),
-  );
+  const resumed = await waitFor(page.evaluate, `${taskStatus} === '待命中' && ${text('[data-e2e="run"][open]')}.includes('续做自')`, 30_000);
+  await check('恢复后续做完成（新的执行指回原来那次）', resumed, await page.evaluate(taskStatus));
+  // 没过多半是在等上次的执行器：页面上写的原因、服务核实它时记的几行，直接打出来，在构建机上也读得到
+  if (!resumed) {
+    console.log(`      页面：${await page.evaluate(text('#content'))}`);
+    for (const line of serviceStarts().text.split('\n').filter((l) => /old run|recover|starting \(pid|migration/.test(l))) console.log(`      日志：${line}`);
+  }
 
   // ---- AU-00：开工预检、未达成节点 ----
   // 协调助手和开发助手用模拟 Claude（它能调 MCP 工具：提计划、交接「没达成」）；tools/tree.cjs 只在项目里、没提交

@@ -14,22 +14,29 @@ const windows = process.platform === 'win32';
 /** 整段编码后交给 PowerShell：引号、换行都不用再转。 */
 const encoded = (script) => ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
 
-/** 给这个进程的每个顶层窗口（不显示的也算）发关机的两条消息，每条最多等 10 秒。 */
+/** 给这个进程的每个顶层窗口（不显示的也算）发关机的两条消息，每条最多等 10 秒。
+ * 第一个窗口收到第二条消息，PalDock 关好数据库就退了，剩下的窗口跟着没了，发给它们马上失败：
+ * 等满了 10 秒的（错误码 1460）、窗口还在却没回的，才算没按时回。错误码都打出来。 */
 const SEND = (pid) => `
 Add-Type @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices;
 public static class Session {
   delegate bool Each(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
   public static string End(uint target) {
     var all = new List<IntPtr>();
     EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == target) all.Add(h); return true; }, IntPtr.Zero);
-    int agreed = 0, late = 0; IntPtr r;
+    int agreed = 0, late = 0; IntPtr r; var codes = new List<string>();
     foreach (var h in all) if (SendMessageTimeoutW(h, 0x11, IntPtr.Zero, IntPtr.Zero, 0, 10000, out r) != IntPtr.Zero && r != IntPtr.Zero) agreed++;
-    foreach (var h in all) if (SendMessageTimeoutW(h, 0x16, new IntPtr(1), IntPtr.Zero, 0, 10000, out r) == IntPtr.Zero) late++;
-    return all.Count + " " + agreed + " " + late;
+    foreach (var h in all) if (SendMessageTimeoutW(h, 0x16, new IntPtr(1), IntPtr.Zero, 0, 10000, out r) == IntPtr.Zero) {
+      int code = Marshal.GetLastWin32Error();
+      codes.Add(code.ToString());
+      if (code == 1460 || IsWindow(h)) late++;
+    }
+    return all.Count + " " + agreed + " " + late + " " + string.Join(",", codes.ToArray());
   }
 }
 '@
@@ -58,7 +65,8 @@ async function one(name, args) {
     await sleep(3_000);
     const from = Date.now();
     if (windows) {
-      const [count, agreed, late] = execFileSync('powershell.exe', encoded(SEND(app.pid)), { encoding: 'utf8', windowsHide: true }).trim().split(' ').map(Number);
+      const [counts, codes = ''] = execFileSync('powershell.exe', encoded(SEND(app.pid)), { encoding: 'utf8', windowsHide: true }).trim().split(/ (?=\S*$)/);
+      const [count, agreed, late] = counts.split(' ').map(Number);
       Object.assign(seen, { 窗口: count, 同意关: agreed, 没按时回: late });
       check(count > 0, '一个窗口都没找到');
       check(agreed === count && late === 0, '有窗口不让关，或者没按时回');

@@ -93,6 +93,8 @@ export class RecoveryService {
       const subtask = run && store.tasks.getSubtask(run.subtaskId);
       if (!run || !subtask?.planId || run.purpose !== 'work' || handled.has(subtask.id)) continue;
       handled.add(subtask.id);
+      // 核实的这一会儿他自己点了「恢复」「重新开始」或「放弃」：按他点的
+      if (subtask.status !== 'blocked') continue;
       const lock = oldRuns?.get(run.id);
       if (lock) {
         this.record('run', subtask.id, '没有续做', `${oldRunText(lock)}。它停下以后接着做`);
@@ -100,6 +102,10 @@ export class RecoveryService {
       }
       await this.recoverRun(run.id, subtask).catch((error) => this.deps.log(`recover run ${run.id} failed: ${errorText(error)}`));
     }
+    // 他在核实时点的「恢复」还排着：解开的那一下 resumeAfter 让给了这里，不推会一直排下去。
+    // 等它推完再往下：他点的先于下面放行的别的步骤
+    this.deps.supervisor.kick?.();
+    await Promise.resolve();
     for (const { id, from } of report.blockedSubtasks) {
       const subtask = store.tasks.getSubtask(id);
       if (from !== 'queued' || handled.has(id) || !subtask?.planId || subtask.status !== 'blocked') continue;
