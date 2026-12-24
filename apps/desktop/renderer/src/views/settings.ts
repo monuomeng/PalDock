@@ -17,6 +17,7 @@ import type {
 import { settingsNav } from './prompts.js';
 import { backupList } from './backup-list.js';
 import { diagnosticExport } from './diagnostic-export.js';
+import { oldFiles } from './old-files.js';
 import { bridge, call, type BackupEntry, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
 import { field, h, revealButton, scrollTable, type Child } from '../dom.js';
 import { shortTime, sizeText, time } from '../format.js';
@@ -182,7 +183,7 @@ function diagBlock(diag: ServiceDiagnostics | null, status: CommandResultOf<'ser
       ]
     : [h('p', { class: 'empty' }, '读不到。')];
   const service = status ? kv('本地服务', `在运行 · ${shortTime(status.startedAt)} 启动 · ${status.interruptedRuns > 0 ? `启动时发现 ${status.interruptedRuns} 个被打断的运行` : '没有被打断的运行'}`) : null;
-  return block({ id: 'diag' }, '诊断', '出了问题时给我看的东西', ...rows, service, diagnosticExport());
+  return block({ id: 'diag' }, '诊断', '出了问题时给我看的东西', ...rows, service, ...(diag ? [oldFiles(() => recountDisk?.())] : []), diagnosticExport());
 }
 
 const DISK_PARTS: readonly (readonly [part: DiskUsePart, label: string])[] = [
@@ -199,6 +200,8 @@ const DISK_PARTS: readonly (readonly [part: DiskUsePart, label: string])[] = [
 /** 最近算的一次和正在算的那次：页面重画后接着用，不用再算。 */
 let diskUse: DiskUse | null = null;
 let countingDisk: Promise<DiskUse> | null = null;
+/** 清完旧文件：算过的重算一次，没算过的不管。 */
+let recountDisk: (() => void) | null = null;
 
 /** 各项占多少（P6-04）：要一个个文件看过去，点了才算；算着的时候别的照常能用。 */
 function diskUseRow(): HTMLElement {
@@ -218,6 +221,7 @@ function diskUseRow(): HTMLElement {
       countingDisk = null;
     }
   };
+  recountDisk = () => void (diskUse && count());
   if (countingDisk) void count();
   else paint('idle');
   return row;

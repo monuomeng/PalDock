@@ -96,7 +96,8 @@ interface UpgradeAttempt {
 
 const databaseFile = (db: Database) => db.get<{ file: string }>(`SELECT file FROM pragma_database_list WHERE name = 'main'`)!.file;
 /** 和库放在一起，不放 backups：那里只有备份，设置里按个数显示。 */
-const attemptFile = (file: string) => join(dirname(file), 'upgrade-attempt.json');
+export const UPGRADE_ATTEMPT = 'upgrade-attempt.json';
+const attemptFile = (file: string) => join(dirname(file), UPGRADE_ATTEMPT);
 
 /**
  * 升级前备份，盘上放不下就先停下说还差多少。上次没升成、库从那以后没变过，就用上次那份：

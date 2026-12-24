@@ -590,6 +590,40 @@ check(
   !diskBefore.includes('一共') && diskBefore.endsWith('算一下') && diskAfter.includes('一共 3.8 GB：备份 2.4 GB、工作目录 890 MB、数据库 523 MB、任务的产出 41.5 MB、其余 1.5 MB、日志 812 KB、个人空间 2 KB；这个盘还空着 118.4 GB；有 2 处没权限看，没算进去') && !diskAfter.includes('项目记忆') && diskAfter.endsWith('再算一次'),
   JSON.stringify({ diskBefore, diskAfter }),
 );
+// 清理旧文件（P6-04）：按类勾，换下来的数据默认不勾；再问一次写清各几份多大、找不回来；不确认不清；清完重算「占多少」
+await page.click('[data-e2e="old-files-list"]');
+await page.waitForSelector('[data-e2e="old-files-clear"]');
+const tidySeen = await page.evaluate(() => ({
+  ticks: [...document.querySelectorAll('[data-e2e="old-files-kind"]')].map((e) => [e.dataset.kind, e.querySelector('input').checked]),
+  button: document.querySelector('[data-e2e="old-files-clear"]').textContent,
+  wide: [...document.querySelectorAll('[data-e2e="old-files"], [data-e2e="old-files"] *')].some((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline'),
+}));
+await goShown('#/settings?tier=advanced&r=old');
+const tidyCleared = await page.evaluate(async () => {
+  const calls = [];
+  const request = window.paldock.request;
+  window.paldock.request = (name, args) => (calls.push([name, args]), request(name, args));
+  const ask = window.confirm;
+  const asked = [];
+  const click = async (yes) => {
+    window.confirm = (text) => (asked.push(text), yes);
+    document.querySelector('[data-e2e="old-files-clear"]').click();
+    await new Promise((r) => setTimeout(r, 300));
+    return calls.map(([name]) => name);
+  };
+  const refused = [...(await click(false))];
+  const agreed = [...(await click(true))];
+  window.confirm = ask;
+  window.paldock.request = request;
+  const said = document.querySelector('[data-e2e="old-files"] [role="status"]').textContent;
+  [...document.querySelectorAll('[data-e2e="old-files"] .diag-actions button')].at(-1).click();
+  return { asked: asked[1], refused, agreed, ids: calls.find(([n]) => n === 'oldFiles.remove')?.[1].files.map((f) => f.id), said, closed: !!document.querySelector('[data-e2e="old-files-list"]') };
+});
+check(
+  '诊断里「看看能清什么」：按类勾、换下来的数据默认不勾；再问一次写清各几份多大；点「取消」不清；清完说空出多少、哪份没清，重算「占多少」',
+  JSON.stringify(tidySeen.ticks) === '[["upgrade_backup",true],["process_log",true],["replaced_data",false]]' && tidySeen.button === '清掉勾上的 3 份（1.2 GB）…' && !tidySeen.wide && tidyCleared.refused.length === 0 && tidyCleared.asked === '要清掉这些：\n\n· 升级前的自动备份：2 份，1.0 GB\n· 结束了的进程的日志：1 份，210 MB\n\n删了找不回来。' && JSON.stringify(tidyCleared.ids) === '["upgrade_backup/a","upgrade_backup/b","process_log/p1"]' && tidyCleared.agreed.includes('service.diskUse') && tidyCleared.agreed.includes('oldFiles.list') && tidyCleared.said === '清了 2 份，空出 740 MB。有 1 份没清：数据库第 61 版，升级前（没删成，可能被别的程序占着）。' && tidyCleared.closed,
+  JSON.stringify({ tidySeen, tidyCleared }),
+);
 // 导出诊断（P6-06）：点了才收集；日志默认不勾；全文点开看；重画后勾过的还在；存的只交名字
 await page.click('[data-e2e="diag-collect"]');
 await page.waitForSelector('[data-e2e="diag-save"]');

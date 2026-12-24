@@ -32,6 +32,8 @@ export function createHandlers(
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
     'service.diskUse': () => diskUse(info.dataRoot),
+    'oldFiles.list': () => store.oldFiles.list(),
+    'oldFiles.remove': ({ files }) => store.oldFiles.remove(files),
     'service.diagnosticFacts': () => diagnosticFacts({ store, dataRoot: info.dataRoot, dbVersion: info.dbVersion, startedAt: info.startedAt, runtimes: async () => (await agents.settings()).runtimes, channels: () => channels.overview() }),
     'project.grants': () => store.tasks.listWorkspaces().filter((w) => w.kind === 'project').map((w) => store.grants.project(w.id)),
     'recovery.report': () => recovery.report(),

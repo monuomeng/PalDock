@@ -773,6 +773,14 @@ export function withSettingsHome(f, { versionLow = false } = {}) {
   f['project.grants'] = projects.map(grant);
   f['service.status'] = { ...f['service.status'], dataRoot: 'D:\\PalDockData' };
   f['service.diskUse'] = { bytes: { database: 523 * 1024 * 1024, backups: 2.4 * 1024 * 1024 * 1024, worktrees: 890 * 1024 * 1024, artifacts: 41.5 * 1024 * 1024, logs: 812 * 1024, memory: 0, personal: 2048, other: 1.5 * 1024 * 1024 }, unread: 2, free: 118.4 * 1024 * 1024 * 1024, at: '2026-12-24T02:00:00.000Z' };
+  const oldFile = (kind, name, label, bytes, at) => ({ id: `${kind}/${name}`, kind, label, bytes, at, changedAt: 1 });
+  f['oldFiles.list'] = [
+    oldFile('upgrade_backup', 'a', '数据库第 60 版，升级前', 520 * 1024 * 1024, '2026-11-02T02:00:00Z'),
+    oldFile('upgrade_backup', 'b', '数据库第 61 版，升级前', 530 * 1024 * 1024, '2026-11-08T02:00:00Z'),
+    oldFile('process_log', 'p1', '名字特别长的演示网页服务'.repeat(8), 210 * 1024 * 1024, '2026-11-10T02:00:00Z'),
+    oldFile('replaced_data', 'r', '恢复时换下来的数据', 700 * 1024 * 1024, '2026-11-01T02:00:00Z'),
+  ];
+  f['oldFiles.remove'] = { removed: 2, bytes: 740 * 1024 * 1024, kept: [{ label: '数据库第 61 版，升级前', why: 'busy' }] };
   f.__diagnostics = [
     { name: 'program.json', about: '程序和系统的版本、本地服务现在的状态', text: '{\n  "版本": "0.6.0",\n  "系统": "win32"\n}\n', log: false },
     { name: 'starts.json', about: '每次启动、退出、恢复和出错的时间和代号，没有原话', text: '{\n  "记录": []\n}\n', log: false },

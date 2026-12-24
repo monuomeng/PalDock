@@ -26,6 +26,7 @@ import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
 import { TODO_ACTIONS, type PersonalDataExport, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
 import { PREFERENCE_PAGE_ACTIONS, type PreferencePage } from './preferences.js';
+import { PickedOldFile, type OldFile, type OldFilesRemoved } from './old-files.js';
 import { MEMORY_KINDS, type MemoryPage } from './memory.js';
 import type { HeldMessage, RestoreLoss, RestoreNotice } from './restore.js';
 import type { HandOverResult, InspectionSettingsView, ProjectSteward, StewardBoard } from './steward.js';
@@ -85,6 +86,10 @@ export const CommandArgs = {
   'service.diagnostics': z.object({}),
   /** 数据目录各项占多少（P6-04）：要一个个文件看过去，点了才算。只读。 */
   'service.diskUse': z.object({}),
+  /** 能清的旧文件（P6-04）：只列，不动。 */
+  'oldFiles.list': z.object({}),
+  /** 清掉挑中的几份：还在清单里、和看到的一样才删。只有桌面能清。 */
+  'oldFiles.remove': z.object({ files: z.array(PickedOldFile).min(1).max(2000) }),
   /** 诊断包里要问本地服务的几份（P6-06）。只读，不含任何正文、名字和路径。 */
   'service.diagnosticFacts': z.object({}),
   /** 每个代码项目的授权（设置首页「谁替我批」，AU-07）。只读。 */
@@ -500,6 +505,8 @@ export interface CommandResults {
   'service.status': { version: string; /** 数据库迁移到第几版。 */ dbVersion: number; startedAt: string; interruptedRuns: number; runtime: string; dataRoot: string };
   'service.diagnostics': ServiceDiagnostics;
   'service.diskUse': DiskUse;
+  'oldFiles.list': OldFile[];
+  'oldFiles.remove': OldFilesRemoved;
   'service.diagnosticFacts': DiagnosticFacts;
   'project.grants': ProjectGrant[];
   'recovery.report': RecoveryItem[];

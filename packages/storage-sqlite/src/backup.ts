@@ -40,8 +40,8 @@ export interface BackupManifest {
 export const MEMORY_DB = /^proj-.+\.db$/;
 export const PARTIAL = '.partial';
 const STAMP = String.raw`\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z`;
-/** 没做完的也算：里面可能已经抄进了记忆，下次备份才清。恢复备份时换下来的也有记忆。 */
-const WITH_MEMORY = /^(?:manual|before-restore)-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z(?:\.partial)?$/;
+/** 没做完的也算：里面可能已经抄进了记忆，下次备份才清。恢复备份时换下来的也有记忆，删到一半的也算。 */
+const WITH_MEMORY = /^(?:\.removing-)?(?:manual|before-restore)-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z(?:\.partial)?$/;
 /** 升级前备份的半份；写到一半被结束时，SQLite 的 -journal 也留在旁边。 */
 export const UPGRADE_PARTIAL = new RegExp(`^paldock-v\\d+-${STAMP}\\.db\\.partial(-journal|-wal|-shm)?$`);
 /** 我们自己写的各种半份，名字对不上的是别人放的，不动。 */

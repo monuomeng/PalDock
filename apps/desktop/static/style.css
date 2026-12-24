@@ -1145,10 +1145,13 @@ main .todo-delegate select, main .todo-delegate textarea { width: 100%; font-siz
 .pref-clamp.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines); overflow: hidden; }
 .pref-more { margin-left: 4px; font-size: 12px; }
 .pref-empty .todo-actions, .pref-empty .pref-form { margin-top: 8px; }
-/* 导出诊断（P6-06）：一份一行，全文点开看，长了在自己框里滚 */
-.diag-export { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-.diag-list { margin: 0; padding: 0; list-style: none; }
-.diag-list li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+/* 清理旧文件（P6-04）、导出诊断（P6-06）：一份一行，全文点开看，长了在自己框里滚 */
+.diag-export, .old-files { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.diag-export > .hint, .old-files > .hint { margin: 0 0 8px; }
+.diag-list, .diag-list ul { margin: 0; padding: 0; list-style: none; }
+.diag-list > li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.diag-list .hint { margin: 0; }
+.diag-list ul { max-height: 240px; overflow: auto; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .diag-list label { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; cursor: pointer; overflow-wrap: anywhere; }
 .diag-list label .hint { font-weight: 400; }
 .diag-list summary { width: fit-content; font-size: 13px; color: var(--accent); cursor: pointer; }

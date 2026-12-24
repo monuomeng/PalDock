@@ -17,10 +17,11 @@ import { UsageRepository } from './usage-repository.js';
 export { REWORK_SQL } from './usage-repository.js';
 import { ReceiptRepository } from './receipt-repository.js';
 import { RestoreRepository } from './restore-repository.js';
+import { OldFiles } from './old-files.js';
 import { DiagnosticQueries } from './diagnostic-queries.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
-import type { BackupResult, PersistentEvent, RecoveryItem, RecoveryReport, RunEndCode, StorePort } from '@paldock/contracts';
+import { CodedError, type BackupResult, type PersistentEvent, type RecoveryItem, type RecoveryReport, type RunEndCode, type StorePort } from '@paldock/contracts';
 import { AgentRepository } from './agent-repository.js';
 import { AttentionQueries } from './attention.js';
 import { AuditLog } from './audit-log.js';
@@ -125,6 +126,8 @@ export interface Store extends StorePort {
   /** 中断所有未结束的工作（启动恢复、正常退出前）。 */
   interruptActiveWork(reason: string, code?: RunEndCode): RecoveryReport;
   recordRecovery(item: Omit<RecoveryItem, 'at'>): PersistentEvent;
+  /** 能清的旧文件（P6-04）。在备份时不清，清的时候不备份。 */
+  oldFiles: Pick<OldFiles, 'list' | 'remove'>;
   /** 手动备份（数据库、artifacts/、项目记忆、桌面设置）；内存库不支持。 */
   backup(): Promise<BackupResult>;
   /** 多个仓储写入合成一个事务（内层用 SAVEPOINT）。 */
@@ -163,6 +166,9 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     throw error;
   });
   let backingUp: Promise<BackupResult> | undefined;
+  let clearing = false;
+  const audit = new AuditLog(db, clock);
+  const oldFiles = new OldFiles(db, audit, dataRoot, now);
   const events = new EventLog(db, clock);
   const tasks = new TaskRepository(db, events, clock);
   return {
@@ -175,7 +181,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     autoDecisions: new AutoDecisionLog(db, events, clock),
     runs: new RunRepository(db, events, clock),
     agents: new AgentRepository(db, events, clock),
-    audit: new AuditLog(db, clock),
+    audit,
     inbox: new Inbox(db, clock),
     attention: new AttentionQueries(db, clock),
     messages: new MessageStore(db, events, clock),
@@ -214,8 +220,21 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     interruptActiveWork: (reason, code) => interruptActiveWork(db, events, clock, reason, code),
     recordRecovery: ({ kind, targetId, outcome, detail }) =>
       events.append(targetId, { type: 'recovery.performed', payload: detail ? { kind, outcome, detail: detail.slice(0, 500) } : { kind, outcome } }),
+    oldFiles: {
+      list: () => (inMemory ? Promise.resolve([]) : oldFiles.list()),
+      remove: async (picked) => {
+        if (inMemory || backingUp || clearing) throw new CodedError('conflict', backingUp ? '正在备份，过一会儿再清' : '正在清理，等这次清完');
+        clearing = true;
+        try {
+          return await oldFiles.remove(picked);
+        } finally {
+          clearing = false;
+        }
+      },
+    },
     backup: () => {
       if (inMemory) return Promise.reject(new Error('内存库不支持备份'));
+      if (clearing) return Promise.reject(new CodedError('conflict', '正在清理旧文件，过一会儿再备份'));
       // 连点两次等的是同一次：开始前要清掉中断的半份，不能把正在写的那份清了
       return (backingUp ??= backupDataRoot(db, { ...backupExtras, dataRoot, now: now() }).finally(() => (backingUp = undefined)));
     },
