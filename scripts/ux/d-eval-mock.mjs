@@ -28,9 +28,11 @@
 // 设备核对（scripts/ux/device-checks.mjs --fake 的 S9）：
 //   [mock:devcheck-commit]      协调助手出一张提交卡片（propose_commit）
 //   [mock:devcheck-revert]      协调助手出一张撤回卡片（propose_revert）
+// 五个固定任务（scripts/ux/five-tasks.mjs --fake）：[mock:ft-…] 见 five-tasks-mock.mjs
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ftTurn, isFtTurn } from './five-tasks-mock.mjs';
 
 /**
  * 按行收一条条 JSON：只按 \n 切，行尾多出的 \r 由 JSON.parse 当空白；和真进程（PalDock 的 readFrames、MCP 桥）切法一样。
@@ -68,8 +70,9 @@ const QUERY = [
 const REPORT_TITLE = '写上个月的客户下单报告';
 const progressWake = (text) => text.startsWith('任务事件（不是用户的消息）') && text.includes(`「${REPORT_TITLE}」`);
 
-/** 这一轮要不要按评估的假指令走。 */
-export const isEvalTurn = (text) =>
+/** 这一轮要不要按评估的假指令走（cwd 是这一轮的工作目录，五个固定任务的单人审阅靠它认）。 */
+export const isEvalTurn = (text, cwd) =>
+  isFtTurn(text, cwd) ||
   text.includes('[mock:eval-') || text.includes('[mock:review-inline ') || text.includes('[mock:review-awk ') || text.includes('[mock:desk ') || text.includes('[mock:au10-') || text.includes('[mock:devcheck-commit]') || text.includes('[mock:devcheck-revert]') || text.includes(CARD_REPLY) || progressWake(text);
 
 /** 按 MCP 服务器的启动参数（command、args、env）起它、initialize，交给 fn（call 调一个工具、返回 result）。 */
@@ -174,6 +177,8 @@ async function au10Turn(text, call, cwd, steered) {
 
 /** 按指令调 PalDock 的工具，返回这一轮最后的回复；cwd 是这一轮的工作目录（成员写报告用），steered() 是这一轮收到的插话。 */
 export async function evalTurn(text, call, cwd, steered = () => []) {
+  // 五个固定任务（five-tasks.mjs --fake）的假指令另放在 five-tasks-mock.mjs
+  if (isFtTurn(text, cwd)) return ftTurn(text, call, cwd, steered);
   // 代批席位的审批唤醒（决定 83）：先于进度唤醒认（唤醒里也带着这个任务的标题）
   const desk = /审批 (\S+) 交给你判断[\s\S]*\[mock:desk (allow|deny|unsure|silent)\]/.exec(text);
   if (desk) {

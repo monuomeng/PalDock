@@ -1,5 +1,6 @@
 // D 评估（research-task-analysis.md 2.6）的用例、轮次顺序、护栏和判定：纯函数，d-eval.mjs 用，tests/scripts/d-eval.test.ts 核对。
 // 用户的话都是编的，针对 d-eval.mjs 建的演示仓库，不含任何真实项目、表名或数据。
+import { userInfo } from 'node:os';
 import { resolve, sep } from 'node:path';
 
 /** 卡片要发回的东西：一段编好的固定结果（R2 回卡片时用）。 */
@@ -95,7 +96,7 @@ export function gate(state, round, limits, now = Date.now()) {
 /**
  * 评估开关怎么开（拆组方案第 5 条，监督线程 2026-12-16）：不给 --groups 和原来一样全开（PALDOCK_COORDINATOR_EVAL=1，不含原型组；
  * 外面环境里的 PALDOCK_EVAL_GROUPS 照旧加上）；给了就只开列出的这几组（原型组 review_copy 也只能这样开），外面环境里的两个变量不用。
- * 返回给应用的环境变量（env，值为 undefined 的要从继承的环境里删掉）和报告里记的 groups（all 为真表示全开，named 是按名字开的组）；
+ * --groups off 一组都不开（安装包的行为）。返回给应用的环境变量（env，值为 undefined 的要从继承的环境里删掉）和报告里记的 groups（all 为真表示全开，named 是按名字开的组）；
  * 名字认不出、或给了空的返回 error。known 是 contracts 的 EVAL_GROUPS。
  */
 export function evalSwitchOf(groupsText, inherited, known) {
@@ -104,9 +105,11 @@ export function evalSwitchOf(groupsText, inherited, known) {
     const named = parse(inherited).filter((g) => known.includes(g));
     return { env: { PALDOCK_COORDINATOR_EVAL: '1' }, groups: { all: true, named } };
   }
+  // off：一组都不开（安装包的行为，方案「组 0」），继承来的两个变量也不用
+  if (String(groupsText).trim() === 'off') return { env: { PALDOCK_COORDINATOR_EVAL: undefined, PALDOCK_EVAL_GROUPS: undefined }, groups: { all: false, named: [] } };
   const named = [...new Set(parse(groupsText))];
   const unknown = named.filter((g) => !known.includes(g));
-  if (named.length === 0 || unknown.length > 0) return { error: `--groups 只能是 ${known.join('、')}，用逗号隔开${unknown.length > 0 ? `（认不出：${unknown.join('、')}）` : ''}` };
+  if (named.length === 0 || unknown.length > 0) return { error: `--groups 只能是 off（一组都不开），或者 ${known.join('、')} 里的几个，用逗号隔开${unknown.length > 0 ? `（认不出：${unknown.join('、')}）` : ''}` };
   return { env: { PALDOCK_COORDINATOR_EVAL: undefined, PALDOCK_EVAL_GROUPS: named.join(',') }, groups: { all: false, named } };
 }
 
@@ -331,6 +334,15 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * 没过的轮次写进报告的原文（命令、工具参数、唤醒摘要）落盘前先过一遍（监督线程 2026-12-10）：临时目录换成 <work>、用户主目录换成 ~，
  * 再把路径里夹在分隔符之间的用户名换成 <user>（JSON 里转义过的双反斜杠、Claude 项目目录名那种全换成 - 的写法也算）；大小写不论（Windows 盘符、目录名大小写会变）。超过 max 截断。
  */
+/**
+ * 不管用户名是什么，路径根上 Users、home 后面那一段一律换成 <user>（复审 def22bc C4）：用户名长于 8 个字符时 Windows 临时目录是
+ * C:\\Users\\ABCDEF~1\\AppData\\Local\\Temp 这种短文件名（CI 上见过 RUNNER~1），按完整用户名认不出。正反斜杠、JSON 转义的双反斜杠、大小写都算；
+ * 只认路径根上的（盘符后面，Git Bash 的 /c/、WSL 的 /mnt/c/ 后面，或前面不是字母数字的 /Users、/home），src/Users/x 这种不动。HOME_SEGMENT_KEY 是 Claude 项目目录名的写法
+ * （C--Users-ABCDEF-1-AppData-…）：短文件名那段是至多 6 个字母数字加 -数字，否则到下一个 - 为止（用户名里本来有 . 或 - 的，完整写法前面按 home 换过了）。
+ */
+const HOME_SEGMENT = /((?:[A-Za-z]:|(?<![\w.~<>-])(?:\/mnt\/[A-Za-z]|\/[A-Za-z])?)(?:\\\\|\\|\/)(?:Users|home)(?:\\\\|\\|\/))(?!<user>)[^\\/"'\s]+/gi;
+const HOME_SEGMENT_KEY = /((?:\b[A-Za-z]-|(?<![A-Za-z0-9-]))-(?:Users|home)-)(?:[A-Za-z0-9]{1,6}-\d{1,2}(?=-|\b)|[A-Za-z0-9]+)/gi;
+
 export function scrubber({ home, user, work }) {
   // 最后一种是 Claude 给项目目录起名的写法（claudeProjectDir：非字母数字都换成 -），后台输出文件的路径里会带着它
   const variants = (p) => [...new Set([p, p.replace(/\\/g, '/'), p.replace(/\//g, '\\'), p.replace(/[\\/]/g, '\\\\'), claudeProjectDir(p)])];
@@ -341,8 +353,18 @@ export function scrubber({ home, user, work }) {
     let out = text;
     for (const [re, to] of pairs) out = out.replace(re, to);
     if (userRe) out = out.replace(userRe, '<user>');
+    out = out.replace(HOME_SEGMENT, '$1<user>').replace(HOME_SEGMENT_KEY, '$1<user>');
     return out.length > max ? `${out.slice(0, max)}…（截断）` : out;
   };
+}
+
+/** 本机用户名（scrub 用，d-eval 和五任务共用）；取不到时为 null。 */
+export function userName() {
+  try {
+    return userInfo().username;
+  } catch {
+    return null;
+  }
 }
 
 const PATH_KEYS = ['file_path', 'path', 'notebook_path'];
@@ -449,8 +471,8 @@ export function sessionIdsOf(ids, runtime) {
 /** Claude Code 按工作目录给会话分的目录名：路径里不是字母数字的字符都换成「-」。 */
 export const claudeProjectDir = (path) => path.replace(/[^A-Za-z0-9]/g, '-');
 
-/** 按目录名删 Claude 会话前的保险：只认这次评估临时目录的名字（pd-deval- 加随机后缀，至少 15 个字符），别的一律不删。 */
-export const ownsProjectKey = (key) => typeof key === 'string' && key.startsWith('pd-deval-') && key.length >= 15;
+/** 按目录名删 Claude 会话前的保险：只认这次评估临时目录的名字（prefix 加随机后缀，至少比 prefix 长 6 个字符；d-eval 是 pd-deval-、五任务是 pd-ft-），别的一律不删。 */
+export const ownsProjectKey = (key, prefix = 'pd-deval-') => typeof key === 'string' && key.startsWith(prefix) && key.length >= prefix.length + 6;
 
 /** 映射核对每段只留布尔值、数字和工具名：实际退出码、预期、对不对得上，适配器映射成的 ok 和预期（退出码 0 才算 ok）对不对得上。 */
 export function mappingDetail(segment) {

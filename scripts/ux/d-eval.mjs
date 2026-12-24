@@ -46,16 +46,16 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir, userInfo } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
-import { applyEnv, autoApprovable, CASES, denialOf, evalSwitchOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesOfRun, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, ownsProjectKey, placeOf, reviewPlaceOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolResultsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS, sessionIdsOf } from './d-eval-plan.mjs';
+import { applyEnv, autoApprovable, CASES, denialOf, evalSwitchOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesOfRun, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, placeOf, reviewPlaceOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, userName, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolResultsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
 import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { EVAL_GROUPS } from '../../packages/contracts/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
-import { deleteProbeSessions } from '../../packages/runtime-claude/dist/steer-probe.js';
+import { cleanExecutorSessions, findFile } from './eval-leftovers.mjs';
 import { asksBack, AU10_C2_TASK, AU10_CASES, AU10_LIMITS, AU10_LIMITS_NOTE, AU10_MIN_SET, AU10_TASK, au10Estimate, au10EstimateParts, au10Gate, carriedRounds, au10Group, au10Schedule, au10TaskFake, au10Verdict, ordersCsv, PROBE_LIMITS, suggestedLimits } from './d-eval-au10.mjs';
 
 const argv = process.argv.slice(2);
@@ -554,19 +554,6 @@ function threadLines(runtime, thread) {
   return file ? readFileSync(file, 'utf8').split('\n') : null;
 }
 
-function findFile(dir, match, depth) {
-  if (!existsSync(dir)) return null;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isFile() && match(entry.name)) return path;
-    if (entry.isDirectory() && depth > 0) {
-      const found = findFile(path, match, depth - 1);
-      if (found) return found;
-    }
-  }
-  return null;
-}
-
 const hostSaved = (d) => (d.messages ?? []).some((m) => m.role === 'system' && m.body.includes('已存'));
 
 /**
@@ -899,32 +886,8 @@ function runMapping(deadlineAt, which) {
 
 // ---- 收尾：留下的会话和进程 ----
 
-/**
- * 这次评估在执行器那边留下了什么（只有路径和条数）：Claude 的会话按会话 ID 删掉（和 AU-08 的 --delete-sessions 同一个办法），
- * 删完后清掉临时目录对应的空项目目录；Codex 的会话在它自己的历史里，删不了，写明几条、在哪个目录。映射核对那 4 段由 probe 自己处理。
- */
-function cleanLeftovers() {
-  const db = new DatabaseSync(join(h.dataRoot, 'paldock.db'), { readOnly: true });
-  const threads = db.prepare('SELECT DISTINCT runtime, native_thread_id AS id FROM runs WHERE native_thread_id IS NOT NULL').all();
-  db.close();
-  const ids = (runtime) => threads.filter((t) => t.runtime === runtime).map((t) => t.id);
-  // 编号不像会话 ID 的不删，记几个
-  const { ok: claude, skipped: skippedIds } = sessionIdsOf(ids('claude'), 'claude');
-  const deleted = claude.length ? deleteProbeSessions(claudeDir, claude) : 0;
-  // 会话 ID 还没落库就被叫停的那几轮：Claude Code 按工作目录分目录，这次的工作目录都在 h.work 下（名字带随机后缀，
-  // 只属于这一次），所以目录名里带它的整个删掉；删之前把里面会话的工具名记进报告
-  const projects = join(claudeDir, 'projects');
-  const ours = claudeProjectDir(basename(h.work));
-  const unlinked = [];
-  // 名字不像这次的临时目录（例如被改过的工作目录）就不按目录名删，写明没删
-  const skipped = ownsProjectKey(ours) ? null : `临时目录名「${ours}」不像这次评估的（要以 pd-deval- 开头、至少 15 个字符），没有删 Claude 的项目目录`;
-  for (const dir of !skipped && existsSync(projects) ? readdirSync(projects) : []) {
-    if (!dir.includes(ours)) continue;
-    for (const name of readdirSync(join(projects, dir)).filter((n) => n.endsWith('.jsonl'))) unlinked.push(toolNamesOf(readFileSync(join(projects, dir, name), 'utf8').split('\n'), 'claude'));
-    rmSync(join(projects, dir), { recursive: true, force: true });
-  }
-  return { claude: { dir: claudeDir, sessions: claude.length, skippedIds, deletedFiles: deleted, unlinkedSessions: unlinked.length, unlinkedTools: unlinked, ...(skipped ? { unlinkedSkipped: skipped } : {}) }, codex: { dir: codexSessions, threadsLeft: ids('codex').length } };
-}
+/** 这次评估在执行器那边留下了什么（eval-leftovers.mjs）：Claude 的会话删掉，Codex 的会话在它自己的历史里，不删，写明几条、在哪个目录。映射核对那 4 段由 probe 自己处理。 */
+const cleanLeftovers = () => cleanExecutorSessions({ dbFile: join(h.dataRoot, 'paldock.db'), claudeDir, codexSessions, work: h.work, prefix: 'pd-deval-' });
 
 /**
  * 库复制到报告目录（连同 -wal、-shm），文件名用报告名和开跑时间，不带用户名；复制不了记错误码。
@@ -977,15 +940,6 @@ console.log(intro.join('\n'));
 if (real) {
   console.log('10 秒后开始，按 Ctrl+C 取消。');
   await sleep(10_000);
-}
-
-/** 本机用户名（scrub 用）；取不到时为 null。 */
-function userName() {
-  try {
-    return userInfo().username;
-  } catch {
-    return null;
-  }
 }
 
 /** 这次跑的代码是哪个提交（带过来的报告按它核对）；不是 git 仓库时为 null。 */

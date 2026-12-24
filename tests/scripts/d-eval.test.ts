@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, reviewPlaceOf, evalSwitchOf, applyEnv, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, toolResultsOf, linesOfRun, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval, sessionIdsOf } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, sessionIdsOf, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, reviewPlaceOf, evalSwitchOf, applyEnv, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, toolResultsOf, linesOfRun, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -161,6 +161,7 @@ describe('D 评估脚本的轮次、护栏和判定（research-task-analysis.md 
     expect(applyEnv({ PALDOCK_COORDINATOR_EVAL: '1', PALDOCK_EVAL_GROUPS: 'revert', KEEP: 'x' }, some.env!)).toEqual({ PALDOCK_EVAL_GROUPS: 'review_copy,readonly_judge', KEEP: 'x' });
     expect(evalSwitchOf('review_copy,nope', undefined, known).error).toContain('认不出：nope');
     expect(evalSwitchOf('', undefined, known).error).toContain('--groups 只能是');
+    expect(evalSwitchOf('off', 'revert', known)).toEqual({ env: { PALDOCK_COORDINATOR_EVAL: undefined, PALDOCK_EVAL_GROUPS: undefined }, groups: { all: false, named: [] } });
   });
 
   it('审阅 Run 在哪儿审的：工作目录在数据目录的 copies 下面记 copy，别处 elsewhere，没记下 null；给了才带 review', () => {

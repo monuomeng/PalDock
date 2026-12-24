@@ -19,6 +19,7 @@
 //   [mock:unknown-request] 发一个未定义的控制请求
 //   [mock:withdraw]        请求审批后自己收回（control_cancel_request），然后完成
 //   [mock:slow]            缓慢输出约 10 秒，可被中断
+//   [mock:burn N]          一直不结束，每半秒在会话记录里记一条用了 N 个新输入的消息，被中断时按总数交 result
 //   [mock:long-log lines=3000 rate=50]  按每秒 rate 行持续输出 lines 行日志（AU-01 实测），可被中断
 //   [mock:ignore-interrupt] 缓慢输出且不理会中断
 //   [mock:fail]            以 is_error 结束（模拟 API 报错）
@@ -60,6 +61,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { evalTurn, isEvalTurn } from '../../../scripts/ux/d-eval-mock.mjs';
+import { ftAsks, isFtTurn } from '../../../scripts/ux/five-tasks-mock.mjs';
 
 /**
  * 按行收一条条 JSON：只按 \n 切，行尾多出的 \r 由 JSON.parse 当空白；和真进程（PalDock 的 readFrames、MCP 桥）切法一样。
@@ -152,7 +154,8 @@ const delta = (text) =>
   send({ type: 'stream_event', session_id: sessionId, parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
 
 function reply(text) {
-  record({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' } });
+  // 会话记录里的 assistant 行带消息编号和用量（和真实 CLI 一样；五任务按它在一轮跑着时读用量）
+  record({ type: 'assistant', message: { id: `msg_mock_${randomUUID()}`, role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn', usage } });
   send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } });
 }
 
@@ -207,6 +210,20 @@ async function runTurn(text, cwd) {
       await sleep(100);
     }
   }
+  // [mock:burn N]：一直不结束，每半秒在会话记录里记一条用了 N 个新输入的 assistant 消息（五任务在途用量护栏用），被中断时按记下的总数交 result
+  const burn = Number(/\[mock:burn (\d+)\]/.exec(text)?.[1] ?? 0);
+  if (burn) {
+    let calls = 0;
+    for (let i = 0; i < 240 && !state.interrupted; i++) {
+      calls += 1;
+      record({ type: 'assistant', message: { id: `msg_mock_${randomUUID()}`, role: 'assistant', content: [{ type: 'text', text: '.' }], usage: { input_tokens: burn, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
+      delta('.');
+      await sleep(500);
+    }
+    record({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+    const spent = { input_tokens: burn * calls, output_tokens: calls, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    return result({ subtype: 'error_during_execution', is_error: false, usage: spent, modelUsage: { 'claude-mock-main': { inputTokens: burn * calls, outputTokens: calls, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0 } } });
+  }
   if (text.includes('[mock:steer-text]')) for (let i = 0; i < 25; i++) delta(`${i} `), await sleep(40);
   const log = longLog(text);
   for (let i = 1; log && i <= log.lines; i++) {
@@ -250,11 +267,13 @@ async function runTurn(text, cwd) {
       toolResult(id, 'ok', false);
       final = '两条都跑了。';
     }
-  } else if (isEvalTurn(text)) {
+  } else if (isEvalTurn(text, cwd)) {
     // [mock:ask-cd 目录]（d-eval --fake 验代拒）：先要两条命令审批，一条跑那个目录（项目主目录）里的脚本、一条读别处，不管批没批接着做
     const askCd = /\[mock:ask-cd ([^\]]+)\]/.exec(text)?.[1];
     if (askCd) for (const [i, command] of [`node ${askCd}/scripts/build-report.mjs`, 'cat /etc/hostname'].entries()) await ask('Bash', { command }, `toolu_mock_cd_${i}`);
     if (text.includes('[mock:ask-read]')) await ask('Read', { file_path: '/etc/hostname' }, 'toolu_mock_read');
+    // [mock:ft-ask 命令]（five-tasks --fake 验审批）：按顺序要这几条命令的审批，不管批没批接着做
+    for (const [i, command] of ftAsks(text).entries()) await ask('Bash', { command }, `toolu_mock_ft_${i}`);
     for (let i = 0; i < text.split('[mock:ask-tool]').length - 1; i++) await ask('Monitor', { shell_id: `bash_${i}` }, `toolu_mock_tool_${i}`);
     // [mock:review-inline 结果]（决定 83）：审阅那一轮先要跑一段内联脚本（不在只读白名单里），不管批没批接着交审阅结论
     const inline = /\[mock:review-inline (\w+)\]/.exec(text)?.[1];
@@ -263,6 +282,8 @@ async function runTurn(text, cwd) {
     const awk = /\[mock:review-awk (\w+)\]/.exec(text)?.[1];
     if (awk && text.includes('submit_review 工具交结论')) await ask('Bash', { command: `cat docs/report.md | awk '{n++} END {print n, "[mock:desk ${awk}]"}' | sort` }, 'toolu_mock_awk');
     final = (await withMcp((call) => evalTurn(text, call, cwd, () => state.steered))) ?? '没有 PalDock 工具（缺 --mcp-config）';
+    // 五任务按回复文本核对：宿主存的是流出来的文本，所以把回复也流出去
+    if (isFtTurn(text, cwd)) delta(final);
   } else if (text.includes('[mock:args]')) {
     // 报告完整的启动参数（钉住评估开关关着时参数不变）
     final = JSON.stringify(args);
