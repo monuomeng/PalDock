@@ -20,7 +20,7 @@ export function receiptInput(store: StorePort, supervisor: ReceiptSupervisor, wa
   if (wake.status !== 'running') return base;
   const subtaskId = store.coordinator.getMainSession(wake.sessionId)?.subtaskId;
   const progress = subtaskId ? supervisor.progress(subtaskId) : undefined;
-  if (progress?.state !== 'running') return { ...base, waiting: progress?.state === 'queued' ? (progress.locked ? 'locked' : 'busy') : 'starting' };
+  if (progress?.state !== 'running') return { ...base, waiting: progress?.state === 'queued' ? progress.locked || 'busy' : 'starting' };
   return { ...base, startedMs: progress.startedMs, last: progress.last, command: progress.command ?? null, waitingFor: progress.waitingFor ?? null, behind: wakesBehind(store, wake.sessionId) };
 }
 

@@ -82,7 +82,7 @@ import {
 import { describe, isInsideReal, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
 import type { GitOpsService } from './git-ops.js';
-import type { OldRuns } from './old-runs.js';
+import type { OldRuns, StillThere } from './old-runs.js';
 import { runCheck } from './check-runner.js';
 import {
   addWorktree,
@@ -251,8 +251,8 @@ export interface SupervisorDeps {
   onRunReleased?: (subtaskId: string) => void;
   /** 这一步从头开工的整份提示词（调度器的 promptFor）：打断时还没有原生会话、续不上换了新会话时用；缺省时只有纠偏说明（测试）。 */
   fullPrompt?: (subtask: SubtaskRecord) => string;
-  /** 上次没退干净的执行器锁着的目录（P6-03）：要在里面写的 Run 排队等；缺省时没有锁（测试）。 */
-  oldRuns?: Pick<OldRuns, 'lockOn'>;
+  /** 没退干净的执行器锁着的目录和步骤（P6-03）：排队等；叫停后核实不了的也锁上。缺省时没有锁（测试）。 */
+  oldRuns?: Pick<OldRuns, 'lockOn' | 'lockOfStep' | 'hold' | 'settle'>;
   /** PalDock 的版本，记在每次 Run 的快照上（P6-14）；缺省时不记（测试）。 */
   appVersion?: string;
 }
@@ -351,6 +351,8 @@ interface LiveRun {
   rootIdentity?: Promise<string | null>;
   /** 叫停时、发中断前拍的第一份进程快照（P4-21 补强）。 */
   exitSnapshot?: Promise<RunExitTree>;
+  /** 拍那份快照时，开始列进程的时刻（ISO）。 */
+  exitSeenAt?: string;
   check: AbortController;
   /** 待审批的写文件请求带的内容（批准后记成写入证据）。 */
   writeRequests: Map<string, RuntimeWrite[]>;
@@ -588,12 +590,17 @@ export class RunSupervisor {
     return true;
   }
 
-  /** 要写的目录被上次没退干净的执行器锁着（P6-03）。只读的不看锁：开工会、答复轮、只读的协调助手、「交给助手看看」。 */
+  /**
+   * 被没退干净的执行器挡着（P6-03）：这一步自己上次的还没退，什么都不开；要写的目录被别的步骤的锁着，写的不开。
+   * 只读的不看目录：开工会、答复轮、只读的协调助手、「交给助手看看」。
+   */
   private lockedFor(subtaskId: string, plan: RunPlan): OldRunLock | undefined {
     const { store, oldRuns } = this.deps;
     const subtask = oldRuns && store.tasks.getSubtask(subtaskId);
     const task = subtask && store.tasks.getTask(subtask.taskId);
-    if (!oldRuns || !subtask || !task || plan.kickoff || plan.reply || plan.readOnly) return undefined;
+    if (!oldRuns || !subtask || !task) return undefined;
+    const own = oldRuns.lockOfStep(subtaskId);
+    if (own || plan.kickoff || plan.reply || plan.readOnly) return own;
     const mode = this.modeOf(task, plan);
     const role = plan.review?.role ?? subtask.role;
     if (mode === 'conversation' && this.policyOf(task, subtask, role, mode).isolation === 'readonly') return undefined;
@@ -604,11 +611,13 @@ export class RunSupervisor {
     return dir ? oldRuns.lockOn(dir) : undefined;
   }
 
-  /** 排着等这个目录解开的：哪个任务、任务或步骤的名字（「待我处理」上列出来）。 */
-  waitingFor(lockedDir: string): { taskId: string; name: string }[] {
+  /** 排着等这一把锁解开的：哪个任务、任务或步骤的名字（「待我处理」上列出来）。 */
+  waitingFor(lock: OldRunLock): { taskId: string; name: string }[] {
     const { store } = this.deps;
     return this.queue.flatMap(({ subtaskId, plan }) => {
-      if (this.lockedFor(subtaskId, plan)?.dir !== lockedDir) return [];
+      const by = this.lockedFor(subtaskId, plan);
+      // 同一个目录锁了两把的，两把都要解开才轮得到
+      if (!by || (by !== lock && !(by.writes && lock.writes && by.dir === lock.dir))) return [];
       const subtask = store.tasks.getSubtask(subtaskId)!;
       const name = subtask.planId ? (nodeOf(store, subtask)?.title ?? subtask.goal.slice(0, 40)) : store.tasks.getTask(subtask.taskId)!.title;
       return [{ taskId: subtask.taskId, name: `「${name}」` }];
@@ -723,11 +732,12 @@ export class RunSupervisor {
    * 子任务现在走到哪一步（AU-15 回执）：排在并发上限后面（queued），执行器在启动（starting），在跑（running，带最近一条宿主事件）；
    * 不在这里为 undefined。
    */
-  progress(subtaskId: string): { state: 'queued'; locked: boolean } | { state: 'starting' } | ({ state: 'running' } & WorkProgress) | undefined {
+  progress(subtaskId: string): { state: 'queued'; locked: false | 'locked' | 'locked_talk' } | { state: 'starting' } | ({ state: 'running' } & WorkProgress) | undefined {
     const live = this.live.get(subtaskId);
     if (!live) {
       const queued = this.queue.find((q) => q.subtaskId === subtaskId);
-      return queued && { state: 'queued', locked: this.lockedFor(subtaskId, queued.plan) !== undefined };
+      const lock = queued && this.lockedFor(subtaskId, queued.plan);
+      return queued && { state: 'queued', locked: lock ? (!lock.writes && lock.state === 'unclear' ? 'locked_talk' : 'locked') : false };
     }
     if (live.runningAtMs === undefined) return { state: 'starting' };
     // 在等审批时最近在做的就是等审批；在等人（批准、回答问题）的写在等什么，不算卡住（4.7 第 2 条）
@@ -2176,7 +2186,7 @@ export class RunSupervisor {
     this.publish(this.deps.store.coordinator.closeAsksOfRun(live.run.id));
     live.guard?.stop();
     // 打断并纠偏：核实退出出错（抛出）也要收尾，核实不了按没退出转阻塞，不让这一步停在执行中
-    if (live.cancelRequested) this.background(this.checkExit(live).finally(() => live.correcting && this.afterCorrection(live)));
+    if (live.cancelRequested) this.background(this.confirmExit(live));
     // 没取证的 Run（单人主会话、审阅、失败的）也记下结束快照，提交时据此找「这次的改动」
     if (live.snapshot && !live.snapshot.ended && live.worktree) {
       this.background(this.endSnapshot(live, live.worktree).then(() => undefined).catch((error) => this.deps.log(`end snapshot ${live.run.id} failed: ${errorText(error)}`)));
@@ -2252,6 +2262,7 @@ export class RunSupervisor {
   /** 叫停时的第一份进程快照：限时；超时也返回（记「采集不完整」），并存库，重启后据此核实。 */
   private snapshot(live: LiveRun): Promise<RunExitTree> {
     const ms = this.limits.exitSnapshotMs;
+    live.exitSeenAt = new Date().toISOString();
     const timedOut: RunExitTree = { members: [], gaps: [{ kind: 'timeout', detail: REASON.snapshotMissing(`叫停时 ${Math.round(ms / 1000)} 秒内没拍到进程快照`) }] };
     const work = (async () => {
       const startedAt = await (live.rootIdentity ?? Promise.resolve(null));
@@ -2277,17 +2288,32 @@ export class RunSupervisor {
     await handle.cancel().catch((error) => this.deps.log(`cancel failed: ${errorText(error)}`));
   }
 
+  /** 叫停的 Run：核实退出的这段时间它写的目录先锁着，核实不了就接着锁（P6-03）；然后才接着做纠偏的下一轮。 */
+  private async confirmExit(live: LiveRun): Promise<void> {
+    const { oldRuns } = this.deps;
+    // 没起来的、没有独立进程的（只在测试的模拟执行器里）没有要等的
+    if (live.handle?.pid !== undefined) oldRuns?.hold(live.run.id);
+    let left: StillThere | null = { seenAt: null, members: [], mainExited: false };
+    try {
+      left = await this.checkExit(live);
+    } finally {
+      oldRuns?.settle(live.run.id, left);
+      if (live.correcting) this.afterCorrection(live);
+    }
+  }
+
   /**
    * 叫停的 Run 收尾后核实退出（P4-21，2026-11-30 补强为整棵进程树）：先等执行器主进程退出（dispose），
    * 再从第一份快照里仍能核实身份的存活成员补采后代、在期限内等它们退出，到期还在的按身份逐个从叶子到根补杀。
    * 采集完整且已记录的进程全部退出才记 exited；执行器根本没起来的记 exited。只有 exited 才能对你说「已停止」。
+   * 返回还可能在的（都退了为 null）。
    */
-  private async checkExit(live: LiveRun): Promise<void> {
+  private async checkExit(live: LiveRun): Promise<StillThere | null> {
     const { store } = this.deps;
     const handle = live.handle;
     if (!handle) {
       this.publish(store.runs.setExitState(live.run.id, 'exited', '执行器还没起来就叫停了', 0));
-      return;
+      return null;
     }
     const deadline = Date.now() + this.limits.exitWaitMs;
     let timer: NodeJS.Timeout | undefined;
@@ -2299,7 +2325,7 @@ export class RunSupervisor {
     if (handle.pid === undefined) {
       const reason = mainExited ? undefined : REASON.exitUnconfirmed(live.run.runtime, Math.round(this.limits.exitWaitMs / 1000));
       this.publish(store.runs.setExitState(live.run.id, mainExited ? 'exited' : 'unverified', reason, 0));
-      return;
+      return null;
     }
     const first = await (live.exitSnapshot ?? this.snapshot(live));
     const { tree, verdict } = await verifyAndKill(this.processes, first, {
@@ -2310,6 +2336,7 @@ export class RunSupervisor {
     });
     store.runs.setExitTree(live.run.id, tree);
     this.publish(store.runs.setExitState(live.run.id, verdict.state, verdict.note, verdict.tracked));
+    return verdict.state === 'exited' ? null : { seenAt: live.exitSeenAt ?? null, members: tree.members, mainExited };
   }
 
   /** 按入队顺序启动还有名额的；所在任务已满的留在队里，不挡后面其他任务的。 */

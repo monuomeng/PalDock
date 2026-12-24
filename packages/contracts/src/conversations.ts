@@ -166,8 +166,8 @@ export interface ReceiptProgress {
   ahead: number;
   /** 执行器开这一轮的时间（离开启动）；还没开为 null。 */
   startedMs: number | null;
-  /** 还没开时卡在哪一步：同时在跑的助手满了、目录被上次没退干净的执行器锁着（P6-03）、执行器在启动。 */
-  waiting: 'busy' | 'locked' | 'starting' | null;
+  /** 还没开时卡在哪一步：同时在跑的助手满了、被上次没退干净的执行器挡着（P6-03；locked_talk 为说不清，再发一句就接着做）、执行器在启动。 */
+  waiting: 'busy' | 'locked' | 'locked_talk' | 'starting' | null;
   /** 最近一条宿主事件（类别，不含命令原文）。 */
   last: { atMs: number; kind: 'reply' | 'command' | 'file' | 'approval' | 'tool' | 'reasoning' | 'read' | 'other' } | null;
   /** 正在跑的一条命令（执行器报了开始、还没报结束，4.7 第 2 条）：开始的时间、最近一次有输出的时间；没有为 null，旧版本没有。 */

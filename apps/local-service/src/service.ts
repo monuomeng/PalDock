@@ -282,7 +282,7 @@ export class LocalService {
         log,
         lastBeat: lock.lastBeat,
         ...options.oldRuns,
-        waiting: (dir) => service.supervisor?.waitingFor(dir) ?? [],
+        waiting: (locked) => service.supervisor?.waitingFor(locked) ?? [],
         onReleased: (runId, resume) => void recovery?.resumeAfter(runId, resume),
       });
       oldRuns.begin(recoveryReport.interruptedRuns.map((r) => r.id));
@@ -295,6 +295,7 @@ export class LocalService {
       // 任务图调度器（推进下游）和验收闸门（交付后核对、审阅）
       const publish = (events: PersistentEvent[]) => {
         service.broadcast(events);
+        oldRuns.onEvents(events);
         service.channels.onEvents(events);
         service.scheduler.onEvents(events);
         service.gate.onEvents(events);

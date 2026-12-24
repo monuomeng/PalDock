@@ -208,13 +208,17 @@ export interface RunExitTree {
 }
 
 /**
- * 上次没有正常退出，这次运行的执行器或它跑的命令可能还在（P6-03）：它干活的目录锁着，不续做，别的任务也不在里面写。
+ * 上次没有正常退出、或者叫停以后核实不了（P6-03），这次运行的执行器或它跑的命令可能还在：不续做；会写东西的，它干活的目录也锁着，别的任务不在里面写。
  * checking 还没核实完；alive 认得出是它的进程还在；unclear 列不出进程，或者有来路不明、可能是它的。都没了就删掉这条。
  */
 export type OldRunState = 'checking' | 'alive' | 'unclear';
 export interface OldRunLock {
   state: OldRunState;
   dir: string;
+  /** 它会不会写东西；只读的只挡它自己那一步（那个对话），不锁目录。 */
+  writes: boolean;
+  /** 是叫停以后核实不了的；false 为服务没有正常退出。 */
+  stopped: boolean;
   /** 从什么时候锁起。 */
   since: string;
   /** 它最晚到什么时候还可能起新的进程；null 为一直到现在（它还在，或者说不准）。 */
@@ -232,11 +236,13 @@ export interface OldRunLock {
 }
 
 /** 「待我处理」和任务页上的一条：哪一步的执行器还在、锁着哪个目录、谁在等。 */
-export interface OldRunView {
+export interface OldRunView extends Pick<OldRunLock, 'writes' | 'stopped' | 'resume'> {
   runId: string;
   taskId: string;
   /** 任务标题，按计划拆的再加哪一步。 */
   title: string;
+  /** 是只读的对话：说不清时，他再发一句就照新的一轮做。 */
+  talk: boolean;
   state: OldRunState;
   dir: string;
   since: string;
