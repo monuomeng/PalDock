@@ -339,6 +339,8 @@ export interface CoordinatorStorePort {
   eventWakesSince(sessionId: string, sinceIso: string, excludePrefix?: string): { count: number; lastStartedAt: string | null };
   doneWakes(sessionId: string): number;
   listWakes(sessionId: string, limit: number): WakeRecord[];
+  /** 说明以 notePrefix 开头、已经不跑的唤醒（没开成轮或那一轮没跑成），按先后：攒着等下一轮带上的进度。 */
+  wakesNoted(sessionId: string, notePrefix: string): WakeRecord[];
   getWake(id: number): WakeRecord | undefined;
   /** 按去重键找唤醒（开工会作答那次：重启后看它还在不在跑）。 */
   wakeByKey(dedupeKey: string): WakeRecord | undefined;

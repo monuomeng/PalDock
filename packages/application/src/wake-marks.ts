@@ -14,8 +14,12 @@ export const gatedEventWake = (wake: Pick<WakeRecord, 'trigger' | 'summary'>) =>
 
 /**
  * 只记进度、不单开一轮协调助手的唤醒（评估开关后，监督线程 2026-12-10）：交给你处理那次、@ 成员那次。
- * 记成 dropped 并写这个说明，协调助手下次真的开轮时放在开头带给它（带过以后说明改成带给了哪一次）。
+ * 记成 dropped 并写这个说明，协调助手下次真的开轮时放在开头带给它（那一轮跑成了，说明才改成带给了哪一次；没跑成的下一轮再带）。
+ * 说明后面可以接「；原因」：任务事件的那一轮自己没跑成、或今天满了没开（host_progress 开着时），也留给下一轮。
  */
 export const CARRIED_NOTE = '只记进度：下次协调助手开轮时带上';
 
 export const carryWake = (store: Pick<StorePort, 'coordinator'>, wakeId: number): PersistentEvent[] => store.coordinator.setWake(wakeId, 'dropped', { note: CARRIED_NOTE }).events;
+
+/** 本来要开轮、没开成或没跑成的任务事件，留给下一轮带上（host_progress）：说明里写为什么。 */
+export const carriedBecause = (why: string): string => `${CARRIED_NOTE}；${why}`;

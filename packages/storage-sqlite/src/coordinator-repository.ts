@@ -137,6 +137,10 @@ const SQL = {
       FROM plans p JOIN tasks t ON t.id = p.task_id
      WHERE p.proposed_by_run_id = ?
      GROUP BY t.id ORDER BY t.created_at`,
+  // wakes_by_session；每开一轮查一次
+  wakesNoted: `
+    SELECT ${COLUMNS.wake()} FROM wakes
+     WHERE session_id = ?1 AND status IN ('dropped', 'failed') AND substr(note, 1, length(?2)) = ?2 ORDER BY id`,
   requeueRunning: `
     UPDATE wakes SET status = 'pending', note = ?, run_id = NULL WHERE status = 'running'
     RETURNING ${COLUMNS.wake()}`,
@@ -407,6 +411,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
       }
       return { record, events };
     });
+  }
+
+  wakesNoted(sessionId: string, notePrefix: string): WakeRecord[] {
+    return this.db.all<WakeRecord>(SQL.wakesNoted, sessionId, notePrefix);
   }
 
   requeueRunningWakes(note: string): Change<WakeRecord[]> {

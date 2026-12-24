@@ -48,8 +48,13 @@ import { createSession, landingSession, originSession, recentSessions } from './
 const isChannelOnlySession = (s: MainSessionRecord) => /^(?:飞书|Telegram) · /.test(s.title);
 
 const PROGRESS_HINT = '\n这是团队的进度回报，你这一轮的回复不会发到对话里，也不会保存。只有需要用户决定、出了问题，或者整个任务收工时，才用 notify_user 告诉用户一句；普通交接不用说。';
-/** 带进来的只记进度唤醒最多往回看几条（会话里最近的唤醒，按编号倒序）。 */
-const CARRY_LOOKBACK = 50;
+/** 要唤醒协调助手的任务事件。carry：这一组评估开关开着时只记进度、不开轮（host_progress 开着时两种都不开）。 */
+interface FoundEvent {
+  sessionId: string;
+  summary: string;
+  taskId: string;
+  carry?: 'team_finish' | 'host_progress';
+}
 /** 评估开关后（监督线程 2026-12-10，第二次探针协调助手每次进度都重读文件）：进度唤醒只更新进度。 */
 const PROGRESS_ONLY = '只更新进度，不用读文件核对。';
 /** 决定 83（评估开关后面）：只读角色的命令交协调助手判时，唤醒里只给这一类加的一句（钉住）。 */
@@ -70,8 +75,9 @@ function readonlyCommandText(detail: string): string {
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
 import { MEMORY_WAIT_MS, type MemoryService } from './memory-service.js';
 import { lateWake, receiptInput } from './receipt-input.js';
-import { CARRIED_NOTE, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
+import { CARRIED_NOTE, carriedBecause, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 import { evalOn } from './coordinator-eval.js';
+import { progressDigest } from './progress-digest.js';
 
 export { PROGRESS_WAKE_MARK };
 
@@ -160,6 +166,8 @@ export class CoordinatorService {
   /** 等项目记忆那一层的会话：在等 / 到点了（这一轮不带先走）。 */
   private readonly memoryWait = new Map<string, 'waiting' | 'late'>();
   private readonly memoryWaitMs: number;
+  /** 正在跑的那一轮带着哪几条攒下的进度（唤醒编号 → 那几条的编号）：跑成了才记成带过，服务重启就当没带。 */
+  private readonly carrying = new Map<number, number[]>();
   /** 每个主会话上次用的工作模式（团队 / 单人和隔离方式）；变了就新开会话，换一套角色说明。 */
   private readonly lastMode = new Map<string, string>();
   private readonly batch: MicroBatch<string>;
@@ -709,7 +717,7 @@ export class CoordinatorService {
     if (!wake) return;
     out.push(...wake.events);
     // 只记进度的（评估开关后）：不开轮，下次协调助手真的开轮时带上
-    if (found.carry && evalOn('team_finish')) return void out.push(...carryWake(this.store, wake.record.id));
+    if (found.carry && (evalOn(found.carry) || evalOn('host_progress'))) return void out.push(...carryWake(this.store, wake.record.id));
     sessions.add(found.sessionId);
   }
 
@@ -762,7 +770,7 @@ export class CoordinatorService {
   }
 
   /** 要唤醒协调助手的任务事件，以及一行摘要；其余事件返回 undefined。 */
-  private taskEvent(event: PersistentEvent, out: PersistentEvent[]): { sessionId: string; summary: string; taskId: string; carry?: boolean } | undefined {
+  private taskEvent(event: PersistentEvent, out: PersistentEvent[]): FoundEvent | undefined {
     const { store } = this;
     const at = (taskId: string, summary: string) => {
       const sessionId = this.sessionOfTask(taskId);
@@ -823,7 +831,7 @@ export class CoordinatorService {
         if (!task || task.status === 'succeeded') return undefined;
         const run = store.runs.latestRun(event.aggregateId);
         const handoff = run && store.runs.getHandoff(run.id);
-        return this.progress(at(node.taskId, `节点「${node.title}」交付并通过验收${handoff ? `。交接：${handoff.summary.slice(0, 300)}` : ''}`));
+        return this.progress(at(node.taskId, `节点「${node.title}」交付并通过验收${handoff ? `。交接：${handoff.summary.slice(0, 300)}` : ''}`), true);
       }
       case 'gate.decided': {
         const node = this.nodeTitle(event.aggregateId);
@@ -834,7 +842,8 @@ export class CoordinatorService {
           return this.handedToUser(at(node.taskId, `节点「${node.title}」${unmet ? '未达成，' : ''}交给用户处理${why}`), event.aggregateId);
         }
         // 退回重做（P4-19）：进度唤醒，由协调助手判断要不要说
-        if (event.payload.outcome === 'rework') return this.progress(at(node.taskId, `节点「${node.title}」被退回重做${why}`));
+        // 同一步第二次自动退回照旧开一轮（host_progress 开着时）：再退一次就交给用户了，值得它看一眼；前几次为什么退在宿主写的进度里
+        if (event.payload.outcome === 'rework') return this.progress(at(node.taskId, `节点「${node.title}」被退回重做${why}`), store.runs.autoReworkCount(event.aggregateId) < 2);
         return undefined;
       }
       case 'task.status_changed': {
@@ -867,7 +876,8 @@ export class CoordinatorService {
         if (event.payload.status === 'expired' && approval && beforeRestore(store, approval.requestedAt)) return undefined;
         const run = approval && store.runs.getRun(approval.runId);
         const node = run && this.nodeTitle(run.subtaskId);
-        return node && at(node.taskId, `节点「${node.title}」的审批${event.payload.status === 'denied' ? '被拒绝' : '过期（自动拒绝）'}：${approval!.summary}`);
+        const denied = node && at(node.taskId, `节点「${node.title}」的审批${event.payload.status === 'denied' ? '被拒绝' : '过期（自动拒绝）'}：${approval!.summary}`);
+        return denied && { ...denied, carry: 'host_progress' };
       }
       default:
         return undefined;
@@ -883,39 +893,45 @@ export class CoordinatorService {
    * 交给你决定的一步（AU-00 未达成、卡住）：对话里的卡片由 chat.get 按这一步的状态摆出来（3.7，和「需要你做」同一种样子），
    * 飞书、Telegram 由 ChannelNotifier 发同一张带按钮的卡片；不再发带 Q 编号的系统消息。协调助手这一轮只更新进度，回复不进主对话。
    */
-  private handedToUser(found: { sessionId: string; summary: string; taskId: string } | undefined, subtaskId: string) {
+  private handedToUser(found: FoundEvent | undefined, subtaskId: string): FoundEvent | undefined {
     if (!found) return found;
     const decision = decisionOf(this.store, this.store.tasks.getSubtask(subtaskId));
     const card = decision ? `「${decisionHead(decision)}」（原因${decision.why ? `：${decision.why}` : '在卡片上'}；可选：${decisionChoices(decision)}）` : '一张等他决定的卡片';
     return {
       ...found,
-      carry: true,
+      carry: 'team_finish',
       summary: `${PROGRESS_WAKE_MARK}${found.summary}
 PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一张。你这一轮的回复不会发给用户，也不要再用 notify_user 告诉他同一件事；他在卡片上选了以后，这一步会按他的选择接着走，你会收到进度。`,
     };
   }
 
   /**
-   * 只记进度、没单开一轮的唤醒（评估开关后）：这次开轮时按先后放在开头带上（只取第一行，去掉进度标记），带过的改说明，不会带第二次。
-   * 开关关着时不会有这种唤醒，返回空串。
+   * 只记进度、没单开一轮的唤醒（评估开关后）：这次开轮时放在开头带上。这一轮跑成了才记成带过（wakeEnded）：
+   * 没跑成、被叫停、服务重启的，下一轮照样带。开关关着时不会有这种唤醒，返回空串。
+   * host_progress 开着时换成宿主按库里现状写的一段（progress-digest.ts），任务事件那一轮还写上它那个任务的现状；
+   * 只开别的组时照旧逐条带第一行，去掉进度标记。
    */
-  private carriedInto(sessionId: string, wakeId: number): string {
-    // 带进下一轮的唤醒只有两处会记：交给你处理那几次（team_finish）和群里 @（requirement_change，判定以后另有真的唤醒）
-    if (!evalOn('team_finish') && !evalOn('requirement_change')) return '';
-    const { coordinator } = this.store;
-    const carried = coordinator
-      .listWakes(sessionId, CARRY_LOOKBACK)
-      .filter((w) => w.status === 'dropped' && w.note === CARRIED_NOTE && w.id < wakeId)
-      .reverse();
+  private carriedInto(sessionId: string, wake: WakeRecord): string {
+    this.carrying.delete(wake.id);
+    // 会记这种唤醒的：交给你处理（team_finish）、群里 @（requirement_change，判定以后另有真的唤醒）、普通进度（host_progress）
+    const digested = evalOn('host_progress');
+    if (!digested && !evalOn('team_finish') && !evalOn('requirement_change')) return '';
+    const carried = this.store.coordinator.wakesNoted(sessionId, CARRIED_NOTE);
+    if (digested) {
+      const digest = progressDigest(this.store, carried, wake);
+      if (!digest) return '';
+      this.carrying.set(wake.id, digest.wakeIds);
+      return `${digest.text}\n\n`;
+    }
     if (carried.length === 0) return '';
-    this.deps.publish(carried.flatMap((w) => coordinator.setWake(w.id, 'dropped', { note: `已带给唤醒 #${wakeId}` }).events));
+    this.carrying.set(wake.id, carried.map((w) => w.id));
     const lines = carried.map((w) => `- ${w.summary.replace(PROGRESS_WAKE_MARK, '').split('\n', 1)[0]}`);
     return `（这之前还有 ${carried.length} 条进度，只记下了、没有单开一轮）\n${lines.join('\n')}\n\n`;
   }
 
-  /** 进度唤醒的摘要：带上标记和说明（回复不进主对话）。 */
-  private progress(found: { sessionId: string; summary: string; taskId: string } | undefined) {
-    return found && { ...found, summary: `${PROGRESS_WAKE_MARK}${found.summary}${PROGRESS_HINT}${evalOn('team_finish') ? PROGRESS_ONLY : ''}` };
+  /** 进度唤醒的摘要：带上标记和说明（回复不进主对话）。ordinary：普通进度，host_progress 开着时只记、不开轮。 */
+  private progress(found: FoundEvent | undefined, ordinary: boolean): FoundEvent | undefined {
+    return found && { ...found, ...(ordinary ? { carry: 'host_progress' } : {}), summary: `${PROGRESS_WAKE_MARK}${found.summary}${PROGRESS_HINT}${evalOn('team_finish') ? PROGRESS_ONLY : ''}` };
   }
 
   // ---- 唤醒循环 ----
@@ -958,7 +974,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
         const gate = this.eventGate(session);
         if (gate === 'drop') {
           const note = `今天的自动唤醒已达 ${this.limits.eventWakesPerDay} 次`;
-          this.deps.publish(coordinator.setWake(wake.id, 'dropped', { note }).events);
+          this.deps.publish(coordinator.setWake(wake.id, 'dropped', { note: this.keptFor(wake, note) ?? note }).events);
           this.recordDecision(session, 'wake_dropped', `${note}，跳过：${wake.summary}`);
           continue;
         }
@@ -1061,7 +1077,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
     const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
     // 只记进度的那几条不给交接那一轮带：带过就不再带，主对话会漏掉
-    const carried = handOver ? '' : this.carriedInto(session.sessionId, wake.id);
+    const carried = handOver ? '' : this.carriedInto(session.sessionId, wake);
     // 他亲口说话的那一轮，带上交接之后它还没听到的那几句（只有真的开起来了才算带过，见 openHandOvers）
     const ownWords = wake.trigger === 'user_message' && wake.messageId !== null && isOwnWords(store, session.sessionId, store.messages.get(wake.messageId));
     const handOvers = ownWords ? openHandOvers(store, session.sessionId, session.subtaskId) : [];
@@ -1223,7 +1239,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     if (wake?.status !== 'running') return 'ended';
     const session = coordinator.getMainSession(wake.sessionId);
     if (session && this.deps.supervisor.cancel(session.subtaskId)) return 'stopped';
-    this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: '你叫停了' }).events);
+    this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: this.keptFor(wake, '你叫停了') ?? '你叫停了' }).events);
     this.schedule(wake.sessionId);
     return 'stopped';
   }
@@ -1231,11 +1247,28 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   /** 唤醒的 Run 结束：成功记 done；原生会话续不上时放回队列（下次新开）；其余记 failed。 */
   private wakeEnded(wake: WakeRecord, status: string, reason: string | null): void {
     const { coordinator } = this.store;
+    const carried = this.carrying.get(wake.id) ?? [];
+    this.carrying.delete(wake.id);
     // 续不上原生会话、放回队列重试的不算这一轮结束
     if (!isResumeFailure(reason)) this.deps.roundEnded?.(wake);
-    if (status === 'succeeded') return this.deps.publish(coordinator.setWake(wake.id, 'done').events);
+    if (status === 'succeeded') {
+      return this.deps.publish(
+        this.store.transaction(() => [
+          ...coordinator.setWake(wake.id, 'done').events,
+          ...carried.flatMap((id) => coordinator.setWake(id, 'dropped', { note: `已带给唤醒 #${wake.id}` }).events),
+        ]),
+      );
+    }
     if (isResumeFailure(reason)) return this.deps.publish(coordinator.setWake(wake.id, 'pending', { note: '原生会话续不上，新开会话重试' }).events);
-    this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: reason ?? status }).events);
+    this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: this.keptFor(wake, `这一轮没跑成：${reason ?? status}`) ?? reason ?? status }).events);
+  }
+
+  /** host_progress 开着时，没开成或没跑成的任务事件留给下一轮带上（返回要写的说明）；别的唤醒返回 undefined，照旧。 */
+  private keptFor(wake: WakeRecord, why: string): string | undefined {
+    const { coordinator } = this.store;
+    if (!evalOn('host_progress') || wake.trigger !== 'task_event' || !coordinator.wakeTask(wake.id)) return undefined;
+    // 代批席位每次都是新的一轮，不带攒下的进度
+    return coordinator.getMainSession(wake.sessionId)?.lane === 'chat' ? carriedBecause(why) : undefined;
   }
 
   // ---- MCP 工具的后端 ----

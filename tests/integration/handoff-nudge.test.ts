@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CARRIED_NOTE, CoordinatorService, HANDOFF_NUDGE_PROMPT, IntegrationService, McpGateway, NUDGE_NOTE, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, TaskGraphScheduler, type McpCaller } from '@paldock/application';
+import { CARRIED_NOTE, CoordinatorService, HANDOFF_NUDGE_PROMPT, IntegrationService, McpGateway, NUDGE_NOTE, PlanService, ReviewGate, RunSupervisor, setCoordinatorEval, setEvalGroups, TaskGraphScheduler, type McpCaller } from '@paldock/application';
 import type { PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { REASON } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -20,6 +20,8 @@ const prompts: string[] = [];
 const resumed: (string | undefined)[] = [];
 /** 协调助手每一轮的提示词（交给你、进度这些唤醒开的轮）。 */
 const coordinatorPrompts: string[] = [];
+/** 协调助手接下来几轮跑不成（每轮减一）。 */
+let coordinatorFails = 0;
 
 /**
  * 每个用例一个：拿的是那个用例自己的库和网关（模块级的 store 到下一个用例就换了）。
@@ -46,6 +48,7 @@ class FakeRuntime implements RuntimeAdapter {
       // 协调助手的对话回合：只记提示词，直接答完
       if (store.tasks.getTask(store.tasks.getSubtask(store.runs.getRun(request.runId)!.subtaskId)!.taskId)?.kind === 'conversation') {
         coordinatorPrompts.push(request.prompt);
+        if (coordinatorFails-- > 0) return onEvent({ type: 'failed', message: '执行器断了' });
         return onEvent({ type: 'completed', finalMessage: '好的' });
       }
       const caller = gateway.authenticate(request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
@@ -138,6 +141,7 @@ afterEach(async () => {
   prompts.length = 0;
   resumed.length = 0;
   coordinatorPrompts.length = 0;
+  coordinatorFails = 0;
   events.length = 0;
   onWork = () => {};
 });
@@ -245,11 +249,39 @@ describe('交给你那次不单开一轮协调助手，只记进度（评估开�
     expect(coordinatorPrompts[0]).toContain('节点「核对报告」交给用户处理');
     expect(coordinatorPrompts[0]).toContain('那一步怎么了？');
     const asked = wakes().find((w) => w.trigger === 'user_message')!;
-    expect(wakes().find((x) => x.summary.includes('交给用户处理'))!.note).toBe(`已带给唤醒 #${asked.id}`);
     await until(() => store.coordinator.getWake(asked.id)?.status, (s) => s === 'done', '这一轮结束');
+    expect(wakes().find((x) => x.summary.includes('交给用户处理'))!.note).toBe(`已带给唤醒 #${asked.id}`);
     coordinator.send(sessionId, '好的', 'k-ok');
     await until(() => coordinatorPrompts.length, (n) => n === 2, '第二轮');
     expect(coordinatorPrompts[1]).not.toContain('只记下了');
+  });
+
+  it('开关开着：带着进度的那一轮没跑成，下一轮照样带上，不丢', async () => {
+    await setup(true);
+    const { subtask } = await runTask();
+    await until(subtask, handedToYou, '交给你');
+    coordinatorFails = 1;
+    const first = coordinator.send(sessionId, '那一步怎么了？', 'k-1')!;
+    await until(() => store.coordinator.getWake(first.wakeId)?.status, (s) => s === 'failed', '第一轮没跑成');
+    expect(wakes().find((x) => x.summary.includes('交给用户处理'))!.note).toBe(CARRIED_NOTE);
+    coordinator.send(sessionId, '还在吗？', 'k-2');
+    await until(() => coordinatorPrompts.length, (n) => n === 2, '第二轮');
+    expect(coordinatorPrompts[1]).toContain('节点「核对报告」交给用户处理');
+  });
+
+  it('只开 host_progress：两步的任务只在收工时开一轮，开头有宿主写的两步现状和交接', async () => {
+    await setup(false);
+    setEvalGroups(['host_progress']);
+    onWork = (caller) => submit(caller);
+    const nodes = ['查数', '复核'].map((title, i) => ({ key: `n${i}`, role: 'researcher', title, goal: 'g', paths: [], dependsOn: i ? ['n0'] : [] }));
+    const { plan } = await plans.propose(proposerRunId, { title: '两步', goal: 'g', nodes });
+    await plans.confirm(plan.id, store.plans.getPlan(plan.id)!.version);
+    await done(plan.taskId);
+    await until(() => wakes().at(-1), (w) => w?.status === 'done' && w.summary.includes('全部节点已通过'), '收工那一轮');
+    expect(coordinatorPrompts).toHaveLength(1);
+    expect(coordinatorPrompts[0]).toContain('（已收工）：2 步里 2 步通过');
+    for (const title of ['查数', '复核']) expect(coordinatorPrompts[0]).toMatch(new RegExp(`「${title}」（.+）已通过。交接：数字都对得上`));
+    expect(coordinatorPrompts[0]).toContain('全部节点已通过');
   });
 
   it('开关开着：步骤通过这类进度唤醒照常开轮，提示里多一句只更新进度、不用读文件核对', async () => {

@@ -101,6 +101,8 @@ const EXPECTED: Record<EvalGroup, Record<string, { added: string[]; removed: str
   readonly_judge: { briefReadonly: CHECK_RULE, review: CHECK_RULE },
   revert: { 'tools:coordinator': tool('propose_revert') },
   review_copy: { review: { added: ['你在这次交付的一份副本里审阅：可以运行测试和核对命令，需要构建就在副本里构建', '不要改已跟踪的文件，要临时文件就用命令在副本里建'], removed: ['你是只读的审阅助手：不要修改、提交或删除任何文件。'] } },
+  // 只改宿主什么时候开轮、开轮时带什么，说明和工具表一个字都不变
+  host_progress: {},
 };
 
 /** 行首对得上就算这一行（EXPECTED 里写的是行首）。 */
@@ -123,8 +125,8 @@ describe('评估开关按组拆开', () => {
 
   it('全开（PALDOCK_COORDINATOR_EVAL=1）：说明和工具表和评估开关补丁里 prompt-pins 钉的一样；@ 的两句和拆之前开关开着时一样', () => {
     setCoordinatorEval(true);
-    // 全开不含原型组（review_copy 只能按名字开）
-    expect([...evalGroups()]).toEqual(EVAL_GROUPS.filter((g) => g !== 'review_copy'));
+    // 全开不含原型组（review_copy、host_progress 只能按名字开）
+    expect([...evalGroups()]).toEqual(EVAL_GROUPS.filter((g) => g !== 'review_copy' && g !== 'host_progress'));
     const hashes = {
       coordinator: sha(coordinatorInstructions(project)),
       direct: sha(mainInstructions(project, { mode: 'solo', soloIsolation: 'direct' })),
