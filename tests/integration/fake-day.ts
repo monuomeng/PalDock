@@ -15,6 +15,8 @@ import { vi } from 'vitest';
 
 const DAY_MS = 24 * 3_600_000;
 const STEP_MS = 30_000;
+/** 等真的读写（起 git 进程、读写文件）最多等这么久；performance.now 没被假时钟接管，量的是真时间。 */
+const REAL_WAIT_MS = 10_000;
 
 /** 用例直接看的服务内部（都是真的实例，只是没有公开）。 */
 interface Inside {
@@ -179,18 +181,35 @@ export async function fakeDay(start: [number, number] = [18, 50], options: Parti
     };
     await calm();
   };
-  /** 简报要读 git、走真时间：等它那一队空了再往前走。 */
+  /** 真的等到 ready，最多 REAL_WAIT_MS；假时钟不动。 */
+  const real = async (ready: () => boolean) => {
+    const from = performance.now();
+    while (!ready() && performance.now() - from < REAL_WAIT_MS) await breathe();
+    return ready();
+  };
+  const counts = (table: string) => s.store.db.all<{ status: string; n: number }>(`SELECT status, count(*) AS n FROM ${table} GROUP BY status`).map((r) => `${r.status} ${r.n}`).join('、') || '没有';
+  /** 走到哪一步了：等不到的时候写进报错里。 */
+  const where = () => `收到的话：${counts('inbox')}；唤醒：${counts('wakes')}；轮次：${counts('runs')}；日志最后几行：${logs.slice(-5).join(' | ') || '没有'}`;
+  /** 简报要读 git、一轮开始前也要读 git，都走真时间：等它们完了再让假时钟往前走，机器慢的时候也不会走过头。 */
   const calm = async () => {
     await breathe(3);
     let done = false;
     void s.briefs.queue.then(() => (done = true));
-    for (let i = 0; i < 20_000 && !done; i++) await breathe();
+    // 只看唤醒开出来的轮次：有的用例自己往库里写一条 starting 的，那种不会往下走
+    const starting = () => s.store.db.get(`SELECT 1 FROM wakes w LEFT JOIN runs r ON r.id = w.run_id WHERE w.status = 'running' AND (r.id IS NULL OR r.status = 'starting') LIMIT 1`) !== undefined;
+    if (!(await real(() => done && !starting()))) throw new Error(`真的等了 ${REAL_WAIT_MS / 1000} 秒，${done ? '有一轮一直没开始' : '简报一直没写完'}。${where()}`);
   };
   const go = async (ms: number) => {
     for (let left = ms; left > 0; left -= STEP_MS) {
       await vi.advanceTimersByTimeAsync(Math.min(left, STEP_MS));
       await calm();
     }
+  };
+  /** 等 ready 成立：假时钟一次走 5 秒，最多走 200 秒；真时间最多 REAL_WAIT_MS。等不到就报走到了哪一步。 */
+  const when = async (what: string, ready: () => boolean) => {
+    const from = performance.now();
+    for (let i = 0; i < 40 && !ready() && performance.now() - from < REAL_WAIT_MS; i++) await go(5_000);
+    if (!(await real(ready))) throw new Error(`没等到「${what}」。${where()}`);
   };
   const quit = async () => {
     if (!live) return;
@@ -220,6 +239,7 @@ export async function fakeDay(start: [number, number] = [18, 50], options: Parti
     at,
     zero,
     calm,
+    when,
     /** 走到某一刻（按现在的钟）。 */
     until: (ms: number) => go(ms - Date.now()),
     go,

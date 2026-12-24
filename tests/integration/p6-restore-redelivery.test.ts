@@ -31,16 +31,10 @@ const say = async (text: string, id: string, extra: object = {}) => {
   day.phone.say(text, id, extra);
   await day.minutes(0.5);
 };
-/** 一共开始了 n 轮：启动要走真的读写，不只看假时钟走了多久；多等一会儿，看没有多出来的。 */
+/** 一共开始了 n 轮；多走 25 秒，看没有多出来的。 */
 const rounds = async (n: number) => {
-  for (let i = 0; i < 40 && ai.rounds.length < n; i++) {
-    await new Promise((r) => setImmediate(r));
-    await day.go(5_000);
-  }
-  for (let i = 0; i < 5; i++) {
-    await new Promise((r) => setImmediate(r));
-    await day.go(5_000);
-  }
+  await day.when(`第 ${n} 轮开始`, () => ai.rounds.length >= n);
+  for (let i = 0; i < 5; i++) await day.go(5_000);
   expect(ai.rounds).toHaveLength(n);
 };
 const cards = (title: string) => day.on('phone', title);

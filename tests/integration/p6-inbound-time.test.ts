@@ -28,12 +28,8 @@ const start = async (at: [number, number] = [18, 50], auto = false) => {
   ai.auto = auto;
   day = await fakeDay(at, { runtimes: { claude: ai } });
 };
-/** 第 n 轮开始了：启动要走真的读写，不只看假时钟走了多久。 */
 const turn = async (n: number) => {
-  for (let i = 0; i < 40 && ai!.rounds.length < n; i++) {
-    await new Promise((r) => setImmediate(r));
-    await day.go(5_000);
-  }
+  await day.when(`第 ${n} 轮开始`, () => ai!.rounds.length >= n);
   return ai!.rounds[n - 1]!;
 };
 const callerOf = (n: number): McpCaller | undefined => day.s.mcp.authenticate(ai!.rounds[n - 1]!.request.mcpServer!.env.PALDOCK_MCP_TOKEN!);
@@ -59,6 +55,8 @@ describe('攒着的一下子都来了', () => {
     expect(said()).toHaveLength(10);
     await day.minutes(4);
     expect(said()).toEqual(Array.from({ length: 12 }, (_, i) => `第 ${i} 句话说说看`));
+    await turn(12);
+    await day.minutes(1);
     expect(ai!.rounds).toHaveLength(12);
   });
 
