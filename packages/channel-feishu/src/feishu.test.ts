@@ -1,8 +1,10 @@
+import * as Lark from '@larksuiteoapi/node-sdk';
 import { ChannelDeliveryError, type ChannelSink, type ChannelState, type InboundEnvelope } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
 import { classifyFeishuError, FeishuAdapter, type FeishuTransport } from './adapter.js';
 import { parseCardAction, parseMessage, type MessageEvent } from './parse.js';
 import { renderCard } from './render.js';
+import { createLarkTransport } from './sdk.js';
 
 const ctx = { account: 'cli_app', botOpenId: 'ou_bot' };
 
@@ -108,6 +110,7 @@ describe('适配器', () => {
       sendCard: async (chatId) => (calls.push(`send:${chatId}`), { id: 'om_9', at: 1_766_000_000_000 }),
       patchCard: async (id) => void calls.push(`patch:${id}`),
       botOpenId: async () => 'ou_bot',
+      now: async () => 1_766_000_000_000,
       userName: async (id) => (calls.push(`name:${id}`), userName(id)),
     };
     const inbound: InboundEnvelope[] = [];
@@ -153,5 +156,29 @@ describe('适配器', () => {
     await handlers().message(message());
     expect(inbound).toHaveLength(1);
     expect(calls).toEqual(['send:oc_1', 'patch:om_9', 'close']);
+  });
+});
+
+describe('飞书现在几点', () => {
+  it('真的 SDK 把响应头交出来：有时间就用，没有就说不知道', async () => {
+    const http = Lark.defaultHttpInstance as unknown as { defaults: { adapter: unknown } };
+    const real = http.defaults.adapter;
+    let headers: Record<string, string> = { date: 'Thu, 24 Dec 2026 03:00:00 GMT' };
+    http.defaults.adapter = async (config: { url: string }) => ({
+      status: 200,
+      statusText: 'OK',
+      headers,
+      config,
+      data: config.url.includes('/auth/') ? { code: 0, tenant_access_token: 't', expire: 7200 } : { code: 0, bot: { open_id: 'ou_bot' } },
+    });
+    try {
+      const transport = createLarkTransport('cli_test', 'secret', 1000);
+      expect(await transport.now()).toBe(Date.parse('2026-12-24T03:00:00.000Z'));
+      headers = {};
+      expect(await transport.now()).toBeUndefined();
+      expect(await transport.botOpenId()).toBe('ou_bot');
+    } finally {
+      http.defaults.adapter = real;
+    }
   });
 });

@@ -1,4 +1,5 @@
 import { OPEN_TODO_STATUSES } from '@paldock/contracts';
+import { actionSubject, planSubject, questionSubject, remindSubject } from '../answer-order.js';
 import { executorOfRole } from '../agent-service.js';
 import type {
   Card,
@@ -70,12 +71,6 @@ const NOTIFY_STATUSES = new Set<SubtaskStatus>(['running', 'review', 'blocked', 
 const approvalSubject = (approvalId: string) => `approval:${approvalId}`;
 /** 合并成一组的审批：一条消息，处理完后更新它。 */
 const groupSubject = (groupId: string) => `approval-group:${groupId}`;
-/** 协调助手的问题：一条消息，处理后更新它。 */
-const questionSubject = (questionId: string) => `question:${questionId}`;
-/** 「需要你做」卡片：每个聊天一条，卡片关了更新它。 */
-const actionSubject = (actionId: string) => `action:${actionId}`;
-/** 卡片等了 24 小时的那次提醒：另一条，只发一次。 */
-const remindSubject = (actionId: string) => `action-24h:${actionId}`;
 /** 交给你决定的一步：按交给你的那次交付记（退回重做后又交给你是新的一张）。 */
 const decisionSubject = (subtaskId: string, runId: string) => `decide:${subtaskId}@${runId}`;
 
@@ -240,7 +235,7 @@ export class ChannelNotifier {
     const plan = this.deps.store.plans.getPlan(planId);
     if (!plan?.escalatedAt || plan.status === 'proposed') return;
     const task = this.deps.store.tasks.getTask(plan.taskId);
-    const subject = `plan:${planId}`;
+    const subject = planSubject(planId);
     for (const conversation of this.channels.activeDirectConversations()) {
       if (this.deps.store.outbox.hasSubject(conversation.id, subject)) this.deps.send(conversation, planDecidedCard(task?.title ?? '', plan.status, plan.decidedVia), subject);
     }
@@ -260,7 +255,7 @@ export class ChannelNotifier {
       store.transaction(() => {
         const event = this.channels.markPlanEscalated(c.plan.id, linked ? [linked.provider] : providers);
         if (!event) return;
-        for (const conversation of linked ? [linked] : targets) this.deps.send(conversation, this.planCardFor(base, conversation, nowMs), `plan:${c.plan.id}`);
+        for (const conversation of linked ? [linked] : targets) this.deps.send(conversation, this.planCardFor(base, conversation, nowMs), planSubject(c.plan.id));
         this.deps.publish([event]);
       });
     }
@@ -321,7 +316,7 @@ export class ChannelNotifier {
     const workspace = task && store.tasks.getWorkspace(task.workspaceId);
     if (!task || !workspace) return;
     const base = this.planCardBase({ plan, remoteApprovalLevel: workspace.remoteApprovalLevel, workspaceName: workspace.name, taskTitle: task.title }, store.plans.preflight(planId));
-    const subject = `plan:${planId}`;
+    const subject = planSubject(planId);
     this.channels.voidActions(planId);
     const nowMs = this.deps.now().getTime();
     for (const conversation of this.channels.activeDirectConversations()) {

@@ -18,12 +18,19 @@ import { errorText } from '../util.js';
 
 export type InboundOutcome = 'done' | 'rejected';
 
+/** 换算过的入站事件：sentAt 是电脑的钟；没和平台对过钟的（unsure）发送时刻不可信，不带。 */
+export type TimedEnvelope = InboundEnvelope & { unsure?: boolean };
+
+/** 对过一次钟管多久；问平台时间最多等多久（排在后面的话都等着它）。 */
+const CLOCK_FRESH_MS = 60_000;
+const CLOCK_WAIT_MS = 3_000;
+
 export interface ChannelHubDeps {
   store: StorePort;
   publishEphemeral(event: EphemeralEvent): void;
   log(message: string): void;
   /** 处理一条已落库的入站事件（身份、准入、路由、命令），见 InboundProcessor。 */
-  process(envelope: InboundEnvelope): Promise<InboundOutcome | { waitMs: number }>;
+  process(envelope: TimedEnvelope): Promise<InboundOutcome | { waitMs: number }>;
   /** 这个会话攒得太多，这一条不收（记审计）。 */
   overflow(envelope: InboundEnvelope): void;
   /** 这张还没发过的卡片还要不要发（排着的时候可能已经在别处处理掉了）。 */
@@ -52,11 +59,15 @@ export class ChannelHub {
   private timer: NodeJS.Timeout | undefined;
   private stopped = false;
   private kickQueued = false;
+  /** 正在跑的时候又有了新的工作：跑完再看一遍。 */
+  private readonly again = new Set<'draining' | 'dispatching'>();
   /** 连不上的渠道：整队停着，到 until 拿最早的一条去试；连着几次没成，间隔就越长。failures 为 0 的只是平台说在重连，还没试过。 */
   private readonly down = new Map<ChannelProvider, { failures: number; until: number }>();
 
-  /** 电脑的钟比平台的快多少（毫秒），每发成一条对一次；还没发过的不知道，按没差算。 */
-  private readonly ahead = new Map<ChannelProvider, number>();
+  /** 电脑的钟比平台的快多少（毫秒），什么时候对的。发成一条对一次，处理手机来的话之前太久没对也问一次。 */
+  private readonly clocks = new Map<ChannelProvider, { ahead: number; at: number }>();
+  /** 上次问平台时间是什么时候：不说时间的平台也只一分钟问一次。 */
+  private readonly asked = new Map<ChannelProvider, number>();
   private sendingSince = 0;
 
   constructor(private readonly deps: ChannelHubDeps) {}
@@ -93,7 +104,7 @@ export class ChannelHub {
         if (this.adapters.get(adapter.provider) === adapter) this.setState(adapter.provider, state, detail ?? null);
       },
       // 减的是开始发的那一刻：网络慢的时候宁可把他的话算早一点，也不把问题之前说的话算成答复
-      clock: (platformMs) => this.ahead.set(adapter.provider, this.sendingSince - platformMs),
+      clock: (platformMs) => this.align(adapter.provider, this.sendingSince, platformMs),
     };
     try {
       await adapter.start(sink);
@@ -135,15 +146,23 @@ export class ChannelHub {
     queueMicrotask(() => {
       this.kickQueued = false;
       if (this.stopped) return;
-      // 存储出错（例如数据库忙）只记日志，下次唤醒或定时兜底再试，不让服务因未处理的拒绝退出
-      const settle = (name: string) => (error: unknown) => this.deps.log(`${name} failed: ${errorText(error)}`);
-      this.draining ??= this.drainInbox()
-        .catch(settle('inbox'))
-        .finally(() => (this.draining = undefined));
-      this.dispatching ??= this.dispatchOutbox()
-        .catch(settle('outbox'))
-        .finally(() => (this.dispatching = undefined));
+      this.loop('draining', 'inbox', () => this.drainInbox());
+      this.loop('dispatching', 'outbox', () => this.dispatchOutbox());
     });
+  }
+
+  /**
+   * 已经在跑的不重复启动，记下来：它可能刚看过「没有了」、还没收尾，跑完再看一遍，不然新来的要等到 5 秒一次的兜底。
+   * 存储出错（例如数据库忙）只记日志，下次唤醒或定时兜底再试，不让服务因未处理的拒绝退出。
+   */
+  private loop(slot: 'draining' | 'dispatching', name: string, work: () => Promise<void>): void {
+    if (this[slot]) return void this.again.add(slot);
+    this[slot] = work()
+      .catch((error) => this.deps.log(`${name} failed: ${errorText(error)}`))
+      .finally(() => {
+        this[slot] = undefined;
+        if (this.again.delete(slot)) this.kick();
+      });
   }
 
   private setState(provider: ChannelProvider, state: ChannelState, detail: string | null): void {
@@ -228,7 +247,7 @@ export class ChannelHub {
       if (!item) return;
       let outcome: InboundOutcome = 'rejected';
       try {
-        const envelope = this.onPcClock(InboundEnvelope.parse(JSON.parse(item.payload)));
+        const envelope = await this.onPcClock(InboundEnvelope.parse(JSON.parse(item.payload)));
         const result = await this.deps.process(envelope);
         if (typeof result === 'object') {
           if (this.stopped) return;
@@ -245,10 +264,40 @@ export class ChannelHub {
   }
 
   /** 发送时刻换成电脑的钟，好和这边记的时刻比；不会晚于现在。 */
-  private onPcClock(envelope: InboundEnvelope): InboundEnvelope {
-    if (!envelope.sentAt) return envelope;
-    const at = Date.parse(envelope.sentAt) + (this.ahead.get(envelope.address.provider) ?? 0);
-    return { ...envelope, sentAt: new Date(Math.min(at, this.deps.now().getTime())).toISOString() };
+  private async onPcClock({ sentAt, ...envelope }: InboundEnvelope): Promise<TimedEnvelope> {
+    if (!sentAt) return envelope;
+    const { provider } = envelope.address;
+    await this.askClock(provider);
+    // 换算出来比现在还晚：对过以后电脑的钟被往回调了，作废重对
+    if (this.sentMs(provider, sentAt) > this.deps.now().getTime() + 1_000) {
+      this.clocks.delete(provider);
+      this.asked.delete(provider);
+      await this.askClock(provider);
+    }
+    if (!this.clocks.has(provider)) return { ...envelope, unsure: true };
+    return { ...envelope, sentAt: new Date(Math.min(this.sentMs(provider, sentAt), this.deps.now().getTime())).toISOString() };
+  }
+
+  private sentMs(provider: ChannelProvider, sentAt: string): number {
+    return Date.parse(sentAt) + (this.clocks.get(provider)?.ahead ?? 0);
+  }
+
+  private align(provider: ChannelProvider, askedAt: number, platformMs: number): void {
+    this.clocks.set(provider, { ahead: askedAt - platformMs, at: this.deps.now().getTime() });
+  }
+
+  /** 太久没对钟就问一次平台现在几点；问不到的接着用上次的。 */
+  private async askClock(provider: ChannelProvider): Promise<void> {
+    const now = this.deps.now().getTime();
+    const fresh = (at: number | undefined) => at !== undefined && Math.abs(now - at) < CLOCK_FRESH_MS;
+    const adapter = this.adapters.get(provider);
+    if (!adapter?.clock || fresh(this.clocks.get(provider)?.at) || fresh(this.asked.get(provider))) return;
+    this.asked.set(provider, now);
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), CLOCK_WAIT_MS)));
+    const platformMs = await Promise.race([adapter.clock().catch(() => undefined), timeout]);
+    clearTimeout(timer);
+    if (platformMs) this.align(provider, now, platformMs);
   }
 
   private async dispatchOutbox(): Promise<void> {

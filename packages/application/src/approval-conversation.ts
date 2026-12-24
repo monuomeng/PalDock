@@ -13,6 +13,7 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, isPlainConfirmation, notAConsent, P1_DEFAULTS, revertKeptText, revertUncertainCount } from '@paldock/domain';
+import { NOT_AN_ANSWER } from './answer-order.js';
 import type { GitOpsService } from './git-ops.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { errorText } from './util.js';
@@ -344,7 +345,10 @@ export class ApprovalConversation {
     if (q.status !== 'open') throw new CodedError('conflict', `这个问题已经${q.status === 'replaced' ? '被改写' : '处理过'}了`);
     const message = store.messages.get(input.userMessageId);
     if (!message || message.sessionId !== session.sessionId || message.role !== 'user') throw new CodedError('bad_request', 'userMessageId 不是用户在这个对话里的消息');
-    if (message.createdAt < q.createdAt) throw new CodedError('bad_request', '这条消息早于问题，不能当作对问题的回答');
+    // 手机来的话收到时就判过：引用了别的卡片、早于问题、分不清先后的，都记在问题上
+    const refused = store.questions.refusal(q.id, message.id);
+    if (refused) throw new CodedError('bad_request', refused);
+    if (message.createdAt < q.createdAt) throw new CodedError('bad_request', NOT_AN_ANSWER.before);
     // 只认触发这一轮的那条消息（0.3.9）：别的消息由它自己的那一轮处理
     if (wake.messageId === null || message.id !== wake.messageId) throw new CodedError('bad_request', `这条消息不是触发这一轮的那条（这一轮是消息 ${wake.messageId ?? '?'} 触发的）`);
     // 同一条消息对同一个问题只能交一次决定（持久化）：被拒也算用过，重启、重投、换个说法再交都不再执行
@@ -529,7 +533,8 @@ export class ApprovalConversation {
     if (!q) return undefined;
     // 触发这一轮的那条用户消息（在问题之后的才算回答）：编号给协调助手，交决定时要带上；不是最新的那条
     const trigger = triggerMessageId !== null ? this.store.messages.get(triggerMessageId) : undefined;
-    const answer = trigger && trigger.createdAt >= q.createdAt ? `这一轮是用户消息 ${trigger.id} 触发的（交决定时 userMessageId 填它，只按这条消息决定）。\n` : '';
+    const refused = trigger && this.store.questions.refusal(q.id, trigger.id);
+    const answer = refused ? `${refused}（这一轮不要用 resolve_approvals）。\n` : trigger && trigger.createdAt >= q.createdAt ? `这一轮是用户消息 ${trigger.id} 触发的（交决定时 userMessageId 填它，只按这条消息决定）。\n` : '';
     return (
       `当前在等用户回答的问题 ${q.id}：「${q.text.slice(0, 300)}」\n` +
       answer +

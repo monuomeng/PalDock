@@ -17,6 +17,7 @@ describe('Telegram 更新解析', () => {
   it('私聊文字消息', () => {
     expect(parseUpdate(text(), bot)).toEqual({
       eventId: 'update:100',
+      messageId: '1',
       address: { provider: 'telegram', account: '42', tenant: '', chatId: '7', threadKey: '', kind: 'dm' },
       sender: { externalId: '7', displayName: '小 王' },
       body: { kind: 'text', text: '加一个文件', mentionsBot: false },
@@ -92,8 +93,10 @@ describe('适配器', () => {
     const calls: { method: string; body: Record<string, unknown> }[] = [];
     const updates: (TgUpdate[] | Error)[] = [];
     let cursor: string | undefined;
-    const call: TelegramCall = async <T,>(method: string, body: object, options: { signal?: AbortSignal }) => {
+    const out: { date?: number } = {};
+    const call: TelegramCall = async <T,>(method: string, body: object, options: Parameters<TelegramCall>[2]) => {
       calls.push({ method, body: body as Record<string, unknown> });
+      if (out.date) options.onDate?.(out.date);
       if (method === 'getUpdates') {
         const next = updates.shift();
         if (next instanceof Error) throw next;
@@ -117,7 +120,7 @@ describe('适配器', () => {
       backoffMs: { base: 1, max: 5 },
       conflictBackoffMs: 3,
     });
-    return { adapter, sink, inbound, states, calls, updates, cursor: () => cursor, closed: () => closed };
+    return Object.assign(out, { adapter, sink, inbound, states, calls, updates, cursor: () => cursor, closed: () => closed });
   }
 
   const settle = async (until: () => boolean) => {
@@ -160,6 +163,14 @@ describe('适配器', () => {
     expect(bad.states).toEqual([['error', 'Bot Token 无效或已被撤销，请在设置里重新填写']]);
     expect(bad.calls.map((c) => c.method)).toEqual(['getMe']);
     await bad.adapter.stop();
+  });
+
+  it('问平台现在几点：取 getMe 响应头里的时间，没有就说不知道', async () => {
+    const t = setup();
+    expect(await t.adapter.clock()).toBeUndefined();
+    t.date = 1_766_000_000_000;
+    expect(await t.adapter.clock()).toBe(1_766_000_000_000);
+    expect(t.calls.map((c) => c.method)).toEqual(['getMe', 'getMe']);
   });
 
   it('发送返回消息 ID；更新时没有按钮会清掉旧键盘，内容未变算成功；失败按类别抛出', async () => {

@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IntegrationService, McpGateway, PlanConfirmIntent, PlanService, preflightReply, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService } from '@paldock/application';
+import { IntegrationService, McpGateway, PlanConfirmIntent, PlanService, preflightReply, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type AnswerVerdict } from '@paldock/application';
 import { CodedError, type PersistentEvent, type RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -582,6 +582,25 @@ describe('AU-00：开工预检', () => {
     expect(preflightReply('改用共享当前分支')).toBe('shared');
     expect(preflightReply('我提交了，重新检查')).toBe('recheck');
     expect(preflightReply('照常开工，但先改 README')).toBeUndefined();
+    (await started('a')).succeed();
+  });
+
+  it('手机来的「可以」：早于计划、分不清先后的不确认，说清楚；引用了别的卡片的交给协调助手；说得清在后面的才确认', async () => {
+    await setup();
+    const sessionId = store.runs.getRun(proposerRunId)!.sessionId!;
+    const intent = new PlanConfirmIntent({ store, plans: () => plans, publish: () => {}, log: (m) => logs.push(m) });
+    const plan = await propose([{ key: 'a', goal: '写 a.txt' }]);
+    const said = new Date(Date.parse(plan.createdAt) - 60_000);
+    const last = () => store.db.get<{ body: string }>(`SELECT body FROM messages ORDER BY id DESC LIMIT 1`)!.body;
+    const say = (verdict: AnswerVerdict) => intent.intercept(sessionId, '可以', null, 'desktop', said, () => verdict);
+    expect(say('before')).toMatchObject({ handled: true });
+    expect(last()).toContain('没当作对它的回答');
+    expect(say('unsure')).toMatchObject({ handled: true });
+    expect(last()).toContain('请再说一次或点卡片上的按钮');
+    expect(say('other')).toEqual({ handled: false });
+    expect(store.plans.getPlan(plan.id)!.status).toBe('proposed');
+    expect(say('after')).toMatchObject({ handled: true });
+    await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '说得清在后面');
     (await started('a')).succeed();
   });
 });

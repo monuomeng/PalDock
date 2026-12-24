@@ -413,11 +413,11 @@ export class LocalService {
         roundEnded: (wake) => service.requirementReview?.roundEnded(wake),
         // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）、记待办和改待办（P5）、「今天先到这」（P5-10）、「记住…」（P5-04，待办先认）；都不是就交给协调助手
         // 任务群里说的话只认停止这一个任务（AU-02 b 段）
-        intercept: (sessionId, text, source, by, taskId, messageId, said) => {
+        intercept: (sessionId, text, source, by, taskId, messageId, said, order) => {
           if (taskId) return service.stopper.interceptTask(sessionId, taskId, text, by);
           const stop = service.stopper.intercept(sessionId, text, source, by, said);
           if (stop.handled) return stop;
-          const confirm = planConfirm.intercept(sessionId, text, source, by, said);
+          const confirm = planConfirm.intercept(sessionId, text, source, by, said, order);
           if (confirm.handled) return confirm;
           const todo = service.todos.intercept(sessionId, text, source, by, taskId, messageId, said);
           if (todo.handled) return todo;

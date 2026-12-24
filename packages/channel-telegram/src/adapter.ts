@@ -127,6 +127,12 @@ export class TelegramAdapter implements ChannelAdapter {
       if (!isNotModified(error)) throw classifyTelegramError(error);
     }
   }
+
+  async clock(): Promise<number | undefined> {
+    let at: number | undefined;
+    await this.options.api.call('getMe', {}, { timeoutMs: this.options.sendTimeoutMs, onDate: (ms) => (at = ms) });
+    return at;
+  }
 }
 
 /** 重试也没用的错误：Token 无效或 bot 被删。 */

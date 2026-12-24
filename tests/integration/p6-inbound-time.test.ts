@@ -117,23 +117,129 @@ describe('过后才收到的话按发的时候算', () => {
       expect(day.store.runs.getApproval(approvalId)!.status).not.toBe('pending');
     });
 
-  it('电脑的钟比平台快 10 分钟：和平台对过以后，问题之后发的不会被当成之前的，反过来也不会', async () => {
+  /** 这条消息触发的那一轮里，拿它去批。 */
+  const decideWith = async (round: number, { questionId, approvalId }: { questionId: string; approvalId: string }, quote = '可以') => {
+    const { id } = day.store.db.get<{ id: number }>(`SELECT id FROM messages WHERE role = 'user' ORDER BY id DESC LIMIT 1`)!;
+    return day.s.mcp.call(callerOf(round)!, 'resolve_approvals', { questionId, items: [{ ref: approvalId, decision: 'allow' }], userMessageId: id, decisionQuote: quote }) as Promise<unknown>;
+  };
+  const status = (approvalId: string) => day.store.runs.getApproval(approvalId)!.status;
+  const SAY_AGAIN = '还没法确认这句是问题之前还是之后发的';
+  const HALF = 30 * 60_000;
+
+  for (const [what, fast] of [['慢 10 分钟', 10 * 60_000], ['慢 3 秒', 3_000], ['快 10 分钟', -10 * 60_000]] as const)
+    it(`电脑的钟比平台${what}：处理之前先对钟，问题之前发的批不了，之后发的照常批`, async () => {
+      await start();
+      day.phone.fast = fast;
+      const q = await asked();
+      const at = Date.parse(day.store.questions.get(q.questionId)!.createdAt);
+      await day.minutes(5);
+      day.phone.say('可以了', 'stale', sent(at - 5_000 + fast));
+      ai!.rounds[0]!.done();
+      expect((await turn(2)).request.prompt).toContain('不要用 resolve_approvals');
+      await expect(decideWith(2, q)).rejects.toThrow('这条消息早于问题');
+      expect(status(q.approvalId)).toBe('pending');
+      ai!.rounds[1]!.done();
+      await day.minutes(1);
+      const late = onPhone('才收到').length;
+      day.phone.say('可以了', 'fresh', sent(Date.now() + fast));
+      await turn(3);
+      await decideWith(3, q);
+      expect(status(q.approvalId)).not.toBe('pending');
+      expect(onPhone('才收到')).toHaveLength(late);
+    });
+
+  it('没对过钟：只说一句「可以」的当场请他再说一次，不叫协调助手；带别的话的交给它，批不了，重启以后也批不了；都不说晚到', async () => {
     await start();
-    const { phone } = day;
-    const send = phone.send.bind(phone);
-    phone.send = async (address, card) => {
+    day.phone.fast = null;
+    const q = await asked();
+    await day.minutes(10);
+    day.phone.say('可以', 'a', sent(Date.now() - HALF));
+    ai!.rounds[0]!.done();
+    await day.minutes(1);
+    expect(onPhone(SAY_AGAIN)).toHaveLength(1);
+    expect(ai!.rounds).toHaveLength(1);
+    day.phone.say('可以，装吧', 'b', sent(Date.now() - HALF));
+    expect((await turn(2)).request.prompt).toContain('分不清这条消息是问题之前还是之后发的');
+    await expect(decideWith(2, q)).rejects.toThrow('分不清');
+    await expect(decideWith(2, q, '装吧')).rejects.toThrow('分不清');
+    expect(status(q.approvalId)).toBe('pending');
+    expect([...onPhone('才收到'), ...ai!.rounds.filter((r) => r.request.prompt.includes('才收到'))]).toEqual([]);
+    const { id } = day.store.db.get<{ id: number }>(`SELECT max(id) AS id FROM messages WHERE role = 'user'`)!;
+    for (const round of ai!.rounds) round.done();
+    await day.minutes(1);
+    await day.restart();
+    expect(day.store.questions.refusal(q.questionId, id)).toContain('分不清');
+    expect(day.store.questions.claimDecision(q.questionId, id)).toBe(false);
+  });
+
+  it('平台不说现在几点，但有一条发成功过：也算对过', async () => {
+    await start();
+    day.phone.fast = null;
+    const send = day.phone.send.bind(day.phone);
+    day.phone.send = async (address, card) => {
       const ref = await send(address, card);
-      phone.sink!.clock!(Date.now() - 10 * 60_000);
+      day.phone.sink!.clock!(Date.now() + 10 * 60_000);
       return ref;
     };
-    const { questionId } = await asked();
-    const q = Date.parse(day.store.questions.get(questionId)!.createdAt);
-    phone.say('先等等', 'after', sent(Date.now() - 10 * 60_000));
-    phone.say('早就说过', 'before', sent(q - 60_000 - 10 * 60_000));
+    const q = await asked();
     await day.minutes(1);
-    const at = (body: string) => Date.parse(day.store.db.get<{ t: string }>(`SELECT created_at AS t FROM messages WHERE body = ?`, body)!.t);
-    expect(at('先等等')).toBeGreaterThanOrEqual(q);
-    expect(at('早就说过')).toBeLessThan(q);
+    day.phone.say('可以了', 'a', sent(Date.now() + 10 * 60_000));
+    ai!.rounds[0]!.done();
+    await turn(2);
+    await decideWith(2, q);
+    expect(status(q.approvalId)).not.toBe('pending');
+  });
+
+  it('对过以后电脑的钟被往回调：作废重对，问题之前发的还是批不了', async () => {
+    await start();
+    const q = await asked();
+    const at = Date.parse(day.store.questions.get(q.questionId)!.createdAt);
+    day.phone.say('先问问', 'x', sent(Date.now()));
+    await day.minutes(0.5);
+    // 平台比电脑快 20 分钟，等于电脑往回调了 20 分钟；上次对钟还不到一分钟
+    day.phone.fast = 20 * 60_000;
+    const asks = day.phone.clockAsked;
+    day.phone.say('可以了', 'stale', sent(at - 3_000 + 20 * 60_000));
+    ai!.rounds[0]!.done();
+    await turn(2);
+    ai!.rounds[1]!.done();
+    await turn(3);
+    expect(day.phone.clockAsked).toBeGreaterThan(asks);
+    await expect(decideWith(3, q)).rejects.toThrow('这条消息早于问题');
+    expect(status(q.approvalId)).toBe('pending');
+  });
+
+  it('一分钟里来很多条只问一次时间；问不到也不卡住', async () => {
+    await start([18, 50], true);
+    await day.minutes(2);
+    const asks = day.phone.clockAsked;
+    for (let i = 0; i < 8; i++) day.phone.say('/tasks', `m${i}`, sent(Date.now()));
+    await day.minutes(0.5);
+    expect(day.phone.clockAsked).toBe(asks + 1);
+    day.phone.clock = () => new Promise(() => {});
+    await day.minutes(2);
+    day.phone.say('/tasks', 'slow', sent(Date.now()));
+    await day.minutes(0.5);
+    expect(day.store.db.get<{ status: string }>(`SELECT status FROM inbox WHERE event_id = 'slow'`)!.status).toBe('done');
+  });
+
+  it('引用了问题那张卡片的：没对过钟也算回答；引用别的卡片的：时间在后也不算', async () => {
+    await start();
+    day.phone.fast = null;
+    const q = await asked();
+    const conversation = day.store.channels.activeDirectConversations()[0]!;
+    const ref = day.store.outbox.messageRef(conversation.id, `question:${q.questionId}`)!;
+    day.store.db.run(`INSERT INTO channel_messages (conversation_id, subject, message_ref, updated_at) VALUES (?, 'plan:other', 'om_other', ?)`, conversation.id, new Date().toISOString());
+    const quote = (text: string, eventId: string, replyTo: string) => day.phone.say(text, eventId, { ...sent(Date.now() - HALF), body: { kind: 'text', text, mentionsBot: false, replyTo } });
+    quote('可以', 'other', 'om_other');
+    ai!.rounds[0]!.done();
+    expect((await turn(2)).request.prompt).toContain('引用的是别的卡片');
+    await expect(decideWith(2, q)).rejects.toThrow('引用的是别的卡片');
+    ai!.rounds[1]!.done();
+    quote('可以', 'same', ref);
+    await turn(3);
+    await decideWith(3, q);
+    expect(status(q.approvalId)).not.toBe('pending');
   });
 
   it('「10 分钟后」按发的时候算，已经过了的不建、说清楚；「明天 9 点」算的是发的那天的明天', async () => {
@@ -175,6 +281,23 @@ describe('过后才收到的话按发的时候算', () => {
     day.phone.say('/tasks', 'b', sent(Date.now() - 6 * 60_000));
     await day.minutes(0.5);
     expect(onPhone('才收到')).toHaveLength(1);
+  });
+});
+
+describe('恢复确认框里「那之后有几条对话」', () => {
+  it('按到达的先后数：备份以后来了一条晚到的话，前后的都数在内', async () => {
+    await start([18, 50], true);
+    const backup = new Date().toISOString();
+    const last = day.store.db.get<{ id: number }>(`SELECT max(id) AS id FROM messages`)!.id ?? 0;
+    const since = () => day.store.db.get<{ n: number }>(`SELECT count(*) AS n FROM messages WHERE id > ?`, last)!.n;
+    await day.minutes(10);
+    day.phone.say('备份以后说的第一句', 'a');
+    await day.minutes(3);
+    day.phone.say('备份以前发、现在才到的', 'b', sent(Date.parse(backup) - 5 * 60_000));
+    await day.minutes(3);
+    expect(since()).toBeGreaterThanOrEqual(4);
+    expect(day.store.restores.lossSince(backup).messages).toBe(since());
+    expect(day.store.restores.lossSince(new Date().toISOString()).messages).toBe(0);
   });
 });
 

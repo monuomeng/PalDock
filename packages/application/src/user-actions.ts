@@ -1,5 +1,6 @@
 import { CodedError, USER_ACTION_INLINE_BYTES, USER_ACTION_INLINE_LINES, USER_ACTION_REMIND_MS, type ChannelProvider, type Change, type McpToolArgs, type NewUserAction, type PersistentEvent, type StorePort, type UserActionRecord } from '@paldock/contracts';
 import { taskMachine } from '@paldock/domain';
+import { actionSubject, remindSubject, type AnswerOrder, type AnswerVerdict } from './answer-order.js';
 import { landingSession, originSession } from './landing-session.js';
 import { userReplyPrompt } from './prompts.js';
 import { settleTask } from './transitions.js';
@@ -148,14 +149,17 @@ export class UserActionService {
   }
 }
 
-/** 说这句话的时候已经在等的卡片：过后才收到的话，不是在回答它发出以后才有的卡片。 */
-const openSince = (store: StorePort, sessionId: string, sentAt: string | null) =>
-  store.userActions.openOfSession(sessionId).filter((a) => sentAt === null || a.createdAt <= sentAt);
+/** 这句话对这张卡片算不算回复（手机来的才要判）。 */
+const verdictOn = (a: UserActionRecord, order?: AnswerOrder): AnswerVerdict => order?.({ subjects: [actionSubject(a.id), remindSubject(a.id)], createdAt: a.createdAt }) ?? 'after';
 
-/** 这句话是哪张卡片的回复：指明了的（卡片上的按钮）那张；没指明时对话里只有一张在等（不分来源）就是它。 */
-export function cardFor(store: StorePort, sessionId: string, pick?: { actionId: string }, sentAt: string | null = null): UserActionRecord | undefined {
-  const open = openSince(store, sessionId, sentAt);
-  const chosen = pick ? open.find((a) => a.id === pick.actionId) : open.length === 1 ? open[0] : undefined;
+/** 说这句话的时候已经在等的卡片（分不清的也列着）：过后才收到的话，不是在回答它发出以后才有的卡片。 */
+const openSince = (store: StorePort, sessionId: string, order?: AnswerOrder) =>
+  store.userActions.openOfSession(sessionId).filter((a) => ['after', 'unsure'].includes(verdictOn(a, order)));
+
+/** 这句话是哪张卡片的回复：指明了的（卡片上的按钮）那张；没指明时对话里只有一张在等（不分来源）就是它，分不清先后的不算。 */
+export function cardFor(store: StorePort, sessionId: string, pick?: { actionId: string }, order?: AnswerOrder): UserActionRecord | undefined {
+  const open = openSince(store, sessionId, order);
+  const chosen = pick ? open.find((a) => a.id === pick.actionId) : open.length === 1 && verdictOn(open[0]!, order) === 'after' ? open[0] : undefined;
   if (pick && !chosen) throw new CodedError('conflict', '这张卡片已经处理过了，请刷新');
   return chosen;
 }
@@ -171,9 +175,9 @@ export function bindReply(
   text: string,
   summary: string,
   pick?: { actionId: string; expectedVersion: number; declined: boolean },
-  sentAt: string | null = null,
+  order?: AnswerOrder,
 ): { summary: string; close?: (messageId: number) => PersistentEvent[] } {
-  const chosen = cardFor(store, sessionId, pick, sentAt);
+  const chosen = cardFor(store, sessionId, pick, order);
   if (chosen) {
     const declined = pick?.declined ?? false;
     const head = declined ? '【用户不做「需要你做」卡片上的事】' : '【这是对「需要你做」卡片的回复】';
@@ -182,7 +186,7 @@ export function bindReply(
       close: (messageId) => store.userActions.close(chosen.id, pick?.expectedVersion ?? chosen.version, declined ? 'declined' : 'answered', text, messageId).events,
     };
   }
-  const open = openSince(store, sessionId, sentAt);
+  const open = openSince(store, sessionId, order);
   if (open.length === 0) return { summary };
   const list = open.map((a) => `「${a.title}」${a.source === 'node' ? '（计划里的一步在等）' : ''}`).join('');
   const nodes = open.some((a) => a.source === 'node') ? '计划里的一步在等的卡片，他要在卡片上点「我发回来了」才交得回去，回复里提醒他一句；' : '';

@@ -14,7 +14,7 @@ export class TelegramApiError extends Error {
 }
 
 /** 调一个 Bot API 方法；适配器只依赖这个函数，测试注入假的。 */
-export type TelegramCall = <T>(method: string, body: object, options: { timeoutMs: number; signal?: AbortSignal }) => Promise<T>;
+export type TelegramCall = <T>(method: string, body: object, options: { timeoutMs: number; signal?: AbortSignal; /** 响应头里平台的时刻（毫秒）。 */ onDate?: (ms: number) => void }) => Promise<T>;
 
 interface ApiResponse<T> {
   ok: boolean;
@@ -32,7 +32,7 @@ export function createTelegramCall(token: string, proxyUrl: string | null): { ca
   const dispatcher: Dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : new Agent();
   const redact = (text: string) => text.split(token).join('<token>');
 
-  const call: TelegramCall = async <T>(method: string, body: object, options: { timeoutMs: number; signal?: AbortSignal }) => {
+  const call: TelegramCall = async <T>(method: string, body: object, options: Parameters<TelegramCall>[2]) => {
     const timeout = AbortSignal.timeout(options.timeoutMs);
     let response: Awaited<ReturnType<typeof fetch>>;
     let payload: ApiResponse<T>;
@@ -44,6 +44,8 @@ export function createTelegramCall(token: string, proxyUrl: string | null): { ca
         signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
         dispatcher,
       });
+      const date = Date.parse(response.headers.get('date') ?? '');
+      if (date) options.onDate?.(date);
       payload = (await response.json()) as ApiResponse<T>;
     } catch (error) {
       throw sanitize(error, redact);

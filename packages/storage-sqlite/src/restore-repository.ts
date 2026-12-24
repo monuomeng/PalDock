@@ -33,10 +33,10 @@ const SQL = {
       FROM deliveries WHERE matter_key >= '${KEY}' AND matter_key < 'restore;' ORDER BY seq DESC`,
   acknowledge: `UPDATE deliveries SET acknowledged_at = ? WHERE matter_key = ? AND acknowledged_at IS NULL`,
   lastEvent: `SELECT occurred_at AS at FROM events ORDER BY seq DESC LIMIT 1`,
-  // 对话从最后往回找到那一刻为止，不翻整张表；任务走 tasks_in_progress、tasks_by_created；待办不多
+  // 对话按到达的先后数（晚到的消息记的是发送时刻，不随编号递增）：从最后的事件往回找到那一刻为止，不翻整张表；任务走 tasks_in_progress、tasks_by_created；待办不多
   loss: `
     SELECT (SELECT count(*) FROM tasks WHERE status IN ('queued', 'running')) AS running,
-           (SELECT count(*) FROM messages WHERE id > coalesce((SELECT id FROM messages WHERE created_at <= ?1 ORDER BY id DESC LIMIT 1), 0)) AS messages,
+           (SELECT count(*) FROM events WHERE seq > coalesce((SELECT seq FROM events WHERE occurred_at <= ?1 ORDER BY seq DESC LIMIT 1), 0) AND type = 'message.created') AS messages,
            (SELECT count(*) FROM tasks WHERE created_at > ?1 AND kind <> 'conversation') AS tasks,
            (SELECT count(*) FROM todos WHERE created_at > ?1) AS todos`,
   cursor: `UPDATE event_wake_cursor SET seq = MAX(seq, ?) WHERE id = 1`,

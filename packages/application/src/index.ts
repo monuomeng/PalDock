@@ -1,4 +1,5 @@
 export * from './agent-service.js';
+export type { AnswerVerdict } from './answer-order.js';
 export * from './check-runner.js';
 export * from './git.js';
 export * from './mcp-gateway.js';

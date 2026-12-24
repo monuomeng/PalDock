@@ -46,6 +46,8 @@ export const InboundEnvelope = z.object({
   body: InboundBody,
   /** 他是什么时候发的（平台给的时刻）：电脑睡着、断网时发的，过后才收到。按钮的点击不填。 */
   sentAt: z.iso.datetime().optional(),
+  /** 这条消息的平台编号；只有编号按先后递增的平台才填（Telegram）。 */
+  messageId: Key.min(1).optional(),
 });
 export type InboundEnvelope = z.infer<typeof InboundEnvelope>;
 
@@ -129,6 +131,8 @@ export interface ChannelAdapter {
   send(address: ChannelAddress, card: Card): Promise<string>;
   /** 更新已发出的卡片。 */
   edit(address: ChannelAddress, messageRef: string, card: Card): Promise<void>;
+  /** 平台现在几点（毫秒）；它不说的为 undefined。 */
+  clock?(): Promise<number | undefined>;
 }
 
 export const CHANNEL_ACCOUNT_STATUSES = ['unbound', 'active', 'revoked'] as const;

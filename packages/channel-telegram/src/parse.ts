@@ -100,6 +100,7 @@ export function parseUpdate(update: TgUpdate, bot: BotIdentity): Parsed | undefi
         ...textOf(message, bot),
         ...(message.reply_to_message?.message_id ? { replyTo: String(message.reply_to_message.message_id) } : {}),
       },
+      messageId: String(message.message_id),
       ...(message.date ? { sentAt: new Date(message.date * 1000).toISOString() } : {}),
     };
   }

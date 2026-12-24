@@ -23,6 +23,8 @@ export interface FeishuTransport {
   sendCard(chatId: string, content: string): Promise<{ id: string; at?: number }>;
   patchCard(messageId: string, content: string): Promise<void>;
   botOpenId(): Promise<string | undefined>;
+  /** 飞书现在几点（毫秒）；响应头里没有时间的为 undefined。 */
+  now(): Promise<number | undefined>;
   /** 用户显示名（需要通讯录权限）；拿不到时返回 undefined。 */
   userName(openId: string): Promise<string | undefined>;
 }
@@ -106,6 +108,10 @@ export class FeishuAdapter implements ChannelAdapter {
     const { id, at } = await this.transport.sendCard(address.chatId, renderCard(card, address.kind));
     if (at) this.sink?.clock?.(at);
     return id;
+  }
+
+  clock(): Promise<number | undefined> {
+    return this.transport.now();
   }
 
   edit(address: ChannelAddress, messageRef: string, card: Card): Promise<void> {

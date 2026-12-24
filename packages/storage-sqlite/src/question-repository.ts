@@ -7,6 +7,7 @@ import { P1_DEFAULTS } from '@paldock/domain';
 
 const COLS = `id, session_id AS sessionId, run_id AS runId, message_id AS messageId, author, text, items, status, delivery,
   escalated_at AS escalatedAt, result, version, created_at AS createdAt, closed_at AS closedAt`;
+const NOT_ANSWER = '不算回答：';
 type Row = Omit<QuestionRecord, 'items'> & { items: string };
 const toRecord = (row: Row): QuestionRecord => ({ ...row, items: JSON.parse(row.items) as QuestionItem[] });
 
@@ -95,6 +96,15 @@ export class QuestionRepository implements QuestionStorePort {
 
   setDecisionOutcome(questionId: string, messageId: number, outcome: string): void {
     this.db.run(`UPDATE question_decisions SET outcome = ? WHERE question_id = ? AND message_id = ?`, outcome.slice(0, 500), questionId, messageId);
+  }
+
+  refuse(questionId: string, messageId: number, why: string): void {
+    if (this.claimDecision(questionId, messageId)) this.setDecisionOutcome(questionId, messageId, NOT_ANSWER + why);
+  }
+
+  refusal(questionId: string, messageId: number): string | undefined {
+    const row = this.db.get<{ outcome: string | null }>(`SELECT outcome FROM question_decisions WHERE question_id = ? AND message_id = ?`, questionId, messageId);
+    return row?.outcome?.startsWith(NOT_ANSWER) ? row.outcome.slice(NOT_ANSWER.length) : undefined;
   }
 
   setDelivery(id: string, delivery: QuestionDelivery): void {

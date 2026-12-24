@@ -70,6 +70,11 @@ export function createLarkTransport(appId: string, appSecret: string, timeoutMs:
     async botOpenId() {
       return (await request('GET', '/open-apis/bot/v3/info')).bot?.open_id;
     },
+    async now() {
+      // SDK 带上这个标记才把响应头一起交出来
+      const { headers } = await client.request<{ headers: { date?: string } }>({ method: 'GET', url: '/open-apis/bot/v3/info', timeout: timeoutMs, $return_headers: true } as Parameters<typeof client.request>[0]);
+      return Date.parse(headers.date ?? '') || undefined;
+    },
     async userName(openId) {
       const data = await call<{ user?: { name?: string } }>('GET', `/open-apis/contact/v3/users/${encodeURIComponent(openId)}`, undefined, {
         user_id_type: 'open_id',

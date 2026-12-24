@@ -71,5 +71,9 @@ export interface QuestionStorePort {
   claimDecision(questionId: string, messageId: number): boolean;
   /** 记下这次交决定的结果（执行了什么、为什么被拒）。 */
   setDecisionOutcome(questionId: string, messageId: number, outcome: string): void;
+  /** 这条消息不能算对这个问题的回答（引用了别的、早于问题、分不清先后）：和交过决定一样用掉，记下原因。 */
+  refuse(questionId: string, messageId: number, why: string): void;
+  /** refuse 记下的原因；没判过、能算回答的没有。 */
+  refusal(questionId: string, messageId: number): string | undefined;
   markEscalated(id: string): boolean;
 }

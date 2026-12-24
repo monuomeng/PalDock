@@ -14,6 +14,7 @@ import {
   type WorkspaceRecord,
 } from '@paldock/contracts';
 import { canApproveRemotely, canConfirmPlanRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, lateNote, momentText, parseFocusDuration, passedText, taskIdPrefix, type P2Limits } from '@paldock/domain';
+import { answerOrder, type AnswerOrder } from '../answer-order.js';
 import type { DeliveryService } from '../delivery.js';
 import type { HostedProcessService } from '../hosted-processes.js';
 import type { CoordinatorService } from '../coordinator.js';
@@ -94,6 +95,9 @@ const replyKey = (ctx: InboundContext) => `${ctx.conversation.id}|${ctx.account.
 /** 一张确认卡片的编号：卡片上各按钮的共同目标，也是更新这张卡片的主题。 */
 const newProposalId = () => `prop_${randomBytes(9).toString('base64url')}`;
 
+/** 点按钮之前就发了、过后才补投来的：不是点了以后要说的那句。 */
+const saidBefore = (order: AnswerOrder, clickedMs: number) => order({ subjects: [], createdAt: new Date(clickedMs).toISOString() }) === 'before';
+
 type Outcome = InboundOutcome | Promise<InboundOutcome>;
 
 const errorText = (error: unknown) => (error instanceof CodedError ? error.message : '处理失败，请到电脑上查看');
@@ -109,10 +113,10 @@ export class RemoteCommands implements InboundHandler {
    * 点了问题卡片上「回复这个问题」的人（2026-12-01）：会话 + 账号 → 在回复哪个问题、到什么时候。按人记，群里别人的话不会被当成答复。
    * 只放内存，重启丢了无妨（下一句就是普通消息，交给协调助手）；用掉、取消、发命令、叫停或过期就删。
    */
-  private readonly replying = new Map<string, { noticeId: number; untilMs: number }>();
+  private readonly replying = new Map<string, { noticeId: number; atMs: number; untilMs: number }>();
 
   /** 点了「换个做法」的人（AU-00 卡片，3.7）：下一句话就是新做法，交给那一步接着做。规则同上（按人记、只放内存、用掉或过期就删）。 */
-  private readonly reworking = new Map<string, { subtaskId: string; version: number; untilMs: number }>();
+  private readonly reworking = new Map<string, { subtaskId: string; version: number; atMs: number; untilMs: number }>();
 
   private get limits(): P2Limits {
     return this.deps.limits;
@@ -135,7 +139,8 @@ export class RemoteCommands implements InboundHandler {
    */
   async text(ctx: InboundContext, text: string, replyTo?: string): Promise<InboundOutcome> {
     const trimmed = text.trim();
-    const pending = this.pendingReply(ctx);
+    const order = answerOrder(this.deps.store, { ...ctx, replyTo });
+    const pending = this.pendingReply(ctx, order);
     // 发命令、叫停、取消都结束「正在回复」：之后的普通消息不会再被当成答复
     if (trimmed.startsWith('/')) {
       this.replying.delete(replyKey(ctx));
@@ -144,7 +149,7 @@ export class RemoteCommands implements InboundHandler {
     }
     // 图片、文件等非文字消息由适配器转成空文本
     if (trimmed.length === 0) return this.say(ctx, notice('暂时只支持文字消息'));
-    const rework = this.pendingRework(ctx);
+    const rework = this.pendingRework(ctx, order);
     if (rework && /^取消(回复)?[。.!！]?$/.test(trimmed)) {
       this.reworking.delete(replyKey(ctx));
       return this.say(ctx, notice('已取消', '这一步还在等你决定；接下来的消息照常交给协调助手。'));
@@ -169,7 +174,7 @@ export class RemoteCommands implements InboundHandler {
     const stop = isStopIntent(trimmed);
     if (stop) {
       this.replying.delete(replyKey(ctx));
-      return this.toCoordinator(ctx, coordinator, trimmed);
+      return this.toCoordinator(ctx, coordinator, trimmed, order);
     }
     const question = pending !== undefined ? { noticeId: pending, text: trimmed } : this.questionOf(ctx, trimmed, replyTo);
     if (question) {
@@ -177,21 +182,21 @@ export class RemoteCommands implements InboundHandler {
       return this.answer(ctx, coordinator, question);
     }
     if (current && (current.actions.review || current.actions.continueFrom)) return this.instruct(ctx, current, trimmed);
-    return this.toCoordinator(ctx, coordinator, trimmed);
+    return this.toCoordinator(ctx, coordinator, trimmed, order);
   }
 
   /** 这个人在这个聊天里点了「换个做法」、还没发新做法的那一步。 */
-  private pendingRework(ctx: InboundContext): { subtaskId: string; version: number } | undefined {
+  private pendingRework(ctx: InboundContext, order: AnswerOrder): { subtaskId: string; version: number } | undefined {
     const pending = this.reworking.get(replyKey(ctx));
-    if (pending && pending.untilMs > this.deps.now().getTime()) return pending;
+    if (pending && pending.untilMs > this.deps.now().getTime()) return saidBefore(order, pending.atMs) ? undefined : pending;
     this.reworking.delete(replyKey(ctx));
     return undefined;
   }
 
   /** 这个人在这个聊天里正在回复的问题编号（点了「回复这个问题」还没用掉、没过期）。 */
-  private pendingReply(ctx: InboundContext): number | undefined {
+  private pendingReply(ctx: InboundContext, order: AnswerOrder): number | undefined {
     const pending = this.replying.get(replyKey(ctx));
-    if (pending && pending.untilMs > this.deps.now().getTime()) return pending.noticeId;
+    if (pending && pending.untilMs > this.deps.now().getTime()) return saidBefore(order, pending.atMs) ? undefined : pending.noticeId;
     this.replying.delete(replyKey(ctx));
     return undefined;
   }
@@ -222,14 +227,14 @@ export class RemoteCommands implements InboundHandler {
   }
 
   /** 普通消息交给协调助手（不认问题编号：明确回复在 text() 里先分出去了）。 */
-  private toCoordinator(ctx: InboundContext, coordinator: CoordinatorService, text: string): InboundOutcome {
+  private toCoordinator(ctx: InboundContext, coordinator: CoordinatorService, text: string, order: AnswerOrder = () => 'after'): InboundOutcome {
     // 单聊没有默认项目：交给个人空间的协调助手（AU-16），回执上写明在个人空间答复；群里照旧要先设项目，不把私人空间接到群里
     const fallback = ctx.conversation.kind === 'group' ? undefined : personalSpaceOf(this.deps.store);
     const workspace = this.defaultWorkspace(ctx.conversation) ?? fallback;
     if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const sessionId = coordinator.externalSession(ctx.conversation, workspace.id);
     const summary = text;
-    const received = coordinator.receiveExternal(sessionId, text, ctx.conversation.provider, ctx.eventId, summary, ctx.sentAt);
+    const received = coordinator.receiveExternal(sessionId, text, ctx.conversation.provider, ctx.eventId, summary, { sentAt: ctx.sentAt ?? null, order });
     // 宿主已经处理掉（叫停）：它的话会作为 PalDock 的消息转发到这里，不再回执
     if (received?.handled) return 'done';
     if (received && this.deps.receipts) {
@@ -686,7 +691,7 @@ export class RemoteCommands implements InboundHandler {
         if (!decisionOf(this.deps.store, subtask) || subtask!.version !== action.targetVersion) throw new CodedError('conflict', '这一步已经处理过了');
         const nowMs = this.deps.now().getTime();
         for (const [key, entry] of this.reworking) if (entry.untilMs <= nowMs) this.reworking.delete(key);
-        this.reworking.set(replyKey(ctx), { subtaskId: subtask!.id, version: subtask!.version, untilMs: nowMs + this.limits.confirmActionTtlMs });
+        this.reworking.set(replyKey(ctx), { subtaskId: subtask!.id, version: subtask!.version, atMs: nowMs, untilMs: nowMs + this.limits.confirmActionTtlMs });
         this.say(ctx, notice(`请写「${nodeTitle(this.deps.store, subtask!)}」的新做法`, '你的下一句话会交给这一步，在原来的工作目录里接着做；发「取消」改回普通消息。'));
         return;
       }
@@ -713,7 +718,7 @@ export class RemoteCommands implements InboundHandler {
         const nowMs = this.deps.now().getTime();
         // 顺手清掉过期没用的（点了按钮再没发话的聊天），表不会越攒越多
         for (const [key, entry] of this.replying) if (entry.untilMs <= nowMs) this.replying.delete(key);
-        this.replying.set(replyKey(ctx), { noticeId, untilMs: nowMs + this.limits.confirmActionTtlMs });
+        this.replying.set(replyKey(ctx), { noticeId, atMs: nowMs, untilMs: nowMs + this.limits.confirmActionTtlMs });
         // 按钮是一次性令牌：原卡片换上新令牌，取消或过期后还能再点
         const token = this.channels.createAction({ conversationId: ctx.conversation.id, kind: 'reply_question', targetId: action.targetId, ttlMs: QUESTION_REPLY_TTL_MS }).token;
         this.say(ctx, noticeCard(question, token), `notice:${noticeId}`);

@@ -9,7 +9,7 @@ import type {
 } from '@paldock/contracts';
 import type { P2Limits } from '@paldock/domain';
 import { pairingCard } from './cards.js';
-import type { InboundOutcome } from './channel-hub.js';
+import type { InboundOutcome, TimedEnvelope } from './channel-hub.js';
 
 /** 处理一条消息需要的上下文：已识别的渠道账号与会话。 */
 export interface InboundContext {
@@ -17,8 +17,12 @@ export interface InboundContext {
   eventId: string;
   account: ChannelAccountRecord;
   conversation: ConversationRecord;
-  /** 他是什么时候发的（按电脑的钟）；按钮的点击没有。 */
+  /** 他是什么时候发的（按电脑的钟）；按钮的点击、没对过钟的没有。 */
   sentAt?: string;
+  /** 没和平台对过钟：说不清他是什么时候发的。 */
+  unsure?: boolean;
+  /** 这条消息的平台编号（Telegram）。 */
+  messageId?: string;
 }
 
 /** 已绑定账号的消息交给它：确定性命令、建任务、卡片动作（RemoteCommands）。 */
@@ -65,7 +69,7 @@ export class InboundProcessor {
   }
 
   /** 绑定的人一分钟里发多了的不丢：返回还要等多久，等到了再来。 */
-  async process(envelope: InboundEnvelope): Promise<InboundOutcome | { waitMs: number }> {
+  async process(envelope: TimedEnvelope): Promise<InboundOutcome | { waitMs: number }> {
     const { address, body } = envelope;
     const { account, conversation } = this.identify(envelope);
     const reject = (reason: InboundRejection) => this.reject(conversation, reason);
@@ -79,7 +83,8 @@ export class InboundProcessor {
       if (body.kind === 'text' && !body.mentionsBot) return reject('not_mentioned');
     }
     if (waitMs > 0) return { waitMs };
-    const ctx: InboundContext = { eventId: envelope.eventId, account, conversation, ...(envelope.sentAt ? { sentAt: envelope.sentAt } : {}) };
+    const { eventId, sentAt, unsure, messageId } = envelope;
+    const ctx: InboundContext = { eventId, account, conversation, ...(sentAt ? { sentAt } : {}), ...(unsure ? { unsure } : {}), ...(messageId ? { messageId } : {}) };
     return body.kind === 'action' ? this.deps.handler.action(ctx, body.token) : this.deps.handler.text(ctx, body.text, body.replyTo);
   }
 

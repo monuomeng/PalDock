@@ -21,12 +21,13 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isPlainConfirmation, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { beforeRestore } from './restore-cutoff.js';
 import { bodyForModel, handOverSaid, isOwnWords, openHandOvers, questionForModel, titleForModel } from './handover.js';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
+import { NOT_AN_ANSWER, questionSubject, SAY_AGAIN, type AnswerOrder, type Said } from './answer-order.js';
 import { bindReply, cardFor, type UserActionService } from './user-actions.js';
 import { decisionChoices, decisionHead, decisionOf, withDecisions } from './node-decisions.js';
 import { capText, FRAME_CAPS } from './frame-caps.js';
@@ -105,8 +106,8 @@ export interface CoordinatorDeps {
   /** by：这句话从哪来（desktop / feishu / telegram / 外部客户端名），叫停时记作停止来源。 */
   /** taskId：任务群里说的话，只认停止这一个任务（AU-02 b 段）。 */
   /** messageId：这句话存成的消息（P5 待办记下原话出处用）。 */
-  /** said：从手机来的话是什么时候发的（过后才收到时，话里的「今天」「10 分钟后」按它算）。 */
-  intercept?: (sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number, said?: Date) => { handled: false } | { handled: true; note: string };
+  /** said：从手机来的话是什么时候发的（过后才收到时，话里的「今天」「10 分钟后」按它算）；order：它是不是在回答某张卡片。 */
+  intercept?: (sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number, said?: Date, order?: AnswerOrder) => { handled: false } | { handled: true; note: string };
   /** 对话里正在问用户的问题（0.3.8）：唤醒时附上，用户的话可能是在回答它。 */
   questionContext?: (sessionId: string, triggerMessageId: number | null) => string | undefined;
   /** 开工会（AU-13）：作答那次唤醒展开全部问题；你答了开工会那张编号问题时交给它。延后取（开工会依赖调度器）。 */
@@ -405,14 +406,14 @@ export class CoordinatorService {
     source: string | null = null,
     taskId: string | null = null,
     pick?: Parameters<typeof bindReply>[4],
-    sentAt: string | null = null,
+    said?: Said,
   ): { messageId: number; wakeId: number; handled: boolean } | undefined {
     this.session(sessionId);
     // 同一幂等键重发：这句已经进过对话，什么都不写（先于绑卡片：卡片已被第一次关掉，再绑会报「已经处理过」）
     if (this.store.coordinator.wakeByKey(dedupeKey)) return void this.schedule(sessionId);
     // 这句是计划里某一步在等的卡片的回复（指明了，或对话里只有这一张在等）：交回那一步，不唤醒协调助手。
     // 打字说「停止」之类的不算回复，照常交给宿主叫停
-    const card = taskId || (!pick && isStopIntent(text)) ? undefined : cardFor(this.store, sessionId, pick, sentAt);
+    const card = taskId || (!pick && isStopIntent(text)) ? undefined : cardFor(this.store, sessionId, pick, said?.order);
     if (card?.source === 'node') {
       const actions = this.deps.userActions?.();
       if (!actions) throw new CodedError('internal', '「需要你做」卡片的功能没启动');
@@ -423,15 +424,21 @@ export class CoordinatorService {
     const added = this.store.transaction(() => {
       if (this.store.coordinator.wakeByKey(dedupeKey)) return undefined;
       // 对话里有在等你的「需要你做」卡片（E1）：唤醒带上卡片原文，只有一张或你指明了哪张时这句就是它的回复；任务群里说的话不算
-      const bound = taskId ? undefined : bindReply(this.store, sessionId, text, summary, pick, sentAt);
+      const bound = taskId ? undefined : bindReply(this.store, sessionId, text, summary, pick, said?.order);
       // 对话里有交给你决定的步骤（AU-00 卡片，3.7）：唤醒里也带上卡片原文
-      const said = bound?.summary ?? summary;
-      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary: taskId ? said : withDecisions(this.store, sessionId, said) });
+      const full = bound?.summary ?? summary;
+      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary: taskId ? full : withDecisions(this.store, sessionId, full) });
       if (!wake) return undefined;
+      const question = said && !taskId ? this.store.questions.openOf(sessionId) : undefined;
+      const verdict = question && said!.order({ subjects: [questionSubject(question.id)], createdAt: question.createdAt });
+      // 看引用或编号就知道在问题之后的，电脑的钟快了也不记成之前
+      const sentAt = said?.sentAt && question && verdict === 'after' && said.sentAt < question.createdAt ? question.createdAt : (said?.sentAt ?? null);
       const message = this.store.messages.append(sessionId, 'user', text, null, channel, source, null, taskId, sentAt);
       this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
+      // 不能算回答的当场记在问题上：换个说法再交、重启以后都不能再拿它来批
+      if (question && verdict && verdict !== 'after') this.store.questions.refuse(question.id, message.record.id, NOT_AN_ANSWER[verdict]);
       const closed = bound?.close?.(message.record.id) ?? [];
-      return { ids: { messageId: message.record.id, wakeId: wake.record.id }, events: [...message.events, ...wake.events, ...closed] };
+      return { ids: { messageId: message.record.id, wakeId: wake.record.id }, unsure: verdict === 'unsure', events: [...message.events, ...wake.events, ...closed] };
     });
     if (added) {
       this.deps.publish(added.events);
@@ -441,13 +448,22 @@ export class CoordinatorService {
       // 普通输入一律交给协调助手（2026-12-01 Willem 定）：即使对话里正好有一个待答问题，也不再自动当成答复；
       // 要答问题得明确回复（桌面「回复这个问题」、渠道引用问题或用 Q 编号开头），走 replyToQuestion
       // 任务群里说的话（taskId）：任务是确定的，只认「停止」并只停这一个；「确认」这类按对话找计划的口令不拦
-      const handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop', taskId, added.ids.messageId, sentAt === null ? undefined : new Date(sentAt));
+      const handled =
+        added.unsure && isPlainConfirmation(text)
+          ? this.sayAgain(sessionId)
+          : this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop', taskId, added.ids.messageId, said?.sentAt ? new Date(said.sentAt) : undefined, said?.order);
       if (handled?.handled) this.deps.publish(this.store.coordinator.setWake(added.ids.wakeId, 'done', { note: handled.note }).events);
       this.schedule(sessionId);
       return { ...added.ids, handled: handled?.handled ?? false };
     }
     this.schedule(sessionId);
     return undefined;
+  }
+
+  /** 只说了一句「可以」、又分不清是不是在回答那个问题：宿主直接请他再说一次，不叫协调助手。 */
+  private sayAgain(sessionId: string): { handled: true; note: string } {
+    this.deps.publish(this.store.messages.append(sessionId, 'system', SAY_AGAIN, null, null, HOST_SOURCE).events);
+    return { handled: true, note: '宿主：分不清在问题之前还是之后，请他再说一次' };
   }
 
   /**
@@ -488,8 +504,8 @@ export class CoordinatorService {
    * 返回宿主是否已经处理掉这句话（例如「结束这个任务」，处理掉的就不必再回执）和这次唤醒的编号（回执卡片跟着它更新，AU-15）；
    * 同一入站事件重复送来时返回 undefined。
    */
-  receiveExternal(sessionId: string, text: string, channel: ChannelProvider, eventKey: string, summary = text, sentAt: string | null = null): { handled: boolean; wakeId: number } | undefined {
-    const added = this.ingest(sessionId, text, `ext:${eventKey}`, summary, channel, null, null, undefined, sentAt);
+  receiveExternal(sessionId: string, text: string, channel: ChannelProvider, eventKey: string, summary = text, said?: Said): { handled: boolean; wakeId: number } | undefined {
+    const added = this.ingest(sessionId, text, `ext:${eventKey}`, summary, channel, null, null, undefined, said);
     return added && { handled: added.handled, wakeId: added.wakeId };
   }
 

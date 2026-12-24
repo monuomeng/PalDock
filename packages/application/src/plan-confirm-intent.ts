@@ -1,5 +1,6 @@
 import type { StorePort } from '@paldock/contracts';
 import { canConfirmPlanRemotely, momentText, taskMachine, withLate } from '@paldock/domain';
+import { planSubject, questionSubject, SAY_AGAIN, type AnswerOrder } from './answer-order.js';
 import type { PlanService, PreflightAction } from './plan-service.js';
 import { titleForModel } from './handover.js';
 import { HOST_SOURCE } from './stop-service.js';
@@ -41,6 +42,7 @@ export interface PlanConfirmDeps {
   plans: () => PlanService | undefined;
   publish(events: ReturnType<StorePort['messages']['append']>['events']): void;
   log(message: string): void;
+  now?: () => Date;
 }
 
 type Handled = { handled: false } | { handled: true; note: string };
@@ -49,13 +51,17 @@ type Handled = { handled: false } | { handled: true; note: string };
 const HANDOVER_PLAN_TEXT = '这份计划是助手看了外面来的资料以后提的，要在计划卡片上点确认。';
 
 export class PlanConfirmIntent {
-  constructor(private readonly deps: PlanConfirmDeps) {}
+  private readonly now: () => Date;
+
+  constructor(private readonly deps: PlanConfirmDeps) {
+    this.now = deps.now ?? (() => new Date());
+  }
 
   /**
    * 你在主会话里说的一句话。这个对话里正好有一份在等确认的计划、话又是不带条件的确认时，宿主直接确认。
    * 外部 MCP 客户端的话不算你的决定；外部渠道里按项目的远程审批等级判断（和卡片按钮一样）。by：desktop / feishu / telegram。
    */
-  intercept(sessionId: string, text: string, source: string | null, by: string, said?: Date): Handled {
+  intercept(sessionId: string, text: string, source: string | null, by: string, said?: Date, order?: AnswerOrder): Handled {
     const reply = preflightReply(text);
     if (source !== null || (!reply && !isPlanConfirm(text))) return { handled: false };
     const { store } = this.deps;
@@ -70,13 +76,15 @@ export class PlanConfirmIntent {
     const plan = waiting[0]!;
     const task = store.tasks.getTask(plan.taskId)!;
     const title = titleForModel(store, task);
-    const say = (text: string) => this.say(sessionId, withLate(text, said, new Date()));
+    const say = (text: string) => this.say(sessionId, withLate(text, said, this.now()));
     // 过后才收到的「可以」：发的时候这份计划还没提出来，不是在确认它。那时已经有别的问题在等的，多半是在答那个，交给协调助手
-    if (said && Date.parse(plan.createdAt) > said.getTime()) {
+    const verdict = order?.({ subjects: [planSubject(plan.id)], createdAt: plan.createdAt }) ?? 'after';
+    if (verdict !== 'after') {
       const asked = store.questions.openOf(sessionId);
-      if (asked && Date.parse(asked.createdAt) <= said.getTime()) return { handled: false };
-      this.say(sessionId, `「${text.trim()}」是 ${momentText(said, new Date())} 发的，早于「${title}」的计划，没当作对它的回答。看过计划以后再说一次，或者点计划卡片。`);
-      return { handled: true, note: '宿主：这句早于计划，不算确认' };
+      if (verdict === 'other' || (asked && order!({ subjects: [questionSubject(asked.id)], createdAt: asked.createdAt }) === 'after')) return { handled: false };
+      const when = verdict === 'before' && said ? `「${text.trim()}」是 ${momentText(said, this.now())} 发的，早于「${title}」的计划，没当作对它的回答。看过计划以后再说一次，或者点计划卡片。` : SAY_AGAIN;
+      this.say(sessionId, when);
+      return { handled: true, note: verdict === 'before' ? '宿主：这句早于计划，不算确认' : '宿主：分不清在计划之前还是之后，请他再说一次' };
     }
     const via = by === 'feishu' || by === 'telegram' ? by : 'desktop';
     if (reply) {

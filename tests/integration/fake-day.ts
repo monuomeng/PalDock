@@ -49,6 +49,9 @@ export class FakePhone implements ChannelAdapter {
   /** 卡住正在发的这一条，直到放开。 */
   gate: Promise<void> | undefined;
   tries = 0;
+  /** 平台的钟比电脑的快多少（毫秒）；null 是平台不说现在几点。 */
+  fast: number | null = 0;
+  clockAsked = 0;
   /** 平台对某几张卡片总不收（回 500 之类）：返回要抛的错。 */
   refuse: ((card: Card) => Error | undefined) | undefined;
   private refs = 0;
@@ -77,6 +80,12 @@ export class FakePhone implements ChannelAdapter {
   }
   async edit(_address: ChannelAddress, _ref: string, card: Card) {
     await this.pass(card, true);
+  }
+
+  async clock() {
+    this.clockAsked++;
+    if (this.net !== 'on') throw new Error('ENOTFOUND');
+    return this.fast === null ? undefined : Date.now() + this.fast;
   }
 
   /** 断网：平台连接也报断开。 */
