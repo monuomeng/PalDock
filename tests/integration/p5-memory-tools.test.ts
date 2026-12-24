@@ -613,7 +613,7 @@ describe('退出时队列还在走（监督审 a52341c 第七节）', () => {
       store.close();
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(rejections).toEqual([]);
-      expect(logs.join('\n')).not.toMatch(/drain failed/);
+      expect(logs.join('\n')).not.toMatch(/drain of .* failed/);
     } finally {
       process.off('unhandledRejection', onRejection);
     }

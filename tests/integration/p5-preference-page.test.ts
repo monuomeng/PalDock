@@ -269,7 +269,7 @@ describe('个人数据：导出和清除（P5-00，监督 12-18 G3）', () => {
     expect(Object.keys(data)).toEqual(['version', 'exportedAt', 'todos', 'todoTriggers', 'dayPlans', 'preferences', 'briefs', 'awayPeriods', 'dayEnds', 'restores']);
     const audit = () => db.db.all<{ action: string; detail: string }>(`SELECT action, result AS detail FROM audit_log WHERE action LIKE 'personal.%' ORDER BY rowid`);
     expect(audit()).toEqual([{ action: 'personal.export', detail: 'todos:3 triggers:2 dayPlans:1 preferences:2' }]);
-    expect(service.clearPersonal().receipt).toBe('清除了：偏好 2 条，个人空间的待办 2 条（连提醒和今日次序）。项目里的待办没动：项目「商城后台」1 条。对话里你说的原话和 PalDock 的回执不清（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的也不清。以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。');
+    expect(service.clearPersonal().receipt).toBe('清除了：偏好 2 条，个人空间的待办 2 条（连提醒和今日次序）。项目里的待办没动：项目「商城后台」1 条。对话里你说的原话和 PalDock 的回执不清，在那个对话里接着聊，助手还会看到（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的、PalDock 记下的发给助手的内容里已经发过的也不清。以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。');
     expect(db.preferences.all()).toEqual([]);
     expect(db.todos.exportRows()).toMatchObject({ todos: [{ title: '发版说明' }], triggers: [{ todoId: theirs.id }], dayPlans: [] });
     expect(db.focus.held().map((d) => d.title)).toEqual(['发版说明']);

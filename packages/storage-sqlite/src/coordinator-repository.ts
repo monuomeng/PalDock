@@ -18,6 +18,7 @@ import type { Clock } from './clock.js';
 import { COLUMNS } from './columns.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
+import { blankSent } from './outbox.js';
 import { insertWithEvent, newId } from './writes.js';
 
 const MAIN_SESSION = `ss.id AS sessionId, t.id AS taskId, s.id AS subtaskId, t.workspace_id AS workspaceId, t.title, ss.created_at AS createdAt, ss.lane,
@@ -82,6 +83,8 @@ const SQL = {
   deleteWakes: `DELETE FROM wakes WHERE session_id = ?`,
   unbindConversations: `UPDATE external_conversations SET main_session_id = NULL WHERE main_session_id = ?`,
   markDeleted: `UPDATE sessions SET deleted_at = ?2, pinned_at = NULL, archived_at = NULL WHERE id = ?1`,
+  // 自动起的名字是你第一句话的前 20 个字
+  dropTitle: `UPDATE tasks SET title = '已删除的对话' WHERE id = (SELECT s.task_id FROM sessions ss JOIN subtasks s ON s.id = ss.subtask_id WHERE ss.id = ?)`,
   isDeleted: `SELECT 1 AS yes FROM sessions WHERE id = ? AND deleted_at IS NOT NULL`,
   getWake: `SELECT ${COLUMNS.wake()} FROM wakes WHERE id = ?`,
   // 唯一索引（dedupe_key）
@@ -274,9 +277,11 @@ export class CoordinatorRepository implements CoordinatorStorePort {
   deleteMainSession(sessionId: string): Change<{ sessionId: string; workspaceId: string }> {
     return this.db.transaction(() => {
       const { workspaceId } = this.existing(sessionId);
-      const purge = [SQL.deleteQuestionDecisions, SQL.deleteQuestions, SQL.deleteNotices, SQL.deleteMessages, SQL.deleteSummaries, SQL.deleteReceipts, SQL.deleteWakes, SQL.unbindConversations];
+      const purge = [SQL.deleteQuestionDecisions, SQL.deleteQuestions, SQL.deleteNotices, SQL.deleteMessages, SQL.deleteSummaries, SQL.deleteReceipts, SQL.deleteWakes, SQL.unbindConversations, SQL.dropTitle];
       for (const sql of purge) this.db.run(sql, sessionId);
       this.db.run(SQL.markDeleted, sessionId, this.clock.iso());
+      // 发到手机的那份里也有这个对话的话（卡片没记是哪个对话的，有了结果的一起抹）
+      blankSent(this.db, this.clock.iso());
       return { record: { sessionId, workspaceId }, events: [this.events.append(sessionId, { type: 'main_session.deleted', payload: { workspaceId } })] };
     });
   }

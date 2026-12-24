@@ -274,6 +274,38 @@ describe('outbox', () => {
     expect(store.outbox.claimDue()).toBeUndefined();
   });
 
+  it('清除（P6-07）：点名的主题还排着的不发了，有了结果的抹掉正文；别的排着的、正在发的一字不动，防重照旧', () => {
+    const { conversation } = seedDm();
+    const enqueue = (subject: string | null) => store.outbox.enqueue('feishu', conversation.id, card, subject);
+    const button = (payload: string) => store.channels.createAction({ conversationId: conversation.id, kind: 'forward_to_coordinator', targetId: payload, payload, ttlMs: 60_000 }).token;
+    enqueue('delivery:call:sent');
+    store.outbox.markSent(store.outbox.claimDue()!, 'om_1');
+    enqueue(null);
+    store.outbox.markFinal(store.outbox.claimDue()!.id, 'unknown', '超时');
+    const sending = enqueue('delivery:call:sending');
+    store.outbox.claimDue();
+    enqueue('delivery:todo:a:1');
+    enqueue('delivery:todo:ab:1');
+    const [used, waiting] = [button('用过的'), button('还能点的')];
+    store.db.run(`UPDATE channel_actions SET status = 'used' WHERE token = ?`, used);
+    expect(store.outbox.forget(['delivery:todo:a:'])).toBe(3);
+    const rows = store.db.all<{ subject: string | null; status: string; payload: string }>(`SELECT subject, status, payload FROM outbox ORDER BY id`);
+    const text = (payload: string) => (({ title, lines, buttons }) => [title, lines.length, buttons.length])(JSON.parse(payload) as Card);
+    const whole = [card.title, card.lines.length, card.buttons.length];
+    expect(rows.map((r) => [r.subject, r.status, text(r.payload)])).toEqual([
+      ['delivery:call:sent', 'sent', ['', 0, 0]],
+      [null, 'unknown', [card.title, 0, 0]],
+      ['delivery:call:sending', 'sending', whole],
+      ['delivery:todo:a:1', 'failed', ['', 0, 0]],
+      ['delivery:todo:ab:1', 'pending', whole],
+    ]);
+    expect(store.outbox.messageRef(conversation.id, 'delivery:call:sent')).toBe('om_1');
+    expect(store.outbox.unsure(60_000).map((u) => u.card.title)).toEqual([card.title]);
+    expect(store.db.all(`SELECT token, payload FROM channel_actions ORDER BY rowid`)).toEqual([{ token: used, payload: null }, { token: waiting, payload: '还能点的' }]);
+    store.outbox.markFinal(sending, 'failed', '拒绝');
+    expect(store.outbox.claimDue()!.subject).toBe('delivery:todo:ab:1');
+  });
+
   it('启动恢复把发送中的消息记为 unknown，不重发', () => {
     const { conversation } = seedDm();
     const id = store.outbox.enqueue('feishu', conversation.id, card);

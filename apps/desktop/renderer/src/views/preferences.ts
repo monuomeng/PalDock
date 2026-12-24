@@ -351,7 +351,7 @@ function ruleForm(ctx: Ctx, i: PreferencePageItem | undefined): HTMLElement {
 
 const BACKUP_NOTE = '以前自动留的数据库备份（backups 目录）里还有清除前的数据，不在这次清除范围内。';
 /** 和宿主 personal-data.ts 的 NOT_CLEARED_NOTE 同一句。 */
-const NOT_CLEARED_NOTE = '对话里你说的原话和 PalDock 的回执不清（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的也不清。';
+const NOT_CLEARED_NOTE = '对话里你说的原话和 PalDock 的回执不清，在那个对话里接着聊，助手还会看到（要清就删那个对话）；已经发到手机上的卡片、助手自己的会话记录里已经读到的、PalDock 记下的发给助手的内容里已经发过的也不清。';
 
 /** 底部「个人数据」（G3）：导出一份 JSON（另存到你选的位置）；清除要两次确认，第一步先给「先导出一份」。 */
 function dataBlock(ctx: Ctx, total: number): HTMLElement {
@@ -359,7 +359,7 @@ function dataBlock(ctx: Ctx, total: number): HTMLElement {
     'section',
     { class: 'sh-block pref-data', 'data-e2e': 'pref-data' },
     h('div', { class: 'sh-head' }, h('h3', {}, '个人数据')),
-    h('p', { class: 'hint' }, '偏好和待办（个人空间和各项目的）都在这台电脑上。导出是一个 JSON 文件，可以留底或换电脑时看。'),
+    h('p', { class: 'hint' }, '偏好和待办（个人空间和各项目的）都在这台电脑上。导出是一个 JSON 文件，可以留底或换电脑时看。项目记忆不在里面，要带走就做一份手动备份。'),
     h(
       'div',
       { class: 'todo-actions' },

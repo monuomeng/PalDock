@@ -621,6 +621,11 @@ export interface OutboxPort {
   /** 把这个主题确定没发出去的撤回来；正在发、发到了、结果不明的不动，返回 undefined。 */
   takeBack(subject: string): OutboxItem | undefined;
   /**
+   * 清除个人数据时（P6-07）：主题以这些前缀开头、还排着的不发了；所有有了结果的卡片抹掉正文，行和状态留着
+   * （不确定到没到的留标题）。返回抹了几张。
+   */
+  forget(prefixes: readonly string[]): number;
+  /**
    * 结果不明、也没有别的迹象说明到了的（先来的在前）：withinMs 之内的，只看最近几千条。回执那种一直在更新的状态卡片不算；
    * 同一个主题在同一个聊天里已经有发到的卡片、又发过新的，不算。
    */

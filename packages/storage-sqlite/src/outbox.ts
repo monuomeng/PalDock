@@ -65,7 +65,25 @@ const SQL = {
      WHERE status = 'pending' AND subject = ?1
        AND NOT EXISTS (SELECT 1 FROM external_conversations c JOIN outbox o ON o.target = c.id AND o.subject = ?1 WHERE o.status IN ('sending', 'sent', 'unknown'))
     RETURNING ${COLUMNS.outbox()}`,
+  // 有结果的卡片只抹正文：行、主题、状态还要用来防重、改原来那张。不确定到没到的留标题，设置里列着。整表扫，只在清除和删对话时做
+  blankCards: `
+    UPDATE outbox SET payload = json_object('title', iif(status = 'unknown', json_extract(payload, '$.title'), ''), 'tone', 'info', 'lines', json('[]'), 'buttons', json('[]'))
+     WHERE status IN ('sent', 'failed', 'unknown') AND payload <> '{"title":"","tone":"info","lines":[],"buttons":[]}'`,
+  // 用过、作废、过期的按钮：「把这句话发给协调助手」带着原话
+  blankButtons: `UPDATE channel_actions SET payload = NULL WHERE payload IS NOT NULL AND (status <> 'pending' OR expires_at <= ?)`,
+  // 扫 pending 的部分索引
+  discard: `
+    UPDATE outbox SET status = 'failed', last_error = '个人数据清除了，不再发' WHERE status = 'pending' AND subject >= ? AND subject < ?`,
 } as const;
+
+/**
+ * 发到手机的卡片和按钮在库里留的那份正文抹掉（P6-07）：清除个人数据、删对话时做。
+ * 还排着、正在发的不动；手机上的不归这里管。返回抹了几张卡片。
+ */
+export function blankSent(db: Database, nowIso: string): number {
+  db.run(SQL.blankButtons, nowIso);
+  return db.run(SQL.blankCards);
+}
 
 type OutboxRow = Omit<OutboxItem, 'card'> & { payload: string };
 const toItem = ({ payload, ...rest }: OutboxRow): OutboxItem => ({ ...rest, card: JSON.parse(payload) as Card });
@@ -121,6 +139,13 @@ export class Outbox implements OutboxPort {
   takeBack(subject: string): OutboxItem | undefined {
     const [row] = this.db.all<OutboxRow>(SQL.takeBack, subject);
     return row && toItem(row);
+  }
+
+  forget(prefixes: readonly string[]): number {
+    return this.db.transaction(() => {
+      for (const prefix of prefixes) this.db.run(SQL.discard, ...prefixRange(prefix));
+      return blankSent(this.db, this.clock.iso());
+    });
   }
 
   unsure(withinMs: number): UnsureItem[] {
