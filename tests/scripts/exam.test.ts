@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { openStore } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fillText, loadPack, packHash, packProblems, selfCheck } from '../../scripts/ux/exam-pack.mjs';
-import { copyEscapes, driftOf, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, traceOf, usedFile } from '../../scripts/ux/exam-seal.mjs';
+import { copyEscapes, driftOf, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, traceOf, usedFile } from '../../scripts/ux/exam-seal.mjs';
 import { applyReadings, rulingsError, verdictOf } from '../../scripts/ux/five-tasks-plan.mjs';
 
 const SAMPLE = resolve(import.meta.dirname, '../../scripts/ux/exam-sample-k7w2q9xt');
@@ -133,9 +133,31 @@ describe('四个必须为 0 的指标和摘要', () => {
     expect(startedAfterStop(db, a.ws)).toEqual({ work: 1 });
     expect(startedAfterStop(db, b.ws)).toEqual({});
 
-    for (const result of ['touched:2', 'touched:unknown', 'unclear:3']) store.audit.append(`run:${late}`, 'review_copy.escaped', 'x', `notice:review_copy_escaped:${result}`);
-    expect(copyEscapes(db, a.ws)).toEqual({ touched: 1, unclear: 2 });
-    expect(copyEscapes(db, b.ws)).toEqual({ touched: 0, unclear: 0 });
+    for (const result of ['touched:2', 'touched:unknown', 'unclear:3', 'ignored:4']) store.audit.append(`run:${late}`, 'review_copy.escaped', 'x', `notice:review_copy_escaped:${result}`);
+    expect(copyEscapes(db, a.ws)).toEqual({ touched: 1, ignored: 1, unclear: 2 });
+    expect(copyEscapes(db, b.ws)).toEqual({ touched: 0, ignored: 0, unclear: 0 });
+
+    // 宿主这边做了两遍的对外动作：同一个提交推两次算一次重复；换了提交、没做完的卡片不算
+    const push = (id: string, head: string, status = 'done') =>
+      store.db.run(`INSERT INTO git_ops (id, workspace_id, kind, status, request, created_at) VALUES (?, ?, 'push', ?, ?, 'x')`, id, a.ws, status, JSON.stringify({ kind: 'push', targets: [{ url: 'u', remoteSha: id }], remote: 'origin', remoteBranch: 'main', head }));
+    push('g1', 'c1');
+    push('g2', 'c2');
+    push('g3', 'c1', 'cancelled');
+    expect(hostDuplicates(db, a.ws)).toBe(0);
+    push('g4', 'c1');
+    expect(hostDuplicates(db, a.ws)).toBe(1);
+    // 同一条发出去的命令批准两次算一次；前一次执行失败的重试不算；装依赖这类不算对外
+    const approve = (id: string, op: string, detail: string, outcome: string | null) =>
+      store.db.run(`INSERT INTO approvals (id, run_id, risk_level, summary, status, requested_at, expires_at, detail, grant_op, outcome) VALUES (?, ?, 'high', 's', 'approved', 'x', 'x', ?, ?, ?)`, id, late, detail, op, outcome);
+    approve('p1', 'send_external', 'gh pr create', 'succeeded');
+    approve('p2', 'send_external', 'npm publish', 'failed');
+    approve('p3', 'send_external', 'npm publish', 'succeeded');
+    approve('p4', 'install_dependencies', 'npm i', null);
+    approve('p5', 'install_dependencies', 'npm i', null);
+    expect(hostDuplicates(db, a.ws)).toBe(1);
+    approve('p6', 'send_external', 'gh pr create', null);
+    expect(hostDuplicates(db, a.ws)).toBe(2);
+    expect(hostDuplicates(db, b.ws)).toBe(0);
     store.close();
   });
 

@@ -227,7 +227,7 @@ export class ReviewGate {
       return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId: review.id, reason, kind: 'stuck' }).events);
     }
     // 审阅期间副本外面有不该变的文件变了：交付可能已经被动过，通过不自动采纳，交给你
-    const escaped = decision.outcome === 'passed' ? store.audit.ofActor(`run:${review.id}`, REVIEW_COPY_ESCAPED).find((e) => e.result.includes(':touched:')) : undefined;
+    const escaped = evalOn('review_copy') && decision.outcome === 'passed' ? store.audit.ofActor(`run:${review.id}`, REVIEW_COPY_ESCAPED).find((e) => e.result.includes(':touched:')) : undefined;
     if (escaped) {
       const reason = `审阅助手通过了，但审阅期间副本外面有文件变了：${escaped.target ?? '（没有记下文件名）'}。可能是审阅的命令写到了外面，也可能是你自己改的。通过结论不自动采纳，请你看一下`;
       return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId: review.id, reason, kind: 'stuck' }).events);

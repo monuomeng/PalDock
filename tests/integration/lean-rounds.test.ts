@@ -42,7 +42,7 @@ function boot() {
       },
       isActive: () => live !== undefined,
       cancel: () => {
-        finish(false);
+        finish(false, 'cancelled');
         return true;
       },
       forwardDecision: () => {},
@@ -55,10 +55,10 @@ function boot() {
   });
 }
 
-function finish(ok: boolean) {
+function finish(ok: boolean, how: 'failed' | 'cancelled' = 'failed') {
   const run = store.runs.getRun(live!)!;
   live = undefined;
-  publish(store.runs.transitionRun(run.id, run.version, ok ? 'succeeded' : 'failed', ok ? undefined : '断了').events);
+  publish(store.runs.transitionRun(run.id, run.version, ok ? 'succeeded' : how, ok ? undefined : '断了').events);
 }
 
 /** 先让协调助手忙着，再连着说这几句，然后让它空下来。 */
@@ -110,6 +110,10 @@ describe('连着说的几句合成一轮', () => {
     await busyThen(['一', '二']);
     const [, first] = store.coordinator.listWakes(sessionId, 20).reverse();
     expect(coordinator.stopRound(first!.id)).toBe('stopped');
+    await settle();
+    // 前几句也停了：叫停以后不再为它们开一轮
+    expect(plans).toHaveLength(2);
+    expect(statuses()).toEqual(['done', 'failed', 'failed']);
   });
 
   it('在答审批或问题的那句单独一轮；外部客户端、任务群里说的不和你的话合', async () => {

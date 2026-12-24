@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CoordinatorService, McpGateway, PlanService, RecoveryService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type ProcessOps } from '@paldock/application';
+import { CoordinatorService, McpGateway, PlanService, RecoveryService, ReviewGate, RunSupervisor, setEvalGroups, StopService, TaskGraphScheduler, TaskService, type ProcessOps } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
 import { approvalRef, taskRef } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -373,6 +373,35 @@ describe('停止意图持久化（P4-21）', () => {
     expect(said()).toHaveLength(1);
     expect(runtime.runs).toHaveLength(1);
     expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
+  });
+
+  it('连着说的几句合成一轮（lean_rounds）、它建的任务叫停了、接着被强杀：前几句也不再处理，叫停后一轮都不多开', async () => {
+    setEvalGroups(['lean_rounds']);
+    try {
+      const repo = prepare();
+      await boot();
+      workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
+      main = s().store.coordinator.createMainSession(workspaceId, '主会话').record;
+      say('在吗');
+      const first = await until(() => runtime.runs[0], (r) => r !== undefined, '第一轮');
+      say('开发贪吃蛇');
+      say('用方向键');
+      first!.succeed('在');
+      const turn = await until(() => runtime.runs[1], (r) => r !== undefined, '合成的那一轮');
+      expect(turn!.request.prompt).toContain('1. 开发贪吃蛇\n2. 用方向键');
+      const { taskId } = await tools(turn!)('propose_plan', { title: '贪吃蛇', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '开发', goal: '写代码' }] }) as { taskId: string };
+      say('结束这个任务');
+      await until(() => s().store.tasks.getTask(taskId)!.status, (st) => st === 'cancelled', '任务取消');
+      await kill(s());
+      await boot({ restart: { alive: false } });
+      await until(() => hostSays().filter((m) => m.includes('没有再处理')), (m) => m.length === 1, '说一声');
+      expect(hostSays().at(-1)).toContain('那几句话（一起处理的 2 句）没有再处理');
+      expect(pendingWakes()).toBe(0);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(runtime.runs).toHaveLength(2);
+    } finally {
+      setEvalGroups([]);
+    }
   });
 
   for (const [what, act] of [

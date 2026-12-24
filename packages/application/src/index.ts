@@ -10,7 +10,7 @@ export * from './review-gate.js';
 export * from './integration.js';
 export * from './coordinator.js';
 export { CARRIED_NOTE, carryWake, gatedEventWake } from './wake-marks.js';
-export { outsideChanges, watchOutside } from './review-copy.js';
+export { cleanCopies, outsideChanges, watchOutside } from './review-copy.js';
 export * from './recovery-service.js';
 export * from './restore-service.js';
 export * from './exit-check.js';

@@ -194,10 +194,10 @@ export class RecoveryService {
     const dropped: { sessionId: string; titles: string }[] = [];
     const events = store.transaction(() => {
       const { record, events: out } = store.coordinator.dropStoppedMessages();
-      for (const { wake, tasks } of record) {
+      for (const { wake, tasks, joined } of record) {
         const titles = tasks.map((t) => `「${titleForModel(store, t)}」`).join('、');
         store.audit.append('host', 'wake.dropped_stopped', wake.sessionId, `wake:${wake.id} tasks:${tasks.map((t) => t.id).join(',')}`.slice(0, 500));
-        out.push(...store.messages.append(wake.sessionId, 'system', `PalDock 重启过。你叫停了${titles}，那句话没有再处理，需要的话再说一次。`, null, null, HOST_SOURCE).events);
+        out.push(...store.messages.append(wake.sessionId, 'system', `PalDock 重启过。你叫停了${titles}，${joined > 0 ? `那几句话（一起处理的 ${joined + 1} 句）` : '那句话'}没有再处理，需要的话再说一次。`, null, null, HOST_SOURCE).events);
         dropped.push({ sessionId: wake.sessionId, titles });
       }
       return out;

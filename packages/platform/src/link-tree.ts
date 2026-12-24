@@ -101,6 +101,21 @@ export async function nodeModulesDirs(root: string): Promise<string[]> {
   return found.sort();
 }
 
+/** root 下这些相对路径（文件或目录）里的每个文件：相对路径（`/` 分隔）→ 大小和修改时间。链接不跟进、不算；超过 max 个返回 null。 */
+export async function filesOnDisk(root: string, paths: readonly string[], max: number): Promise<Map<string, string> | null> {
+  const out = new Map<string, string>();
+  const visit = async (path: string): Promise<boolean> => {
+    const at = join(root, path);
+    const st = await lstat(at).catch(() => null);
+    if (!st || st.isSymbolicLink()) return true;
+    if (!st.isDirectory()) return out.set(path, `${st.size}:${st.mtimeMs}`).size <= max;
+    for (const name of await readdir(at).catch(() => [])) if (!(await visit(`${path}/${name}`))) return false;
+    return true;
+  };
+  for (const path of paths) if (!(await visit(path.replace(/\/$/, '')))) return null;
+  return out;
+}
+
 /** 不跟进地列出 dir 下所有链接。 */
 async function linksUnder(dir: string): Promise<string[]> {
   const out: string[] = [];

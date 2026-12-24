@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { hasConfusableChars, readOnlyCheck, shellWords } from '@paldock/domain';
-import { copyWithLinks, nodeModulesDirs, removeWithLinks, type LinkCopyStats } from '@paldock/platform';
+import { copyWithLinks, filesOnDisk, isInsideReal, nodeModulesDirs, removeWithLinks, type LinkCopyStats } from '@paldock/platform';
 import type { GitOpRecord } from '@paldock/contracts';
 import { branchAndHead, git, IDENTITY, snapshotTree, treeChangedFiles, withWorktreeLock } from './git.js';
 import { SENSITIVE_GIT } from './sensitive-path.js';
@@ -165,13 +165,31 @@ export interface OutsideBaseline {
   branch: string | null;
   head: string;
   tree: string;
+  /** 被 git 忽略的文件：相对路径 → 大小和修改时间。太多时为 null，不比。 */
+  ignored: Map<string, string> | null;
 }
 
-/** 拍副本外面的两处目录。current 方式没有自己的工作树，只拍项目目录。被 git 忽略的文件看不到（和别处的工作区快照一样）。 */
+/** 忽略的文件最多比这么多个。 */
+const IGNORED_MAX = 100_000;
+
+/** 拍副本外面的两处目录。current 方式没有自己的工作树，只拍项目目录。被 git 忽略的文件只记大小和修改时间，另外比。 */
 export async function watchOutside(repo: string, own: string | null, scratchDir: string): Promise<OutsideBaseline[]> {
   const out: OutsideBaseline[] = [];
-  for (const [place, dir] of [['own', own], ['project', repo]] as const) if (dir) out.push({ place, dir, ...(await branchAndHead(dir)), tree: await snapshotTree(dir, scratchDir) });
+  for (const [place, dir] of [['own', own], ['project', repo]] as const) if (dir) out.push({ place, dir, ...(await branchAndHead(dir)), tree: await snapshotTree(dir, scratchDir), ignored: await ignoredFiles(dir) });
   return out;
+}
+
+/** 被 git 忽略的文件；链接（指到别处的依赖目录之类）不跟进去，也不算。 */
+async function ignoredFiles(dir: string): Promise<Map<string, string> | null> {
+  const listed = (await git(dir, ['ls-files', '-o', '-i', '--exclude-standard', '--directory', '-z'])).split('\0').filter(Boolean);
+  return filesOnDisk(dir, listed, IGNORED_MAX);
+}
+
+/** 忽略的文件审阅前后变了哪些；太多、没比为 null。单独记，不影响闸门：测试缓存、日志常会变。 */
+export async function ignoredChanges(before: OutsideBaseline): Promise<string[] | null> {
+  const now = before.ignored && (await ignoredFiles(before.dir));
+  if (!before.ignored || !now) return null;
+  return [...new Set([...before.ignored.keys(), ...now.keys()])].filter((p) => before.ignored!.get(p) !== now.get(p)).sort();
 }
 
 /**
@@ -200,15 +218,17 @@ export async function removeReviewCopy(repo: string, path: string): Promise<void
 }
 
 /**
- * 启动时清掉上次留下的副本（启动时没有审阅在跑）；返回清掉的路径和没清掉的（带原因）。repos 用来 prune 掉登记。
+ * 启动时清掉上次留下的副本（启动时没有审阅在跑）；返回清掉的路径和没清掉的（带原因）。repos 用来 prune 掉登记；
+ * keep 是上次没退干净的执行器还占着的目录，在里面的副本留着，等它退了、下次启动再清。
  * 一项删不掉不影响别的项（监督复审 a5ce68c 第 3 条：copies 下的文件、链接、删不掉的目录都不能让整个清理停下）。
  */
-export async function cleanCopies(dataRoot: string, repos: Iterable<string>): Promise<{ removed: string[]; failed: { path: string; error: string }[] }> {
+export async function cleanCopies(dataRoot: string, repos: Iterable<string>, keep: readonly string[] = []): Promise<{ removed: string[]; failed: { path: string; error: string }[] }> {
   const dir = copiesDir(dataRoot);
   const removed: string[] = [];
   const failed: { path: string; error: string }[] = [];
   for (const name of existsSync(dir) ? readdirSync(dir) : []) {
     const path = join(dir, name);
+    if (keep.some((k) => isInsideReal(path, k))) continue;
     try {
       await removeWithLinks(path);
       removed.push(path);

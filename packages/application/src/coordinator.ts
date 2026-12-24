@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import {
   AgentRole,
   CodedError,
+  joinedNote,
   noticeRef,
   SESSION_TITLE_MAX,
   type AgentRequestRecord,
@@ -1042,8 +1043,15 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     }
     const last = batch.at(-1);
     if (!last || batch.length === 1) return wake;
-    this.joined.set(last.id, batch.slice(0, -1).map((w) => w.id));
-    return { ...last, summary: `（你忙的时候他连着说了 ${batch.length} 句，按先后；后面的可能在改前面的，一起处理、一次回复）\n${batch.map((w, i) => `${i + 1}. ${w.summary}`).join('\n')}` };
+    const earlier = batch.slice(0, -1).map((w) => w.id);
+    this.joined.set(last.id, earlier);
+    // 记在库里：他叫停了这一轮建的任务、接着重启，这几句也不再处理
+    this.deps.publish(earlier.flatMap((id) => store.coordinator.setWake(id, 'pending', { note: joinedNote(last.id) }).events));
+    const said = (w: WakeRecord) => {
+      const late = lateWake(store, w);
+      return `${late ? `（${late}；话里的「今天」「多久以后」按发的时候算）` : ''}${w.summary}`;
+    };
+    return { ...last, summary: `（你忙的时候他连着说了 ${batch.length} 句，按先后；后面的可能在改前面的，一起处理、一次回复）\n${batch.map((w, i) => `${i + 1}. ${said(w)}`).join('\n')}` };
   }
 
   /** 任务事件唤醒能不能现在跑：可以返回 'go'，今天已满返回 'drop'（并通知你一次），太快返回要等的毫秒数。 */
@@ -1130,7 +1138,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const said = handOverSaid(store, handOvers, randomBytes(6).toString('hex'));
     const prompt = wakePrompt({
       project,
-      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}), ...(wake.trigger === 'user_message' ? { late: lateWake(store, wake) } : {}) },
+      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}), ...(wake.trigger === 'user_message' && !this.joined.has(wake.id) ? { late: lateWake(store, wake) } : {}) },
       board: boardChanged ? board : null,
       ...(said ? { handOverSaid: said } : {}),
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake, ownWords, handOvers) }),
@@ -1296,8 +1304,16 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const session = coordinator.getMainSession(wake.sessionId);
     if (session && this.deps.supervisor.cancel(session.subtaskId)) return 'stopped';
     this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: this.keptFor(wake, '你叫停了') ?? '你叫停了' }).events);
+    this.stopJoined(this.joined.get(wake.id) ?? []);
+    this.joined.delete(wake.id);
     this.schedule(wake.sessionId);
     return 'stopped';
+  }
+
+  /** 叫停的是合在一起的那一轮：前几句也不再处理，不然叫停以后又为它们开一轮。 */
+  private stopJoined(ids: readonly number[]): void {
+    const { coordinator } = this.store;
+    this.deps.publish(ids.filter((id) => coordinator.getWake(id)?.status === 'pending').flatMap((id) => coordinator.setWake(id, 'failed', { note: '你叫停了' }).events));
   }
 
   /** 唤醒的 Run 结束：成功记 done；原生会话续不上时放回队列（下次新开）；其余记 failed。 */
@@ -1320,6 +1336,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       );
     }
     if (isResumeFailure(reason)) return this.deps.publish(coordinator.setWake(wake.id, 'pending', { note: '原生会话续不上，新开会话重试' }).events);
+    if (status === 'cancelled') this.stopJoined(joined);
     this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: this.keptFor(wake, `这一轮没跑成：${reason ?? status}`) ?? reason ?? status }).events);
   }
 

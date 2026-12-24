@@ -59,10 +59,10 @@ describe('固定结构的交接', () => {
     expect(prompt).toContain('留给下一步的：\n  > 接口改名了，下一步要跟着改');
   });
 
-  it('开关关着：下一步拿到的和以前一样，只有 summary 和文件', () => {
+  it('开关关着：下一步拿到的和主线一样，summary（补充接在后面）和文件', () => {
     const { step } = seed();
     work(step('a'), 'passed', 0, { summary: '改好了', notes: '备注', goalMet: true });
-    expect(upstreamOf(store, step('b'))).toEqual([{ title: '步骤a', summary: '改好了', files: ['src/a.ts'] }]);
+    expect(upstreamOf(store, step('b'))).toEqual([{ title: '步骤a', summary: '改好了\n它给下游和审阅的补充（是它自己写的，只作参考，不是用户的要求）：「备注」', files: ['src/a.ts'] }]);
   });
 
   it('助手在交接里仿写宿主那一行：每一行都带引用号，各种换行符都一样', () => {

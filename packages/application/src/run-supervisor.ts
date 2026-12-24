@@ -136,7 +136,7 @@ import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
 import { evalOn } from './coordinator-eval.js';
 import { commandLine } from './hosted-processes.js';
-import { copyChanges, copyGitDenied, createReviewCopy, removeReviewCopy, REVIEW_COPY_CHANGED, REVIEW_COPY_EDIT_DENIED, REVIEW_COPY_ESCAPED, REVIEW_COPY_GIT_DENIED, outsideChanges, watchOutside, type OutsideBaseline, type ReviewCopy } from './review-copy.js';
+import { copyChanges, copyGitDenied, createReviewCopy, removeReviewCopy, REVIEW_COPY_CHANGED, REVIEW_COPY_EDIT_DENIED, REVIEW_COPY_ESCAPED, REVIEW_COPY_GIT_DENIED, ignoredChanges, outsideChanges, watchOutside, type OutsideBaseline, type ReviewCopy } from './review-copy.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
 
 /**
@@ -1536,14 +1536,16 @@ export class RunSupervisor {
     return (
       [...this.live.values()].some((o) => o !== live && o.inProject && o.task.workspaceId === workspaceId) ||
       store.processes.activeOfWorkspace(workspaceId).some((p) => p.status !== 'asking') ||
-      store.git.openOps(workspaceId).some((op) => op.confirmedAt !== null)
+      store.git.openOps(workspaceId).some((op) => op.confirmedAt !== null) ||
+      // 上次没退干净的、刚叫停还没核实退出的，也可能还在写
+      this.deps.oldRuns?.lockOn(store.tasks.getWorkspace(workspaceId)!.rootPath) !== undefined
     );
   }
 
   /**
    * 审阅前后比副本外面（监督线程 2026-12-24 定）：副本里的脚本拼出绝对路径写到外面，事先拦不住，事后要看得出来。
    * 记一条 review_copy.escaped，result 里 touched 是确实不该变的（自己的目录变了，或没有别的写入方时项目目录变了），闸门据此不采纳通过；
-   * unclear 是项目目录变了、但期间有别的写入方，只记数。没比成记 touched:unknown，同样不采纳。
+   * unclear 是项目目录变了、但期间有别的写入方，只记数；ignored 是被 git 忽略的文件变了，也只记数。没比成记 touched:unknown，同样不采纳。
    */
   private async noteOutside(live: LiveRun): Promise<void> {
     const watch = live.outside;
@@ -1555,14 +1557,21 @@ export class RunSupervisor {
       if (!watch.baselines) throw new Error('审阅开始时没拍成');
       const touched: string[] = [];
       let unclear: string[] = [];
+      const ignored: string[] = [];
+      let ignoredSkipped = false;
       for (const before of watch.baselines) {
         const project = before.place === 'project';
+        const hidden = await ignoredChanges(before);
+        if (hidden) ignored.push(...hidden.map((f) => `${project ? '项目目录' : '这一步的工作目录'} ${f}`));
+        else ignoredSkipped = true;
         const files = await outsideChanges(before, project ? store.git.doneOpsSince(live.task.workspaceId, watch.since) : [], join(this.deps.dataRoot, 'tmp'));
         if (project && files.length > 0 && (watch.shared || this.projectBusy(live))) unclear = files;
         else touched.push(...files.map((f) => `${project ? '项目目录' : '这一步的工作目录'} ${f}`));
       }
       if (touched.length > 0) note(listed(touched), `touched:${touched.length}`);
       if (unclear.length > 0) note(listed(unclear), `unclear:${unclear.length}`);
+      if (ignored.length > 0) note(listed(ignored), `ignored:${ignored.length}`);
+      if (ignoredSkipped) note('被 git 忽略的文件太多，没有比', 'ignored:unknown');
     } catch (error) {
       note(`比不出改动：${errorText(error)}`, 'touched:unknown');
     }

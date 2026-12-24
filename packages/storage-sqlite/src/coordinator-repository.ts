@@ -1,5 +1,6 @@
 import {
   CodedError,
+  joinedNote,
   type Change,
   type ChannelProvider,
   type CoordinatorStorePort,
@@ -130,6 +131,8 @@ const SQL = {
      WHERE status = 'running' AND trigger = 'task_event'
        AND EXISTS (SELECT 1 FROM tasks t WHERE t.stop_requested_at IS NOT NULL AND wakes.dedupe_key LIKE 'evt:%:task:' || t.id)
     RETURNING ${COLUMNS.wake()}`,
+  // wakes_by_session
+  joinedTo: `SELECT id FROM wakes WHERE session_id = ? AND status = 'pending' AND note = ? ORDER BY id`,
   runningMessages: `SELECT ${COLUMNS.wake()} FROM wakes WHERE status = 'running' AND trigger = 'user_message' AND run_id IS NOT NULL ORDER BY id`,
   // 这一轮提过计划的任务（plans_by_proposer）：created 是这一轮建的（第一版就是它提的），stopped 是他叫停的（协调助手自己停的不算）
   plannedInRun: `
@@ -397,17 +400,18 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     return this.db.all<WakeRecord>(SQL.listWakes, sessionId, limit);
   }
 
-  dropStoppedMessages(): Change<{ wake: WakeRecord; tasks: { id: string; title: string }[] }[]> {
+  dropStoppedMessages(): Change<{ wake: WakeRecord; tasks: { id: string; title: string }[]; joined: number }[]> {
     return this.db.transaction(() => {
-      const record: { wake: WakeRecord; tasks: { id: string; title: string }[] }[] = [];
+      const record: { wake: WakeRecord; tasks: { id: string; title: string }[]; joined: number }[] = [];
       const events: PersistentEvent[] = [];
       for (const running of this.db.all<WakeRecord>(SQL.runningMessages)) {
         const planned = this.db.all<{ id: string; title: string; created: number; stopped: number }>(SQL.plannedInRun, running.runId);
         const tasks = planned.filter((t) => t.created);
         if (tasks.length === 0 || planned.some((t) => !t.stopped)) continue;
         const { record: wake, events: changed } = this.setWake(running.id, 'dropped', { note: '它建的任务已叫停' });
-        record.push({ wake, tasks: tasks.map(({ id, title }) => ({ id, title })) });
-        events.push(...changed);
+        const joined = this.db.all<{ id: number }>(SQL.joinedTo, running.sessionId, joinedNote(running.id));
+        record.push({ wake, tasks: tasks.map(({ id, title }) => ({ id, title })), joined: joined.length });
+        events.push(...changed, ...joined.flatMap(({ id }) => this.setWake(id, 'dropped', { note: '它建的任务已叫停' }).events));
       }
       return { record, events };
     });

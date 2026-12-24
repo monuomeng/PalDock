@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { IntegrationService, McpGateway, PlanService, outsideChanges, ReviewGate, RunSupervisor, setEvalGroups, TaskGraphScheduler, watchOutside } from '@paldock/application';
+import { cleanCopies, IntegrationService, McpGateway, PlanService, outsideChanges, ReviewGate, RunSupervisor, setEvalGroups, TaskGraphScheduler, watchOutside } from '@paldock/application';
 import type { CheckCommand, EvalGroup, GitOpRecord, HostedProcessRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { linksInto } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -252,6 +252,32 @@ describe('审阅放进一次性副本（review_copy）', () => {
     review.succeed();
     await until(() => store.tasks.getSubtask(dev.id)!.status, (s) => s === 'succeeded', '通过');
     expect(audit(review.request.runId, 'review_copy.escaped')).toMatchObject([{ result: 'notice:review_copy_escaped:unclear:1' }]);
+  });
+
+  it('只有被忽略的文件变了：单独记一条，通过照常；链接指到的依赖目录不跟进去', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'paldock-linked-'));
+    try {
+      const plans = await setup('worktree');
+      writeFileSync(join(repo, '.env'), 'A=1\n');
+      symlinkSync(outside, join(repo, 'node_modules'), process.platform === 'win32' ? 'junction' : undefined);
+      const { dev, review } = await deliver(plans, { 'src/report.md': '# 报告\n' });
+      writeFileSync(join(repo, '.env'), 'A=changed\n');
+      writeFileSync(join(outside, 'x.js'), 'x');
+      submitReview(review, 'accept');
+      review.succeed();
+      await until(() => store.tasks.getSubtask(dev.id)!.status, (s) => s === 'succeeded', '通过');
+      expect(audit(review.request.runId, 'review_copy.escaped')).toMatchObject([{ result: 'notice:review_copy_escaped:ignored:1', target: '项目目录 .env' }]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('上次没退干净的执行器还占着的副本不清，别的照清', async () => {
+    await setup('worktree');
+    for (const name of ['held', 'free']) mkdirSync(join(dataRoot, 'copies', name), { recursive: true });
+    const { removed } = await cleanCopies(dataRoot, [repo], [join(dataRoot, 'copies', 'held')]);
+    expect(removed).toEqual([join(dataRoot, 'copies', 'free')]);
+    expect(existsSync(join(dataRoot, 'copies', 'held'))).toBe(true);
   });
 
   it('减掉 PalDock 自己按卡片做的提交和合并；合并以后又改过的、没有卡片的提交照样列出来', async () => {

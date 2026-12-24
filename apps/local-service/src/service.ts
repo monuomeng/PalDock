@@ -403,7 +403,7 @@ export class LocalService {
       });
       service.scheduler = new TaskGraphScheduler({ store, supervisor: service.supervisor, publish, log, kickoff: () => service.kickoff });
       const limits = options.limits ? { limits: options.limits } : {};
-      const integration = new IntegrationService({ store, supervisor: service.supervisor, dataRoot, publish, log, ...limits });
+      const integration = new IntegrationService({ store, supervisor: service.supervisor, dataRoot, publish, log, oldRuns, ...limits });
       service.integration = integration;
       const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log });
       // 个人待办和提醒（P5 第一片）：宿主先认的说法、到点提醒

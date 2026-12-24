@@ -6,6 +6,7 @@ import { runCheck } from './check-runner.js';
 import { evalOn } from './coordinator-eval.js';
 import { addWorktree, branchCommit, git, headCommit, mergeInto, mergeNoCommit, removeWorktree, withWorktreeLock } from './git.js';
 import { mergeRedoPrompt } from './prompts.js';
+import type { OldRuns } from './old-runs.js';
 import type { RunPlan } from './run-supervisor.js';
 import { nodeOf, nodeTitle } from './task-graph-scheduler.js';
 import { requireSubtask, settleTask, succeedSubtask } from './transitions.js';
@@ -18,6 +19,8 @@ export interface IntegrationDeps {
   dataRoot: string;
   publish(events: PersistentEvent[]): void;
   log(message: string): void;
+  /** 上次没退干净的执行器占着的目录：它还在里面的审阅副本不清。 */
+  oldRuns?: Pick<OldRuns, 'dirs'>;
   limits?: Partial<Pick<typeof P1_DEFAULTS, 'checkTimeoutMs' | 'checkOutputMaxBytes' | 'branchPrefix'>>;
   /** 只在测试里注入：在合并的关键点停住，模拟服务在这里被杀掉。 */
   checkpoint?: (point: 'started' | 'candidate' | 'checked' | 'fast_forward') => Promise<void>;
@@ -88,7 +91,7 @@ export class IntegrationService {
     items.push(...(await this.cleanLeftovers(repos)));
     // 上次留下的审阅副本（review_copy；启动时没有审阅在跑）
     const projects = store.tasks.listWorkspaces().filter((w) => w.kind !== 'personal').map((w) => w.rootPath);
-    const copies = await cleanCopies(this.deps.dataRoot, projects).catch((error) => (this.deps.log(`clean review copies failed: ${errorText(error)}`), { removed: [], failed: [] }));
+    const copies = await cleanCopies(this.deps.dataRoot, projects, this.deps.oldRuns?.dirs()).catch((error) => (this.deps.log(`clean review copies failed: ${errorText(error)}`), { removed: [], failed: [] }));
     for (const path of copies.removed) items.push({ targetId: path, outcome: '清理审阅副本', detail: path });
     for (const { path, error } of copies.failed) items.push({ targetId: path, outcome: '审阅副本没清掉', detail: error.slice(0, 300) });
     // 重做的合并用当时记下的源提交（就是验收过的那个），不改用节点分支后来的提交

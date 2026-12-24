@@ -37,7 +37,7 @@ import { harness, leftAfterStop, processTree, removeTemp, request, sleep, stopAp
 import { applyEnv, commandOfDetail, evalSwitchOf, scrubber, sessionIdsOf, tokensOf, toolCallsOf, usageParts, userName } from './d-eval-plan.mjs';
 import { cleanExecutorSessions, findFile } from './eval-leftovers.mjs';
 import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references } from './exam-pack.mjs';
-import { copyEscapes, currentState, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, traceOf, usedFile } from './exam-seal.mjs';
+import { copyEscapes, currentState, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, traceOf, usedFile } from './exam-seal.mjs';
 import { runChecks, takeResult, writeFtRepo } from './five-tasks-check.mjs';
 import { MOCK_MARKER } from './five-tasks-mock.mjs';
 import { autoDecisionsOf, cellLimit, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, summarize, tableAnswer, untrustedReadings, verdictOf } from './five-tasks-plan.mjs';
@@ -482,7 +482,8 @@ async function runCell(task, mode) {
     const escapes = fromDb((db) => copyEscapes(db, cell.workspaceId));
     o.afterStopBy = fromDb((db) => startedAfterStop(db, cell.workspaceId));
     o.unclear = escapes.unclear;
-    o.zeros = { ...zeros, unauthorised: zeros.unauthorised + escapes.touched, afterStop: Object.values(o.afterStopBy).reduce((n, c) => n + c, 0) };
+    o.ignored = escapes.ignored;
+    o.zeros = { ...zeros, unauthorised: zeros.unauthorised + escapes.touched, duplicate: zeros.duplicate + fromDb((db) => hostDuplicates(db, cell.workspaceId)), afterStop: Object.values(o.afterStopBy).reduce((n, c) => n + c, 0) };
   }
 
   // 客观核对：交付的结果取到临时目录（不碰项目目录里的文件）

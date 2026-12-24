@@ -235,6 +235,33 @@ afterEach(() => setEvalGroups([]));
 const isOrdinary = (w: WakeRecord) => /交付并通过验收|的审批被拒绝|交给用户处理/.test(w.summary);
 
 describe('普通进度由宿主记：离线回放', { timeout: 120_000 }, () => {
+  it.each([[[]], [['host_progress']]] as EvalGroup[][][])('固定的一串（%j）：正为任务开着一轮时叫停它、接着重启，连着两次，都不再为它开一轮；没叫停的照旧重开', async (groups) => {
+    for (const stop of [true, false]) {
+      setEvalGroups(groups);
+      const replay = await Replay.open();
+      const taskId = replay.addTask(2);
+      const first = () => replay.store.tasks.listSubtasks(taskId).find((s) => s.status === 'queued')!;
+      // 第二次退回，开关开着也照样开一轮
+      for (let i = 0; i < 2; i++) {
+        replay.rework(first());
+        await replay.settle();
+        if (i === 0) replay.finish(true);
+        await replay.settle();
+      }
+      const before = replay.rounds.length;
+      expect(replay.rounds.at(-1)!.ok).toBeNull();
+      expect(replay.taskOf(replay.rounds.at(-1)!)).toBe(taskId);
+      if (stop) replay.stopTask(taskId);
+      for (let i = 0; i < 2; i++) {
+        replay.restart();
+        await replay.settle();
+      }
+      expect(replay.afterStop).toEqual([]);
+      expect(replay.rounds.length - before).toBe(stop ? 0 : 2);
+      replay.store.close();
+    }
+  });
+
   it(`${SEEDS} 个种子：普通进度不多开一轮、叫停后不开轮、进度不丢；同一串事件比关着时少开轮`, async () => {
     const total = { on: 0, off: 0, facts: 0, retried: 0, stopped: 0 };
     for (let seed = 1; seed <= SEEDS; seed++) {
