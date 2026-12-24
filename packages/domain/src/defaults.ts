@@ -45,6 +45,16 @@ export const P1_DEFAULTS = {
   branchPollMs: 1000 as number,
   /** 同一次 Run 多久之内的审批合并成一组（一张卡、一条通知）。 */
   approvalGroupMs: 3000 as number,
+  /**
+   * 一个任务的上限（run_limits，评估开关后面）：额度（输入 + 输出 + 缓存）、有助手在干活的时间、轮数；用到 taskClosing 先请它收尾。
+   * 占位值，按之前真实团队任务 400 万到 700 万 token 往上留了余量，基线跑完再定。
+   */
+  taskMaxTokens: 10_000_000 as number,
+  taskMaxActiveMs: 4 * 60 * 60 * 1000 as number,
+  taskMaxRounds: 40 as number,
+  taskClosing: 0.8 as number,
+  /** 多久看一次正在跑的任务到没到上限。 */
+  limitPollMs: 5_000 as number,
   /** 交给协调助手判断的项目外只读请求，多久没答复就回到你这里。 */
   coordinatorApprovalMs: 90_000 as number,
 } as const;

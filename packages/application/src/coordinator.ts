@@ -85,6 +85,7 @@ import { lateWake, receiptInput } from './receipt-input.js';
 import { CARRIED_NOTE, carriedBecause, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 import { evalOn } from './coordinator-eval.js';
 import { HOST_FACTS_CHARS, hostFacts } from './host-facts.js';
+import { stoppedAtLimit } from './run-limits.js';
 import { progressDigest } from './progress-digest.js';
 
 export { PROGRESS_WAKE_MARK };
@@ -774,6 +775,12 @@ export class CoordinatorService {
     return originSession(this.store, taskId)?.sessionId;
   }
 
+  /** PalDock 在提出这个任务的对话里说一句（记到这个任务上），不开协调助手的轮；没有这样的对话就不说，任务页上看得到。 */
+  hostSaysAbout(taskId: string, text: string): void {
+    const sessionId = this.sessionOfTask(taskId);
+    if (sessionId) this.deps.publish(this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE, 'paldock', taskId).events);
+  }
+
   private nodeTitle(subtaskId: string): { taskId: string; title: string } | undefined {
     const subtask = this.store.tasks.getSubtask(subtaskId);
     return subtask?.planId ? { taskId: subtask.taskId, title: nodeTitle(this.store, subtask) } : undefined;
@@ -834,6 +841,8 @@ export class CoordinatorService {
       case 'subtask.status_changed': {
         const node = this.nodeTitle(event.aggregateId);
         if (!node) return undefined;
+        // 到上限停下的（run_limits）：PalDock 已经在对话里说了做到哪，等你决定，不为每一步各开一轮
+        if (event.payload.to === 'blocked' && stoppedAtLimit(store, node.taskId)) return undefined;
         if (event.payload.to === 'blocked') return at(node.taskId, `节点「${node.title}」阻塞${event.payload.reason ? `：${event.payload.reason}` : ''}`);
         if (event.payload.to !== 'succeeded') return undefined;
         // 节点交付通过验收（P4-19）：进度唤醒；这是最后一个节点时由任务收工的唤醒来说，不重复
@@ -847,6 +856,7 @@ export class CoordinatorService {
         const node = this.nodeTitle(event.aggregateId);
         if (!node) return undefined;
         const why = event.payload.reason ? `：${event.payload.reason}` : '';
+        if (event.payload.outcome === 'human' && stoppedAtLimit(store, node.taskId)) return undefined;
         if (event.payload.outcome === 'human') {
           const unmet = event.payload.kind === 'unmet';
           return this.handedToUser(at(node.taskId, `节点「${node.title}」${unmet ? '未达成，' : ''}交给用户处理${why}`), event.aggregateId);

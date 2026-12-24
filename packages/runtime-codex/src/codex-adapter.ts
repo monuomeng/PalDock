@@ -415,8 +415,12 @@ class CodexRun implements RuntimeRun {
         return;
       }
       case 'thread/tokenUsage/updated':
-        // 本连接只服务这一次 Run，子代理的 thread 也在这上面，一并计入；用量刷新不算进展（4.7 第 2 条），不发事件
-        if (typeof params.threadId === 'string') this.usage.update(params.threadId, params.tokenUsage as Parameters<CodexUsageMeter['update']>[1]);
+        // 本连接只服务这一次 Run，子代理的 thread 也在这上面，一并计入；用量刷新不算进展（4.7 第 2 条）
+        if (typeof params.threadId === 'string') {
+          this.usage.update(params.threadId, params.tokenUsage as Parameters<CodexUsageMeter['update']>[1]);
+          const usage = this.usage.usage();
+          if (usage) this.emit({ type: 'usage', usage });
+        }
         return;
       case 'serverRequest/resolved': {
         const id = String(params.requestId);

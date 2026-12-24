@@ -1,7 +1,7 @@
 import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, StorePort, SubtaskRecord, TaskRecord } from '@paldock/contracts';
 import { AgentRole, CodedError } from '@paldock/contracts';
 import { HOSTED_PENDING, type HostedProcessRecord } from '@paldock/contracts';
-import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
+import { checkFailedText, gateAfterReview, gateAfterWork, MAX_IDLE_ROUNDS, NO_PROGRESS, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
 import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js';
 import { outputTail, readCheckOutput } from './check-output.js';
 import { checkReworkPrompt, HANDOFF_NUDGE_PROMPT, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
@@ -11,7 +11,8 @@ import { handoffCard } from './handoff-card.js';
 import { unseenSince, waitingFor } from './requirement-change.js';
 import { REVIEW_COPY_CHANGED, REVIEW_COPY_ESCAPED } from './review-copy.js';
 import { basisOf } from './requirements.js';
-import type { RunPlan } from './run-supervisor.js';
+import { idleTail } from './run-limits.js';
+import { nearlySame, type RunPlan } from './run-supervisor.js';
 import { handoffOf, nodeOf, nodeTitle } from './task-graph-scheduler.js';
 import { roleName } from './task-service.js';
 import { settleTask } from './transitions.js';
@@ -134,6 +135,12 @@ export class ReviewGate {
       checkSeconds: evidence.checkDurationMs === null ? null : Math.round(evidence.checkDurationMs / 1000),
       ...this.reworkHistory(subtask.id),
     });
+    // 连着几轮没有新改动也没有新结论（run_limits）：再退回、再审都是原地转，停下来交给你
+    if (evalOn('run_limits') && decision.outcome !== 'passed' && !(decision.outcome === 'human' && decision.kind === 'unmet') && idleTail(store, subtask.id, nearlySame) >= MAX_IDLE_ROUNDS) {
+      const said = store.runs.getHandoff(runId)?.summary;
+      const reason = `${NO_PROGRESS}${decision.outcome === 'review' ? '' : `：${decision.reason}`}${said ? `。它上一轮说：${said.slice(0, 300)}` : ''}`;
+      return this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'check', outcome: 'human', runId, reason, kind: 'stuck' }).events);
+    }
     switch (decision.outcome) {
       case 'rework':
         return this.reworkAfterCheck(task, subtask, run!, evidence, decision.reason);

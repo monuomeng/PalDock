@@ -132,7 +132,7 @@ function planSummary(view: PlanDetail): HTMLElement {
           `${n.roleName} · `,
           n.asking || n.judging
             ? h('span', { 'data-e2e': 'node-status', class: 'warn' }, '等你')
-            : h('span', { 'data-e2e': 'node-status', class: n.subtask?.gateStage === 'human' ? 'warn' : '' }, n.subtask ? nodeLabel(n.subtask) : '没开始'),
+            : h('span', { 'data-e2e': 'node-status', class: n.subtask?.gateStage === 'human' ? 'warn' : '' }, n.standing?.text ?? (n.subtask ? nodeLabel(n.subtask) : '没开始')),
         ),
         // 等你做事（E1）：直接到对话里那张卡片（不展开计划面板）
         n.asking

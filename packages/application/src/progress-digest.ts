@@ -6,6 +6,7 @@ import { titleForModel } from './handover.js';
 import { decisionOf } from './node-decisions.js';
 import { handoffOf, nodeTitle } from './task-graph-scheduler.js';
 import { roleName } from './task-service.js';
+import { standingOf } from './run-limits.js';
 import { PROGRESS_WAKE_MARK } from './wake-marks.js';
 
 /**
@@ -64,7 +65,9 @@ function stateOf(store: StorePort, subtask: SubtaskRecord): string {
 }
 
 function nodeLine(store: StorePort, subtask: SubtaskRecord, handoffChars: number): string {
-  const parts = [`${stateOf(store, subtask)}`];
+  const task = store.tasks.getTask(subtask.taskId);
+  const standing = task && standingOf(store, task, subtask, subtask.status === 'waiting_approval');
+  const parts = [standing && standing.kind !== 'working' ? `${standing.text}（${stateOf(store, subtask)}）` : stateOf(store, subtask)];
   const reworks = store.runs.autoReworks(subtask.id);
   if (reworks.length > 0) parts.push(`自动退回过 ${reworks.length} 次：${reworks.map((r) => oneLine(r.note ?? '没有写理由', REASON_CHARS)).join('；')}`);
   const run = subtask.status === 'succeeded' ? store.runs.latestRun(subtask.id) : undefined;

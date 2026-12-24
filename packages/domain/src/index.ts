@@ -9,6 +9,7 @@ export * from './task-key.js';
 export * from './agent-profiles.js';
 export * from './task-graph.js';
 export * from './review-gate.js';
+export * from './run-limits.js';
 export * from './git-hunks.js';
 export * from './read-access.js';
 export * from './focus.js';

@@ -146,6 +146,10 @@ export interface NodeGateView {
   reviews: RunReviewRecord[];
 }
 
+/** 一步现在算哪种（AR-5「状态分清六种」）：在做、等你、等外部服务、没有进展、结果待核实、已停。 */
+export const STEP_STANDINGS = ['working', 'waiting_you', 'waiting_outside', 'no_progress', 'unverified', 'stopped'] as const;
+export type StepStanding = (typeof STEP_STANDINGS)[number];
+
 /** 任务详情里的一个计划节点：确认后带上物化出的子任务和它当前允许的操作。 */
 export interface PlanNodeView {
   node: PlanNodeRecord;
@@ -174,6 +178,8 @@ export interface PlanNodeView {
    * 要求更正后的复核（决定 86，评估开关开着时才有）：marked 是「要求已变化，待复核」，否则是判过仍有效；
    * text 写在步骤下面；canRecheck 时显示「重新核对」（你点的不受自动上限，判过仍有效的也能推翻）。
    */
+  /** 这一步现在算哪种（run_limits，评估开关后面才有）；还没轮到、已经通过的没有。 */
+  standing?: { kind: StepStanding; text: string };
   requirementReview?: { marked: boolean; text: string; canRecheck: boolean };
 }
 

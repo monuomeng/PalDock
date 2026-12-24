@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { standingOf } from './run-limits.js';
 import { basename, join, resolve } from 'node:path';
 import {
   type DecidedBy,
@@ -535,6 +536,8 @@ export class TaskService {
         const asking = card && { actionId: card.id, title: card.title, sessionId: card.sessionId };
         const judging = graph && byStep && this.judgingOf(graph, byStep, subtask.id);
         const requirementReview = marks && subtask.status === 'succeeded' ? this.requirementReviewOf(subtask, marks) : undefined;
+        const pendingAsk = runs.some((r) => r.approvals.some((a) => a.status === 'pending' && a.routedTo !== 'coordinator'));
+        const standing = standingOf(this.store, task, subtask, pendingAsk || !!asking);
         return {
           node,
           subtask,
@@ -550,6 +553,7 @@ export class TaskService {
           ...(asking ? { asking } : {}),
           ...(judging ? { judging } : {}),
           ...(requirementReview ? { requirementReview } : {}),
+          ...(standing ? { standing } : {}),
         };
       });
     // 团队动态（P4-16）：确认后才有记录

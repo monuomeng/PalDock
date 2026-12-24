@@ -106,6 +106,8 @@ const EXPECTED: Record<EvalGroup, Record<string, { added: string[]; removed: str
   host_progress: {},
   // 只改主对话什么时候换新会话、换新时带什么
   context_budget: {},
+  // 只改宿主什么时候停、停了怎么说
+  run_limits: {},
   lean_rounds: { coordinator: LIGHTEST, coordinatorClaude: LIGHTEST },
   handoff_card: Object.fromEntries([
     ['tools:coordinator', tool('read_evidence')],

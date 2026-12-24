@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { AgentRole, errorKindOf, runtimeErrorKind } from '@paldock/contracts';
+import { AgentRole, errorKindOf, REMOTE_CHANGE_PURPOSE, runtimeErrorKind } from '@paldock/contracts';
 import type {
   CheckCommand,
   McpServerSpec,
@@ -137,6 +137,7 @@ import { isPersonalSpace } from './personal-space.js';
 import { evalOn } from './coordinator-eval.js';
 import { commandLine } from './hosted-processes.js';
 import { copyChanges, copyGitDenied, createReviewCopy, removeReviewCopy, REVIEW_COPY_CHANGED, REVIEW_COPY_EDIT_DENIED, REVIEW_COPY_ESCAPED, REVIEW_COPY_GIT_DENIED, ignoredChanges, outsideChanges, watchOutside, type OutsideBaseline, type ReviewCopy } from './review-copy.js';
+import { CLOSING_NOTE, limitHits, nearLimit, limitNote, limitReason, limitState, markLimit, repeatedChange, taskSpend, unclearChangesNote } from './run-limits.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
 
 /**
@@ -252,6 +253,8 @@ export interface SupervisorDeps {
   onReplyFinished?: (runId: string, finalMessage: string | null) => void;
   /** 这一步的 Run 让出来了（收尾做完、不在跑了）：投递服务把这一步排着的 @ 再走一次。 */
   onRunReleased?: (subtaskId: string) => void;
+  /** 任务到了上限停下来（run_limits）：在提出它的对话里说一声做到哪；缺省时不说（测试）。 */
+  onLimitReached?: (taskId: string, text: string) => void;
   /** 这一步从头开工的整份提示词（调度器的 promptFor）：打断时还没有原生会话、续不上换了新会话时用；缺省时只有纠偏说明（测试）。 */
   fullPrompt?: (subtask: SubtaskRecord) => string;
   /** 没退干净的执行器锁着的目录和步骤（P6-03）：排队等；叫停后核实不了的也锁上。缺省时没有锁（测试）。 */
@@ -352,6 +355,10 @@ interface LiveRun {
   stopCode?: RunEndCode;
   /** 打断并纠偏（AU-09 第 6 条）：和叫停一样停这一轮、核实退出，但不取消这一步；核实退出后续用原会话开新一轮。 */
   correcting?: true;
+  /** 任务到上限停下的（run_limits）：给人看的原因；和叫停一样停这一轮、核实退出，但这一步转阻塞、不取消。 */
+  limited?: string;
+  /** 这一轮到现在用了多少 token（执行器边跑边报；结束后以库里的为准）。 */
+  tokensSoFar?: number;
   /** 执行器根进程的创建时间（启动后马上采集，身份 = PID + 创建时间）。 */
   rootIdentity?: Promise<string | null>;
   /** 叫停时、发中断前拍的第一份进程快照（P4-21 补强）。 */
@@ -481,6 +488,9 @@ function askText(who: string, questions: readonly RuntimeQuestion[]): string {
 }
 /** 叫停的时候执行器还没起：这一轮按取消收尾。 */
 class StoppedBeforeStart extends Error {}
+
+/** 一轮用了多少 token（输入 + 输出 + 缓存读写）。 */
+const tokensOf = (u: Partial<Record<'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens', number | null>> | undefined): number => (u?.inputTokens ?? 0) + (u?.outputTokens ?? 0) + (u?.cacheReadTokens ?? 0) + (u?.cacheWriteTokens ?? 0);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const errorText = (error: unknown) => sharedErrorText(error, 500);
 
@@ -526,6 +536,7 @@ export class RunSupervisor {
   /** 交给协调助手判断的审批的时限（停止时清掉）。 */
   private readonly routeTimers = new Set<ReturnType<typeof setTimeout>>();
   private expiryTimer: NodeJS.Timeout | undefined;
+  private limitTimer: NodeJS.Timeout | undefined;
   private stopping = false;
   /** 进行中的异步收尾（启动、证据收集、断线核对）；退出时等它们结束，避免在数据库关闭后写入。 */
   private readonly inflight = new Set<Promise<void>>();
@@ -547,12 +558,14 @@ export class RunSupervisor {
     this.pool.start();
     this.expiryTimer = setInterval(() => this.expireApprovals(), this.limits.expiryScanMs);
     this.expiryTimer.unref();
+    if (evalOn('run_limits')) (this.limitTimer = setInterval(() => this.checkLimits(), this.limits.limitPollMs)).unref();
   }
 
   /** 正常退出：结束所有执行器进程树和检查命令；状态由存储层的恢复程序统一置为 interrupted。 */
   async stop(): Promise<void> {
     this.stopping = true;
     clearInterval(this.expiryTimer);
+    clearInterval(this.limitTimer);
     for (const timer of this.routeTimers) clearTimeout(timer);
     this.routeTimers.clear();
     this.queue.length = 0;
@@ -581,6 +594,7 @@ export class RunSupervisor {
     const subtask = this.deps.store.tasks.getSubtask(subtaskId);
     if (!subtask) return this.deps.log(`subtask ${subtaskId} 不存在`);
     if (this.stopRequested(subtask.taskId)) return this.refuseStopped(subtaskId);
+    if (this.overLimit(subtask, plan)) return;
     // 答复轮给正式的 Run 让路（AU-09 3b）：排着还没起的答复轮换掉（排着的 @ 由正式的 Run 开工时带上），
     // 正在跑的答复轮跑完再起正式的；其余情况同一子任务已在执行或排队的再次入队忽略
     const queued = this.queue.findIndex((q) => q.subtaskId === subtaskId);
@@ -845,7 +859,7 @@ export class RunSupervisor {
   }
 
   /** 取消正在执行或排队的 Run；不在这里的返回 false，由调用方直接改状态。as 是记下的结束原因。 */
-  cancel(subtaskId: string, as: 'stopped' | 'timed_out' = 'stopped'): boolean {
+  cancel(subtaskId: string, as: 'stopped' | 'timed_out' | 'limit_reached' = 'stopped'): boolean {
     const queued = this.queue.findIndex((q) => q.subtaskId === subtaskId);
     if (queued >= 0) {
       this.queue.splice(queued, 1);
@@ -936,6 +950,94 @@ export class RunSupervisor {
     store.audit.append(`subtask:${subtaskId}`, 'dispatch.refused', subtaskId, 'stop_requested');
     if (subtaskMachine.isTerminal(subtask.status)) return;
     this.publish(store.transaction(() => [...moveSubtask(store, subtaskId, 'cancelled', CANCELLED).events, ...settleTask(store, subtask.taskId, CANCELLED)]));
+  }
+
+  /** 正在跑的那几轮到现在的用量。 */
+  private liveTokens(): Map<string, number> {
+    return new Map([...this.live.values()].map((l) => [l.run.id, l.tokensSoFar ?? 0]));
+  }
+
+  /**
+   * 任务到了上限就不再开新的一轮（run_limits）：这一步交回给你。你说了接着做（origin 是 you）就重新算一份。
+   * 对话（协调助手、单人模式）不在这里管：每一轮都是你说了话才有的。答复轮是你 @ 出来的，开工会是一次性的，照开、照样计数。
+   */
+  private overLimit(subtask: SubtaskRecord, plan: RunPlan): boolean {
+    const { store } = this.deps;
+    const task = store.tasks.getTask(subtask.taskId);
+    if (!evalOn('run_limits') || !task || task.kind === 'conversation' || plan.reply || plan.kickoff) return false;
+    const { since, stopped } = limitState(store, task.id);
+    const hits = stopped ?? limitHits(taskSpend(store, task.id, since, this.liveTokens()), this.limits, true);
+    if (hits === null) return false;
+    if (plan.origin === 'you') {
+      markLimit(store, task.id, 'extend');
+      return false;
+    }
+    if (stopped === null) this.stopAtLimit(task, hits);
+    this.handBack(subtask.id, limitReason(hits));
+    return true;
+  }
+
+  /** 隔一会儿看一次：快到上限的请正在做的收尾（每份上限说一次），到了的停下。 */
+  private checkLimits(): void {
+    const { store } = this.deps;
+    const running = new Map([...this.live.values()].filter((l) => l.mode !== 'conversation' && !l.reply).map((l) => [l.task.id, l.task]));
+    for (const task of running.values()) {
+      try {
+        const state = limitState(store, task.id);
+        if (state.stopped !== null || this.stopRequested(task.id)) continue;
+        const spend = taskSpend(store, task.id, state.since, this.liveTokens());
+        const hits = limitHits(spend, this.limits, false);
+        if (hits !== null) this.stopAtLimit(task, hits);
+        else if (!state.closing && nearLimit(spend, this.limits)) this.askToClose(task.id);
+      } catch (error) {
+        this.deps.log(`limit check ${task.id} failed: ${errorText(error)}`);
+      }
+    }
+  }
+
+  /** 快到上限：正在干活的插一句收尾；之后开工的在说明里带上（launch）。插不进去的不要紧，到点照样停。 */
+  private askToClose(taskId: string): void {
+    markLimit(this.deps.store, taskId, 'closing');
+    for (const live of this.live.values()) {
+      if (live.task.id !== taskId || live.mode !== 'work') continue;
+      this.steer(live.subtask.id, live.run.id, randomUUID(), CLOSING_NOTE).catch((error) => this.deps.log(`closing note ${live.run.id} failed: ${errorText(error)}`));
+    }
+  }
+
+  /**
+   * 到上限：先记下（之后不再派工，重启也认），再停正在跑的、收回排着的，在对话里说做到哪。
+   * 停一轮和叫停同一套（拦审批、中断、看门狗、核实整棵进程树退出）；已经做完在取证的让它交付，之后的审阅、下游由 overLimit 挡住。
+   */
+  private stopAtLimit(task: TaskRecord, hits: string): void {
+    const { store } = this.deps;
+    const note = limitNote(store, task, hits);
+    const reason = limitReason(hits);
+    markLimit(store, task.id, 'stop', hits);
+    this.deps.log(`task ${task.id} 到了上限：${hits}`);
+    const waiting = this.queue.filter((q) => q.taskId === task.id && !q.plan.reply && !q.plan.kickoff);
+    for (const q of waiting) {
+      this.queue.splice(this.queue.indexOf(q), 1);
+      this.handBack(q.subtaskId, reason);
+    }
+    for (const live of this.live.values()) {
+      if (live.task.id !== task.id || live.reply || live.cancelRequested || runMachine.isTerminal(live.run.status)) continue;
+      live.limited = reason;
+      this.cancel(live.subtask.id, 'limit_reached');
+    }
+    this.deps.onLimitReached?.(task.id, note);
+  }
+
+  /** 没开成的这一步交回给你：在等审阅的停在验收上，其余转阻塞。 */
+  private handBack(subtaskId: string, reason: string): void {
+    const { store } = this.deps;
+    const subtask = store.tasks.getSubtask(subtaskId);
+    if (!subtask || subtaskMachine.isTerminal(subtask.status)) return;
+    if (subtask.status === 'review') {
+      if (subtask.gateStage !== 'review') return;
+      const runId = store.runs.latestRun(subtask.id)?.id ?? subtask.id;
+      return this.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId, reason: `这次交付还没有审阅，${reason}`, kind: 'stuck' }).events);
+    }
+    this.publish(store.transaction(() => [...moveSubtask(store, subtask.id, 'blocked', reason).events, ...settleTask(store, subtask.taskId)]));
   }
 
   /** 专业助手要问你（不是审批，不进审批计数）：问题和选项原文转到原对话；叫停了或没有可以问的对话就交回「问不到」。 */
@@ -1138,6 +1240,10 @@ export class RunSupervisor {
     // 排着的 @ 在这一轮的开头交给它（AU-09 3b）
     const notes = this.deps.startNotes?.(live.run);
     if (notes) plan = { ...plan, prompt: `${plan.prompt}\n\n${notes}` };
+    if (evalOn('run_limits') && live.mode === 'work') {
+      const guards = [unclearChangesNote(store, live.subtask), limitState(store, live.task.id).closing ? CLOSING_NOTE : undefined].filter(Boolean);
+      if (guards.length > 0) plan = { ...plan, prompt: [plan.prompt, ...guards].join('\n\n') };
+    }
     try {
       const runtime = await this.readyRuntime(executor);
       live.worktree = await this.ensureWorktree(live);
@@ -1828,6 +1934,9 @@ export class RunSupervisor {
         return;
       case 'retrying':
         return this.noteRetry(live, { sinceMs: live.retry?.sinceMs ?? Date.now(), nextMs: Date.now() + event.delayMs, kind: event.kind });
+      case 'usage':
+        live.tokensSoFar = tokensOf(event.usage);
+        return;
       case 'tool_activity':
         return this.noteTool(live, event.phase, event.kind);
       case 'thread':
@@ -2190,6 +2299,8 @@ export class RunSupervisor {
             read: read === 'sensitive' ? 'sensitive' : read ? 'outside' : undefined,
             risk: riskLevel,
           }));
+    // 同一条远程变更之前批准过、做成了或结果不明：先说清楚再让你决定（run_limits）
+    const repeated = remote && evalOn('run_limits') ? repeatedChange(this.deps.store, live.task.id, request.summary) : undefined;
     const change = this.deps.store.runs.requestApproval({
       runId: live.run.id,
       kind: request.kind,
@@ -2204,9 +2315,9 @@ export class RunSupervisor {
       groupId: live.approvalGroup.id,
       routedTo: toCoordinator ? 'coordinator' : null,
       ...(grant ? { grantOp: grant.op, purpose: grant.purpose, ...(grant.fingerprint ? { fingerprint: grant.fingerprint } : {}) } : {}),
-      ...(remote ? { purpose: `远程变更：${REMOTE_CHANGE_TEXT[remote.kind]}（${remote.what}）` } : {}),
+      ...(remote ? { purpose: `${REMOTE_CHANGE_PURPOSE}${REMOTE_CHANGE_TEXT[remote.kind]}（${remote.what}）` } : {}),
       ...(request.reason ? { reason: request.reason } : {}),
-      content,
+      content: repeated ? { ...content, background: [repeated, content.background].filter(Boolean).join('\n') } : content,
     });
     live.approvals.set(change.record.id, request.nativeRequestId);
     (live.askedBy ??= new Map()).set(request.nativeRequestId, change.record.id);
@@ -2414,9 +2525,7 @@ export class RunSupervisor {
       live.readonlyBaseline = undefined;
     }
     if (live.lease) {
-      const usage = this.deps.store.runs.getUsage(live.run.id);
-      const tokens = usage ? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0) : 0;
-      this.pool.release(live.lease, tokens);
+      this.pool.release(live.lease, tokensOf(this.deps.store.runs.getUsage(live.run.id)));
       live.lease = undefined;
     }
     if (this.live.get(live.subtask.id) === live) this.live.delete(live.subtask.id);
@@ -2582,6 +2691,9 @@ export class RunSupervisor {
     // 打断并纠偏：这一轮记取消，这一步不动（停在执行中），核实退出后再回到待做续做
     const correcting = live.correcting && subtaskStatus === 'cancelled' && !this.stopRequested(live.task.id);
     if (correcting) [reason, code] = [CORRECTING, 'corrected'];
+    // 到上限停下的：这一轮记取消，这一步转阻塞等你；审阅那一轮被停的由闸门交给你。叫停了的照叫停算
+    const limited = live.limited !== undefined && !this.stopRequested(live.task.id) ? live.limited : undefined;
+    if (limited !== undefined) [reason, subtaskStatus] = [limited, 'blocked'];
     const touchSubtask = !correcting && (live.mode === 'work' || (live.mode === 'review' && subtaskStatus === 'cancelled' && ((!live.kickoff && !live.reply) || this.stopRequested(live.task.id))));
     this.publish(
       store.transaction(() => [
@@ -2657,7 +2769,8 @@ export class RunSupervisor {
     }));
     // 退出时检查命令已被中止（记为 cancelled），仍照常保存证据并进入待命中，不让子任务停在「执行中」
     // 叫停过的任务（停止意图已落库）不论是否在退出，迟到的交付都记为取消，不进入待命中、不推进调度（P4-21）
-    const cancelled = (live.cancelRequested && !this.stopping) || this.stopRequested(live.task.id);
+    // 到上限要停时刚好做完的：交付照收，后面由闸门和 overLimit 处理
+    const cancelled = (live.cancelRequested && live.limited === undefined && !this.stopping) || this.stopRequested(live.task.id);
     this.publish(
       store.transaction(() => [
         ...store.runs.saveResult(result).events,

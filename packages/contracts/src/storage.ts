@@ -493,9 +493,19 @@ export interface RunStorePort {
   getUsage(runId: string): RunUsageRecord | undefined;
   /** 这个原生会话跑了几轮、累计 token（输入 + 输出 + 缓存，和角色会话轮换同一个口径）；没上报用量的轮按 0。 */
   threadUsage(nativeThreadId: string): { turns: number; tokens: number };
+  /** 这个任务从 since 起的每一轮（算额度、时间、轮数用）；没上报用量的 tokens 为 0。 */
+  spendOfTask(taskId: string, since: string): TaskSpendRows;
+  /** 这个任务里批准过的远程变更（决定 85），按先后：续做、再来问时看上一次有没有做成。 */
+  remoteChangesOfTask(taskId: string): ApprovalRecord[];
   /** 交接记录每次 Run 只收一份；已有时抛 conflict。 */
   submitHandoff(runId: string, summary: string, notes: string | null, goalMet: boolean | null): Change<RunHandoffRecord>;
   getHandoff(runId: string): RunHandoffRecord | undefined;
+}
+
+export interface TaskSpendRows {
+  runs: { id: string; startedAt: string; endedAt: string | null; endCode: RunEndCode | null; tokens: number }[];
+  /** 等审批的时段（还在等的 to 为 null）。 */
+  waits: { runId: string; from: string; to: string | null }[];
 }
 
 /** 审计日志：只追加。actor 是调用者（例如 run:<id>），result 是 ok 或拒绝原因。 */

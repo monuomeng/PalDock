@@ -134,7 +134,7 @@ it('在等批准、在等你回答问题：写在等什么；拒绝的命令不�
   expect(running()).toMatchObject({ waitingFor: null, last: { kind: 'reply' } });
 });
 
-it('P6-14：执行器在自己重试不算进展，记下从什么时候起、哪种原因；模型服务又有回应了就清掉，工具自己的输出和结束不清', async () => {
+it('P6-14：执行器在自己重试不算进展，记下从什么时候起、哪种原因；模型服务又有回应了就清掉，工具自己的输出和结束、边跑边报的用量不清', async () => {
   const run = await turn();
   run.emit({ type: 'tool_activity', phase: 'start', kind: 'command' });
   const last = running().last;
@@ -147,7 +147,9 @@ it('P6-14：执行器在自己重试不算进展，记下从什么时候起、�
   expect(running().last).toEqual(last);
   run.emit({ type: 'tool_activity', phase: 'output', kind: 'command' });
   run.emit({ type: 'tool_activity', phase: 'end', kind: 'command' });
+  run.emit({ type: 'usage', usage: { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 } });
   expect(running().retry).toMatchObject({ kind: 'quota' });
+  expect(running().last?.kind).toBe('command');
   run.emit({ type: 'reasoning' });
   run.emit({ type: 'output_delta', text: '好' });
   expect(running().retry).toBeNull();

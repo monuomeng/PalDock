@@ -13,6 +13,8 @@ const OWN_CODES = [
   'corrected',
   /** PalDock 到点停掉的（开工会没交问题）。 */
   'timed_out',
+  /** 任务到了额度、时间或轮数的上限，PalDock 停下来的（run_limits）。 */
+  'limit_reached',
   /** 中断以后他选了放弃。 */
   'given_up',
   /** 项目的分支变了，PalDock 停下来的。 */

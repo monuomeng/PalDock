@@ -149,6 +149,8 @@ export type RuntimeEvent =
    * 执行器没给结果（例如退出码为空）就不发，宿主照旧在 Run 结束时记「没有回报」。detail 是给人看的一句（例如「退出码 1」）。
    */
   | { type: 'approval_result'; nativeRequestId: string; ok: boolean; detail: string }
+  /** 这一轮到现在用了多少（累计）：只给宿主看任务有没有到额度上限，不落库；结束时以终态事件带的为准。 */
+  | { type: 'usage'; usage: RuntimeUsage }
   | { type: 'completed'; finalMessage: string | null; usage?: RuntimeUsage }
   /** kind：报错类别，适配器给（不给时应用层按原文猜）。 */
   | { type: 'failed'; message: string; kind?: RuntimeErrorKind; usage?: RuntimeUsage }

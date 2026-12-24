@@ -252,6 +252,9 @@ export interface OldRunView extends Pick<OldRunLock, 'writes' | 'stopped' | 'res
   waiting: string[];
 }
 
+/** 远程变更（决定 85）的审批，purpose 以这几个字开头。 */
+export const REMOTE_CHANGE_PURPOSE = '远程变更：';
+
 /**
  * 审批决定后的结果（AU-06：决定和结果分两层）：pending 你已允许、等执行；succeeded / failed 收到了结果；
  * unreported 执行器没有回报（宿主看不到命令的结果时如实这样写，不把「已批准」写成「已完成」）。拒绝、过期、取消的没有结果（null）。

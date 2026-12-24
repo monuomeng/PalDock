@@ -6,7 +6,7 @@ import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude-adapter.js';
 import { TESTED_CLAUDE_VERSION } from './discover.js';
-import { isReasoning, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
+import { isReasoning, messageUsage, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
 import { MOCK_CLAUDE_PATH } from './mock-path.js';
 
 let home: string;
@@ -442,5 +442,14 @@ describe('Claude 事件映射', () => {
     expect(turnCheckFromTranscript([prompt, toolUse, interrupted], 't1')).toEqual({ status: 'interrupted' });
     expect(turnCheckFromTranscript([prompt, toolUse, next, answer], 't1')).toEqual({ status: 'in_progress' });
     expect(turnCheckFromTranscript(['不是 JSON', prompt], 't1')).toEqual({ status: 'in_progress' });
+  });
+});
+
+describe('一条回复自己的用量', () => {
+  it('带编号和用量的才算；缺的按 0，没有编号或用量的不算', () => {
+    const message = (inner: object) => ({ type: 'assistant', message: inner });
+    expect(messageUsage(message({ id: 'msg_1', usage: { input_tokens: 5, cache_read_input_tokens: 100 } }))).toEqual({ id: 'msg_1', usage: { inputTokens: 5, outputTokens: 0, cacheReadTokens: 100, cacheWriteTokens: 0 } });
+    expect(messageUsage(message({ id: 'msg_1' }))).toBeUndefined();
+    expect(messageUsage(message({ usage: { input_tokens: 5 } }))).toBeUndefined();
   });
 });

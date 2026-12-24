@@ -85,6 +85,14 @@ interface ModelUsage {
   cacheCreationInputTokens?: number;
 }
 
+/** 一条模型回复（assistant 消息）自己的用量和编号；没带的返回 undefined。 */
+export function messageUsage(message: ClaudeMessage): { id: string; usage: RuntimeUsage } | undefined {
+  const reply = message.message as { id?: unknown; usage?: Record<string, unknown> } | undefined;
+  if (typeof reply?.id !== 'string' || !reply.usage) return undefined;
+  const u = reply.usage;
+  return { id: reply.id, usage: { inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens), cacheReadTokens: num(u.cache_read_input_tokens), cacheWriteTokens: num(u.cache_creation_input_tokens) } };
+}
+
 /** `result` 里的用量：优先按模型合计 `modelUsage`（含子代理），没有时退回主会话的 `usage`。 */
 export function usageOf(result: ClaudeMessage): RuntimeUsage | undefined {
   const byModel = result.modelUsage as Record<string, ModelUsage> | undefined;

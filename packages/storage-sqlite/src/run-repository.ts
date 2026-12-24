@@ -1,4 +1,4 @@
-import { CodedError } from '@paldock/contracts';
+import { CodedError, REMOTE_CHANGE_PURPOSE } from '@paldock/contracts';
 import type {
   DecidedBy,
   ApprovalChannel,
@@ -31,6 +31,7 @@ import type {
   RunStatus,
   RunUsageRecord,
   RunHandoffRecord,
+  TaskSpendRows,
 } from '@paldock/contracts';
 import { approvalMachine, runMachine } from '@paldock/domain';
 import type { Clock } from './clock.js';
@@ -156,6 +157,20 @@ const SQL = {
     SELECT count(*) AS turns,
            coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_write_tokens, 0)), 0) AS tokens
       FROM runs WHERE native_thread_id = ?`,
+  // 走 subtasks_by_task、runs_by_subtask
+  spendRuns: `
+    SELECT r.id, r.started_at AS startedAt, r.ended_at AS endedAt, r.end_code AS endCode,
+           coalesce(r.input_tokens, 0) + coalesce(r.output_tokens, 0) + coalesce(r.cache_read_tokens, 0) + coalesce(r.cache_write_tokens, 0) AS tokens
+      FROM subtasks s JOIN runs r ON r.subtask_id = s.id
+     WHERE s.task_id = ? AND r.started_at >= ? ORDER BY r.started_at, r.id`,
+  // 再走 approvals_by_run
+  spendWaits: `
+    SELECT a.run_id AS runId, a.requested_at AS "from", a.decided_at AS "to"
+      FROM subtasks s JOIN runs r ON r.subtask_id = s.id JOIN approvals a ON a.run_id = r.id
+     WHERE s.task_id = ? AND r.started_at >= ?`,
+  remoteChangesOfTask: `
+    SELECT ${COLUMNS.approval('a.')} FROM subtasks s JOIN runs r ON r.subtask_id = s.id JOIN approvals a ON a.run_id = r.id
+     WHERE s.task_id = ? AND a.status = 'approved' AND a.purpose LIKE '${REMOTE_CHANGE_PURPOSE}%' ORDER BY a.requested_at`,
   // 每次 Run 一份：主键冲突时不插入，RETURNING 为空
   insertHandoff: `
     INSERT INTO run_handoffs (run_id, summary, notes, goal_met, submitted_at) VALUES (?, ?, ?, ?, ?)
@@ -515,6 +530,14 @@ export class RunRepository implements RunStorePort {
 
   threadUsage(nativeThreadId: string): { turns: number; tokens: number } {
     return this.db.get<{ turns: number; tokens: number }>(SQL.threadUsage, nativeThreadId)!;
+  }
+
+  spendOfTask(taskId: string, since: string): TaskSpendRows {
+    return { runs: this.db.all(SQL.spendRuns, taskId, since), waits: this.db.all(SQL.spendWaits, taskId, since) };
+  }
+
+  remoteChangesOfTask(taskId: string): ApprovalRecord[] {
+    return this.db.all<ApprovalRecord>(SQL.remoteChangesOfTask, taskId);
   }
 
   submitHandoff(runId: string, summary: string, notes: string | null, goalMet: boolean | null): Change<RunHandoffRecord> {

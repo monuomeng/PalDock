@@ -399,6 +399,7 @@ export class LocalService {
         startNotes: (run) => service.mentions?.startNotes(run),
         onReplyFinished: (runId, finalMessage) => service.mentions?.onReplyFinished(runId, finalMessage),
         onRunReleased: (subtaskId) => service.mentions?.onRunReleased(subtaskId),
+        onLimitReached: (taskId, text) => service.coordinator.hostSaysAbout(taskId, text),
         ...(options.limits ? { limits: options.limits } : {}),
       });
       service.scheduler = new TaskGraphScheduler({ store, supervisor: service.supervisor, publish, log, kickoff: () => service.kickoff });

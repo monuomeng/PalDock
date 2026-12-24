@@ -21,7 +21,7 @@ import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/
 import { aboveTested, type FrameError, MAX_RUNTIME_FRAME_BYTES, killProcessTree, readFrames, runtimeFrameTooLarge, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, TESTED_CLAUDE_VERSION, type ClaudeCommand } from './discover.js';
-import { isReasoning, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage } from './event-mapping.js';
+import { isReasoning, messageUsage, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage } from './event-mapping.js';
 
 const CLAUDE_MODEL_ALIASES = [
   ['opus', 'Opus（最新版）'],
@@ -187,6 +187,8 @@ class ClaudeRun implements RuntimeRun {
   private readonly toolUses = new Map<string, string>();
   /** 已开始、还没结果的工具调用 → 类别（4.7 第 2 条）。 */
   private readonly toolKinds = new Map<string, ToolActivityKind>();
+  /** 每条模型回复用了多少（按回复编号，同一条分几段报时只算一次；子代理的也在里面）。 */
+  private readonly spent = new Map<string, RuntimeUsage>();
   private readonly completedWaiters: (() => void)[] = [];
   /** 这次 Run 里交给执行器的插话：投递编号 → 原文和走到哪一步（written 写进了 stdin，read 有回显，handled 回显后开始了新一段回复）。 */
   private readonly steers = new Map<string, { text: string; status: 'written' | 'read' | 'handled' }>();
@@ -323,7 +325,7 @@ class ClaudeRun implements RuntimeRun {
           this.toolKinds.set(tool.id, tool.kind);
           this.emit({ type: 'tool_activity', phase: 'start', kind: tool.kind });
         }
-        return;
+        return this.noteSpent(message);
       case 'user':
         if (message.isReplay === true) return this.onReplay(message);
         for (const r of toolResults(message)) {
@@ -352,6 +354,15 @@ class ClaudeRun implements RuntimeRun {
         if (!this.threadId) return;
         return this.onResult(message);
     }
+  }
+
+  /** 用量到现在累计多少：结束时以 result 为准，这里只让宿主在这一轮里就看得到有没有到上限。 */
+  private noteSpent(message: ClaudeMessage): void {
+    const reply = messageUsage(message);
+    if (!reply) return;
+    this.spent.set(reply.id, reply.usage);
+    const usage = [...this.spent.values()].reduce<RuntimeUsage>((sum, u) => combineUsage(sum, u)!, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    this.emit({ type: 'usage', usage });
   }
 
   /**

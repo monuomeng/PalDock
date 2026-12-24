@@ -195,6 +195,8 @@ describe('Codex 适配器（模拟 app-server）', () => {
       finalMessage: '模拟执行完成：已写入 mock-change.txt。',
       usage: { inputTokens: 80, cacheReadTokens: 20, cacheWriteTokens: 0, outputTokens: 10 },
     });
+    // 边跑边报的累计用量（run_limits 据此在这一轮里就能停）
+    expect(ofType(events, 'usage').at(-1)).toEqual({ type: 'usage', usage: { inputTokens: 80, cacheReadTokens: 20, cacheWriteTokens: 0, outputTokens: 10 } });
     expect(existsSync(join(cwd, 'mock-change.txt'))).toBe(true);
   });
 
