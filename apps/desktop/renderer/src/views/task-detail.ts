@@ -4,6 +4,7 @@ import { codeBlock, h, mark, maskSecrets, richBlocks, type Child } from '../dom.
 import { CHECK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, executorText, kickoffTaskLabel, runNoText, time, taskLabel, statusClass, waitingText } from '../format.js';
 import { liveText } from '../live-output.js';
 import type { Act } from './plan-view.js';
+import { oldRunsPanel } from './old-runs.js';
 import { groupSide } from './task-side.js';
 import { reasonView } from './reason.js';
 import { taskGroupMain } from './task-group.js';
@@ -40,7 +41,7 @@ export async function taskDetailView(taskId: string, focusRunId: string | undefi
   const main = taskGroupMain(detail, act, refresh, {
     status,
     headActions: headActions(detail, act, refresh),
-    banner: h('div', { class: 'tg-banners' }, error, stopBanner(detail)),
+    banner: h('div', { class: 'tg-banners' }, error, stopBanner(detail), detail.oldRuns ? oldRunsPanel(detail.oldRuns, act) : null),
     decide: subtask ? decidePanel(detail, subtask, act) : null,
   });
   const facts = [todoOrigin(todos), ...(subtask ? singleFacts(detail, subtask) : planFacts(detail))];

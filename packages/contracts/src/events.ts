@@ -151,6 +151,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('run.status_changed'), payload: transition(RunStatus) }),
   /** 叫停的 Run 退出核实了（P4-21）：exited 进程树已退出；unverified 等不到、杀不掉或重启后查不实。 */
+  /** 上次没有正常退出，核实这次运行的执行器还在不在（P6-03）：还在、说不清就锁着它的目录；released 是解开了。 */
+  z.object({ type: z.literal('run.old_checked'), payload: z.object({ state: z.enum(['alive', 'unclear', 'released']), reason: Reason }) }),
   z.object({ type: z.literal('run.exit_checked'), payload: z.object({ state: z.enum(['exited', 'unverified']), reason: Reason }) }),
   z.object({
     type: z.literal('approval.requested'),

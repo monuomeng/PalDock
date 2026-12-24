@@ -204,6 +204,40 @@ export interface RunExitTree {
 }
 
 /**
+ * 上次没有正常退出，这次运行的执行器或它跑的命令可能还在（P6-03）：它干活的目录锁着，不续做，别的任务也不在里面写。
+ * checking 还没核实完；alive 认得出是它的进程还在；unclear 列不出进程，或者有来路不明、可能是它的。都没了就删掉这条。
+ */
+export type OldRunState = 'checking' | 'alive' | 'unclear';
+export interface OldRunLock {
+  state: OldRunState;
+  dir: string;
+  /** 从什么时候锁起。 */
+  since: string;
+  /** 它最晚到什么时候还可能起新的进程；null 为一直到现在（它还在，或者说不准）。 */
+  until: string | null;
+  /** 都没了以后要不要照旧续做：数据换成另一份以后不自动接着做。 */
+  resume: boolean;
+  processes: RunExitTree['members'];
+  /** 核实不了的原因（列不出进程）；能列出来的为 null。 */
+  why: string | null;
+}
+
+/** 「待我处理」和任务页上的一条：哪一步的执行器还在、锁着哪个目录、谁在等。 */
+export interface OldRunView {
+  runId: string;
+  taskId: string;
+  /** 任务标题，按计划拆的再加哪一步。 */
+  title: string;
+  state: OldRunState;
+  dir: string;
+  since: string;
+  processes: { pid: number; name: string; startedAt: string }[];
+  why: string | null;
+  /** 排着等这个目录的（任务或步骤的名字）。 */
+  waiting: string[];
+}
+
+/**
  * 审批决定后的结果（AU-06：决定和结果分两层）：pending 你已允许、等执行；succeeded / failed 收到了结果；
  * unreported 执行器没有回报（宿主看不到命令的结果时如实这样写，不把「已批准」写成「已完成」）。拒绝、过期、取消的没有结果（null）。
  */
@@ -432,6 +466,8 @@ export interface TaskDetail {
   members?: TaskMemberView[];
   /** 验收依据：当前生效的那版要求（v1 是你的原话，AU-00）；还没记下（计划没确认）时为 null。 */
   requirement: TaskRequirementRecord | null;
+  /** 上次没退干净的执行器锁着这个任务要用的目录（P6-03）；没有的话不带。 */
+  oldRuns?: OldRunView[];
   /** 运行记录的关键节点（AU-02 c 段），从早到晚；对话任务没有。 */
   keyNodes?: KeyNode[];
   /**

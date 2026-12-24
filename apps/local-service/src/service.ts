@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, OldRuns, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
 import { RestoreGuard } from './restore-guard.js';
 import {
   ClientFrame,
@@ -24,7 +24,7 @@ import {
   type RuntimeAdapter,
   type ServerFrame,
 } from '@paldock/contracts';
-import { acquireDataLock, AwakeClock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, watchTimeZone, writeFrame } from '@paldock/platform';
+import { acquireDataLock, LOCK_BEAT_MS, AwakeClock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, watchTimeZone, writeFrame } from '@paldock/platform';
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
@@ -69,6 +69,8 @@ export interface ServiceOptions {
   approvalLimits?: ConstructorParameters<typeof ApprovalConversation>[0]['limits'];
   /** 托管进程的核实时长（测试里调小）。 */
   hostedLimits?: ConstructorParameters<typeof HostedProcessService>[0]['limits'];
+  /** 核实上次的执行器退了没有时怎么列进程（测试里换成假的）。 */
+  oldRuns?: Pick<ConstructorParameters<typeof OldRuns>[0], 'processes' | 'windows' | 'workingDirs' | 'pollMs'>;
   /** 桌面记着这个数据目录成功打开过：库不见了就停下来说，不新建空的。 */
   openedBefore?: boolean | undefined;
   /** 恢复页上他点的那一步；检查结果对得上才动手。 */
@@ -182,6 +184,7 @@ export class LocalService {
   private channels!: ChannelService;
   /** 醒着的钟：令牌、长任务的最长运行时间按它算，电脑睡着的时间不算。 */
   private readonly awake = new AwakeClock();
+  private oldRuns: OldRuns | undefined;
   private mcp!: McpGateway;
   private external!: ExternalMcpService;
   private endpointFile: string | undefined;
@@ -225,6 +228,13 @@ export class LocalService {
     if (options.coordinatorEval) log('coordinator eval: on');
     const lock = await acquireDataLock(dataRoot);
     if (!lock.acquired) throw new DataRootLockedError(lock.holderPid);
+    // 隔一会儿在锁文件上说一声「还在」：下次没正常退出时，据此知道这次活到了什么时候（P6-03）
+    const beat = setInterval(lock.beat, LOCK_BEAT_MS);
+    beat.unref();
+    const release = () => {
+      clearInterval(beat);
+      lock.release();
+    };
     if (lock.leftover) log('last exit was not clean: lock file left behind');
     try {
       const { repair, restore } = options;
@@ -264,7 +274,19 @@ export class LocalService {
       // 重启后只保留仍有效的任务授权：已结束任务的例外补一遍撤销
       store.grants.revokeEnded();
       const interruptedRuns = recoveryReport.interruptedRuns.length;
-      const service = new LocalService(store, token, lock.release, interruptedRuns, log, guard);
+      // 被打断的执行器、它跑的命令可能还在写：先把那几个目录锁上，恢复程序核实完再说（P6-03）
+      let recovery: RecoveryService | undefined;
+      const oldRuns = new OldRuns({
+        store,
+        publish: (events) => service.broadcast(events),
+        log,
+        lastBeat: lock.lastBeat,
+        ...options.oldRuns,
+        waiting: (dir) => service.supervisor?.waitingFor(dir) ?? [],
+        onReleased: (runId, resume) => void recovery?.resumeAfter(runId, resume),
+      });
+      oldRuns.begin(recoveryReport.interruptedRuns.map((r) => r.id));
+      const service = new LocalService(store, token, release, interruptedRuns, log, guard);
       const runtimes: Record<string, RuntimeAdapter> = options.runtimes ??
         (options.runtime
         ? { [options.runtime.name]: options.runtime }
@@ -302,6 +324,7 @@ export class LocalService {
         log,
         indexChanged: (workspaceId) => void service.supervisor?.rebaseIndex(workspaceId).catch(() => {}),
         kick: () => service.supervisor?.kick(),
+        oldRuns,
       });
       // 上次批准后没执行完的 Git 卡片（执行中途退出）如实记失败（AU-06）
       gitOps.recoverUnfinished();
@@ -309,7 +332,7 @@ export class LocalService {
       gitOps.pruneReverted();
       setInterval(() => gitOps.pruneReverted(), 24 * 60 * 60 * 1000).unref();
       // 工作树清理（P4-17）：盘点只读，确认后由宿主执行
-      const cleanup = new WorktreeCleanupService({ store, dataRoot, publish, log });
+      const cleanup = new WorktreeCleanupService({ store, dataRoot, publish, log, oldRuns });
       service.mcp = new McpGateway({
         store,
         publish,
@@ -339,6 +362,7 @@ export class LocalService {
         runtimes,
         // 调度器在监管器之后建：用的时候再取
         fullPrompt: (subtask) => service.scheduler.promptFor(subtask),
+        oldRuns,
         mcp: {
           gateway: service.mcp,
           // 令牌经环境变量交给桥：只对这次 Run、这个角色的工具有效，Run 结束即作废（与服务令牌不同，从不进环境变量）
@@ -474,7 +498,8 @@ export class LocalService {
       service.mentions = new MentionService({ store, supervisor: service.supervisor, publish, poke: (sessionId) => service.coordinator.poke(sessionId), log, requirementDiffs: (taskId) => gitOps.requirementDiffs(taskId), requirementReview: () => service.requirementReview });
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
-      const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish });
+      const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish, oldRuns });
+      service.oldRuns = oldRuns;
       // 停止任务（P4-12）：对话里的「结束这个任务」和协调助手的 cancel_task 落到同一个宿主取消
       service.stopper = new StopService({
         store,
@@ -539,8 +564,9 @@ export class LocalService {
       });
       const agents = new AgentService({ store, runtimes, publish });
       // P3 的中间状态由恢复程序收拾（P1 / P2 的单子任务仍由用户手动恢复）；它也负责把唤醒放回队列
-      const recovery = new RecoveryService({
+      recovery = new RecoveryService({
         store,
+        oldRuns,
         supervisor: service.supervisor,
         scheduler: service.scheduler,
         gate: service.gate,
@@ -555,7 +581,7 @@ export class LocalService {
       const launch = { command: process.execPath, args: [externalBridgePath()], env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_DATA_ROOT: dataRoot } };
       service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
       const steward = stewardHandlers({ store, steward: service.steward, inspection: service.inspection, coordinator: service.coordinator, tokens, enabling, log });
-      service.handlers = { ...steward, ...createHandlers(store, tasks, plans, integration, service.coordinator, recovery, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, service.mentions, service.requirementReview, service.todos, service.preferences, service.memory, service.briefs, publish, {
+      service.handlers = { ...steward, ...createHandlers(store, tasks, plans, integration, service.coordinator, recovery, oldRuns, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, service.mentions, service.requirementReview, service.todos, service.preferences, service.memory, service.briefs, publish, {
         version: SERVICE_VERSION,
         dbVersion: store.migration.to,
         startedAt: new Date().toISOString(),
@@ -599,6 +625,7 @@ export class LocalService {
       const error = asDamage(raw);
       // 库坏了、或者上次没正常退出这次又没起来：锁留着当记号，下次启动再从头查。
       // 放掉的话下次算正常退出、不查，坏一页的库又打开了
+      clearInterval(beat);
       if (!lock.leftover && !(error instanceof DataDamagedError)) lock.release();
       throw error;
     }
@@ -801,6 +828,7 @@ export class LocalService {
   /** 正常退出：先停渠道（不再接收外部消息），再停托管进程、结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */
   async stop(): Promise<void> {
     this.awake.stop();
+    await this.oldRuns?.stop();
     this.delivery?.stop();
     this.todos?.stop();
     this.unwatchZone?.();

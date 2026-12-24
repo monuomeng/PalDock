@@ -49,6 +49,7 @@ import type { RunSupervisor } from './run-supervisor.js';
 import { agentOfRole, executorOfRole } from './agent-service.js';
 import type { IntegrationService } from './integration.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
+import { oldRunText, type OldRuns } from './old-runs.js';
 import { requireSubtask, settleTask } from './transitions.js';
 import { allowForTask } from './grant-exceptions.js';
 import { keyNodes } from './key-nodes.js';
@@ -87,6 +88,8 @@ export interface TaskServiceDeps {
   scheduler?: TaskGraphScheduler;
   /** 计划节点人工通过时合进任务集成分支；缺省时（测试）直接成功。 */
   integration?: IntegrationService;
+  /** 上次没退干净的执行器（P6-03）；缺省时没有（测试）。 */
+  oldRuns?: Pick<OldRuns, 'list' | 'get'>;
   dataRoot: string;
   publish(events: PersistentEvent[]): void;
 }
@@ -271,6 +274,11 @@ export class TaskService {
   }
 
   getTask(taskId: string): TaskDetail {
+    const oldRuns = this.deps.oldRuns?.list(taskId) ?? [];
+    return { ...this.detailOf(taskId), ...(oldRuns.length > 0 ? { oldRuns } : {}) };
+  }
+
+  private detailOf(taskId: string): TaskDetail {
     const task = this.store.tasks.getTask(taskId);
     const workspace = task && this.store.tasks.getWorkspace(task.workspaceId);
     if (!task || !workspace) throw new CodedError('not_found', '任务不存在');
@@ -601,7 +609,8 @@ export class TaskService {
         actions: actionsOf(subtask, store.runs.latestRun(subtask.id), this.deps.supervisor.isActive(subtask.id)),
         merge: store.merges.latestOf(subtask.id) ?? null,
       };
-      return { ...item, ...(approval ? { approval } : {}), ...(step ? { step } : {}) };
+      const lock = subtask?.status === 'blocked' ? this.deps.oldRuns?.get(store.runs.latestRun(subtask.id)?.id ?? '') : undefined;
+      return { ...item, ...(lock ? { reason: `${oldRunText(lock)}，没有续做` } : {}), ...(approval ? { approval } : {}), ...(step ? { step } : {}) };
     });
   }
 

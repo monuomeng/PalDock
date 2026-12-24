@@ -1,4 +1,4 @@
-import type { ApprovalRecord, AttentionItem, HeldMessage, RecoveryItem, RecoveryKind, RestoreNotice, WorkspaceRecord } from '@paldock/contracts';
+import type { ApprovalRecord, AttentionItem, HeldMessage, OldRunView, RecoveryItem, RecoveryKind, RestoreNotice, WorkspaceRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
 import { ATTENTION_LABEL, CHANNEL_NAME, time } from '../format.js';
@@ -7,6 +7,7 @@ import { revealAndFlash } from '../scroll-anchor.js';
 import { approvalGroupView, approvalView, type Act } from './approval-card.js';
 import { cardOrder, countCards, dirOrder, filterCounts, filterOf, FILTER_LABEL, grouped, type AttentionFilter, type DirCounts } from './attention-counts.js';
 import { nodeDecisions, preflightPanel } from './plan-view.js';
+import { oldRunsPanel } from './old-runs.js';
 import { reasonView } from './reason.js';
 import { projectDir, workspaceRow } from './project-dir.js';
 
@@ -29,12 +30,13 @@ function badges({ wait, stuck, notices }: DirCounts): HTMLElement {
  * focus = unconfirmed：从顶上「有执行器断线」那条点进来，滚到第一条执行状态待确认并闪一下。
  */
 export async function attentionView(route: { workspaceId: string | undefined; filter?: string | undefined; focus?: string | undefined }, refresh: () => void): Promise<HTMLElement> {
-  const [items, recovered, workspaces, restored, held] = await Promise.all([
+  const [items, recovered, workspaces, restored, held, oldRuns] = await Promise.all([
     call('attention.list', {}),
     call('recovery.report', {}).catch(() => [] as RecoveryItem[]),
     call('workspace.list', {}),
     call('restore.notice', {}).catch(() => null),
     call('restore.held', {}).catch(() => [] as HeldMessage[]),
+    call('oldRun.list', {}).catch(() => [] as OldRunView[]),
   ]);
   const error = h('p', { class: 'error', role: 'alert' });
   // 处理完由事件重绘（审批决定后条目消失）；失败时把原因留在页面上
@@ -82,6 +84,7 @@ export async function attentionView(route: { workspaceId: string | undefined; fi
       inProject.length > 0 ? h('nav', { class: 'chips att-filters', 'aria-label': '按类别筛选' }, chip(null, '全部', inProject.length), ...filters.map(([f, n]) => chip(f, FILTER_LABEL[f], n))) : null,
       error,
       restored ? restoreCard(restored, act) : null,
+      oldRuns.length > 0 ? oldRunsPanel(oldRuns, act) : null,
       held.length > 0 ? heldPanel(held, act) : null,
       recovered.length > 0 ? recoveryPanel(recovered) : null,
       inProject.length === 0 ? emptyState(selected) : list,

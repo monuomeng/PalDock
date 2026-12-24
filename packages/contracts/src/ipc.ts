@@ -8,7 +8,7 @@ import {
   type ConversationRecord,
   type PairingRecord,
 } from './channels.js';
-import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type ConnectionTest, type MessageRecord, type RunDetail, type TaskDetail, type TaskSummary, type WorkspaceRecord, type WorkspaceStats } from './records.js';
+import { CheckCommand, type AgentOverrideRecord, type AgentSettings, type AttentionItem, type ConnectionTest, type MessageRecord, type OldRunView, type RunDetail, type TaskDetail, type TaskSummary, type WorkspaceRecord, type WorkspaceStats } from './records.js';
 import type { RolePrompt, UserProfile } from './storage.js';
 import type { ConversationDetail, MainSessionRecord, SessionOverview } from './conversations.js';
 import type { RunLaunchRecord } from './run-launches.js';
@@ -91,6 +91,10 @@ export const CommandArgs = {
   'restore.notice': z.object({}),
   'restore.acknowledge': z.object({ seq: z.number().int().positive() }),
   /** 恢复数据以前发、又投来一次的话（没有照做的）；forward 为 false 是「不用了」。 */
+  /** 上次没退干净的执行器（P6-03）：end 是他点了「结束它们」，clear 是他看过、说没有在跑。 */
+  'oldRun.list': z.object({}),
+  'oldRun.end': z.object({ runId: Id }),
+  'oldRun.clear': z.object({ runId: Id }),
   'restore.held': z.object({}),
   'restore.settleHeld': z.object({ token: z.string().min(1).max(100), forward: z.boolean() }),
   'task.create': z
@@ -495,6 +499,10 @@ export interface CommandResults {
   'recovery.report': RecoveryItem[];
   'restore.notice': RestoreNotice | null;
   'restore.acknowledge': void;
+  'oldRun.list': OldRunView[];
+  /** 结束以后还在的说明；都没了为 null。 */
+  'oldRun.end': { left: string | null };
+  'oldRun.clear': void;
   'restore.held': HeldMessage[];
   'restore.settleHeld': void;
   'task.create': TaskDetail;

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +23,7 @@ describe('数据根的锁：核实是不是原来那个进程', () => {
     expect(await acquireDataLock(dir, list)).toMatchObject({ acquired: true, leftover: false });
     expect(list).not.toHaveBeenCalled();
     // 第一行只有进程号：旧版本照样读得懂
-    expect(readFileSync(lock(), 'utf8')).toMatch(new RegExp(`^${process.pid}\\n\\d{4}-\\S+Z \\S+\\n$`));
+    expect(readFileSync(lock(), 'utf8')).toMatch(new RegExp(`^${process.pid}\\n\\d{4}-\\S+Z \\S+\\nbeat\\n$`));
   });
 
   it('正常放掉以后再拿：不算没正常退出', async () => {
@@ -85,12 +85,12 @@ describe('数据根的锁：核实是不是原来那个进程', () => {
     const noLink = () => {
       throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' });
     };
-    const first = acquirePidLock(dir, process.pid, false, noLink);
+    const first = acquirePidLock(dir, process.pid, undefined, noLink);
     expect(first).toMatchObject({ acquired: true, leftover: false });
-    expect(acquirePidLock(dir, process.pid, false, noLink)).toEqual({ acquired: false, holderPid: process.pid });
+    expect(acquirePidLock(dir, process.pid, undefined, noLink)).toEqual({ acquired: false, holderPid: process.pid });
     if (first.acquired) first.release();
     writeFileSync(lock(), `999999\n${START} PalDock.exe\n`);
-    expect(acquirePidLock(dir, process.pid, false, noLink)).toMatchObject({ acquired: true, leftover: true });
+    expect(acquirePidLock(dir, process.pid, undefined, noLink)).toMatchObject({ acquired: true, leftover: true });
     expect(readdirSync(dir)).toEqual([LOCK_FILE]);
   });
 
@@ -133,4 +133,25 @@ describe('数据根的锁：核实是不是原来那个进程', () => {
     // 用刚列出来的那份：再起一次 PowerShell 可能超过默认的 5 秒，那样也是拒绝，就测不出时间对没对上
     expect(await acquireDataLock(dir, () => Promise.resolve(list))).toEqual({ acquired: false, holderPid: process.pid });
   }, 60_000);
+});
+
+describe('上一个活到了什么时候（P6-03）', () => {
+  it('持有者隔一会儿碰一下锁文件；没正常退出的，接管时读得到最后那一下', async () => {
+    const first = acquirePidLock(dir);
+    if (!first.acquired) throw new Error('没拿到');
+    expect(first.lastBeat).toBeNull();
+    utimesSync(lock(), new Date('2026-12-24T01:00:00Z'), new Date('2026-12-24T01:00:00Z'));
+    first.beat();
+    expect(Math.abs(statSync(lock()).mtimeMs - Date.now())).toBeLessThan(5_000);
+    // 换成一个已经没了的进程留下的
+    writeFileSync(lock(), readFileSync(lock(), 'utf8').replace(/^\d+/, '999999'));
+    const at = new Date('2026-12-24T02:00:00Z');
+    utimesSync(lock(), at, at);
+    expect(await acquireDataLock(dir)).toMatchObject({ acquired: true, leftover: true, lastBeat: at.getTime() });
+  });
+
+  it('旧版本留下的不碰锁文件：不知道，不拿文件时间充数', async () => {
+    writeFileSync(lock(), `999999\n${START} PalDock.exe\n`);
+    expect(await acquireDataLock(dir)).toMatchObject({ leftover: true, lastBeat: null });
+  });
 });

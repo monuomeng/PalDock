@@ -21,6 +21,8 @@ const KEPT_IDS = 50;
  */
 export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null): RestoreRecord {
   const blocked = store.interruptActiveWork(RESTORED).blockedSubtasks;
+  // 上次没退干净的执行器锁着的目录照样锁着，停下以后不自动续做（P6-03）
+  for (const { runId, lock } of store.runs.oldLocks()) store.runs.setOldLock(runId, { ...lock, resume: false });
   expireApprovals(store);
   const queues = store.restores.voidQueues(RESTORED);
   const steps = handOverSteps(store) + blocked.filter((s) => store.tasks.getSubtask(s.id)?.planId).length;

@@ -31,6 +31,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
+      # 一条命令跑到一半强杀服务，看留下的进程认不认得出（P6-03）；假执行器，在临时目录里
+      - run: node scripts/p6/old-executor-check.mjs
       # 真改一次系统时区，看开着的进程认不认得到（P6-05）；会改整台机器的时区，所以排在用例后面，改完改回去
       - run: node scripts/p6/zone-check.mjs
         if: runner.os == 'Windows'

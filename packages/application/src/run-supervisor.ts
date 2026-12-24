@@ -36,6 +36,7 @@ import type {
   TaskGrantScope,
   TaskRecord,
   TurnCheck,
+  OldRunLock,
   RunExitTree,
   LeftoverProcess,
 } from '@paldock/contracts';
@@ -79,6 +80,7 @@ import {
 import { describe, isInsideReal, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
 import type { GitOpsService } from './git-ops.js';
+import type { OldRuns } from './old-runs.js';
 import { runCheck } from './check-runner.js';
 import {
   addWorktree,
@@ -247,6 +249,8 @@ export interface SupervisorDeps {
   onRunReleased?: (subtaskId: string) => void;
   /** 这一步从头开工的整份提示词（调度器的 promptFor）：打断时还没有原生会话、续不上换了新会话时用；缺省时只有纠偏说明（测试）。 */
   fullPrompt?: (subtask: SubtaskRecord) => string;
+  /** 上次没退干净的执行器锁着的目录（P6-03）：要在里面写的 Run 排队等；缺省时没有锁（测试）。 */
+  oldRuns?: Pick<OldRuns, 'lockOn'>;
 }
 
 /** 这一步正在跑的 Run（AU-09 投递时选插话方式）。 */
@@ -569,12 +573,40 @@ export class RunSupervisor {
     if (slot && !this.pool.hasRoom(slot.key, slot.max)) return false;
     // 在项目目录里干活的 Run（当前工作区方式的计划节点与审阅、直接写入者、单人主会话）：同一个项目同一时刻只跑一个，其余排队；
     // 切了分支暂停写入时也不开始
+    if (this.lockedFor(subtaskId, plan)) return false;
     const project = this.projectOf(subtaskId, plan);
     if (project) {
       if (this.deps.store.tasks.getWorkspace(project)?.pausedReason) return false;
       for (const live of this.live.values()) if (live.task.workspaceId === project && live.inProject) return false;
     }
     return true;
+  }
+
+  /** 要写的目录被上次没退干净的执行器锁着（P6-03）。只读的不看锁：开工会、答复轮、只读的协调助手、「交给助手看看」。 */
+  private lockedFor(subtaskId: string, plan: RunPlan): OldRunLock | undefined {
+    const { store, oldRuns } = this.deps;
+    const subtask = oldRuns && store.tasks.getSubtask(subtaskId);
+    const task = subtask && store.tasks.getTask(subtask.taskId);
+    if (!oldRuns || !subtask || !task || plan.kickoff || plan.reply || plan.readOnly) return undefined;
+    const mode = this.modeOf(task, plan);
+    const role = plan.review?.role ?? subtask.role;
+    if (mode === 'conversation' && this.policyOf(task, subtask, role, mode).isolation === 'readonly') return undefined;
+    // 和 ensureWorktree 选的是同一个目录；还没建过工作树的会新建一个，谁也没锁着
+    const settings = store.projectSettings.get(task.workspaceId);
+    const soloWorktree = task.kind === 'conversation' && settings.mode === 'solo' && settings.soloIsolation === 'worktree';
+    const dir = !soloWorktree && this.occupiesProject(task, subtask, role, mode) ? store.tasks.getWorkspace(task.workspaceId)?.rootPath : subtask.worktreePath;
+    return dir ? oldRuns.lockOn(dir) : undefined;
+  }
+
+  /** 排着等这个目录解开的：哪个任务、任务或步骤的名字（「待我处理」上列出来）。 */
+  waitingFor(lockedDir: string): { taskId: string; name: string }[] {
+    const { store } = this.deps;
+    return this.queue.flatMap(({ subtaskId, plan }) => {
+      if (this.lockedFor(subtaskId, plan)?.dir !== lockedDir) return [];
+      const subtask = store.tasks.getSubtask(subtaskId)!;
+      const name = subtask.planId ? (nodeOf(store, subtask)?.title ?? subtask.goal.slice(0, 40)) : store.tasks.getTask(subtask.taskId)!.title;
+      return [{ taskId: subtask.taskId, name: `「${name}」` }];
+    });
   }
 
   /** 这次 Run 要不要占用项目目录（是的话返回项目 ID）。 */
@@ -685,9 +717,12 @@ export class RunSupervisor {
    * 子任务现在走到哪一步（AU-15 回执）：排在并发上限后面（queued），执行器在启动（starting），在跑（running，带最近一条宿主事件）；
    * 不在这里为 undefined。
    */
-  progress(subtaskId: string): { state: 'queued' } | { state: 'starting' } | ({ state: 'running' } & WorkProgress) | undefined {
+  progress(subtaskId: string): { state: 'queued'; locked: boolean } | { state: 'starting' } | ({ state: 'running' } & WorkProgress) | undefined {
     const live = this.live.get(subtaskId);
-    if (!live) return this.queue.some((q) => q.subtaskId === subtaskId) ? { state: 'queued' } : undefined;
+    if (!live) {
+      const queued = this.queue.find((q) => q.subtaskId === subtaskId);
+      return queued && { state: 'queued', locked: this.lockedFor(subtaskId, queued.plan) !== undefined };
+    }
     if (live.runningAtMs === undefined) return { state: 'starting' };
     // 在等审批时最近在做的就是等审批；在等人（批准、回答问题）的写在等什么，不算卡住（4.7 第 2 条）
     const approving = live.run.status === 'waiting_approval';

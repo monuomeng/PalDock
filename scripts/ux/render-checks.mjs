@@ -1173,6 +1173,45 @@ check(
   heldSeen.items.length === 2 && heldSeen.items[0].includes('「把登录页改了」 · 飞书') && heldSeen.items[1].includes('Telegram') && heldSeen.overflow <= 0 && heldSeen.dot && heldSeen.label === '有恢复数据以前发的话等你看' && JSON.stringify(heldSettled) === JSON.stringify([{ token: 't1', forward: true }, { token: 't2', forward: false }]),
   JSON.stringify({ heldSeen, heldSettled }),
 );
+// 上次没退干净的执行器（P6-03）：认得出的给「结束它们」，说不清的只给「我看过了」；结束不掉说还剩谁；都解开就收
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  const started = '2026-12-24T01:00:00.000Z';
+  f['oldRun.list'] = [
+    { runId: 'r1', taskId: 't1', title: '登录页 · 改样式', state: 'alive', dir: `D:\\${'很长的目录名'.repeat(40)}`, since: started, processes: [{ pid: 4120, name: 'claude.exe', startedAt: started }, { pid: 4188, name: 'node.exe', startedAt: started }], why: null, waiting: ['「补测试」'] },
+    { runId: 'r2', taskId: 't2', title: '写文档', state: 'unclear', dir: 'D:\\docs', since: started, processes: [{ pid: 5000, name: 'python.exe', startedAt: started }], why: null, waiting: [] },
+  ];
+  f['oldRun.end'] = { left: '上次的执行器或它跑的命令还在：claude.exe（PID 4120）' };
+  const real = window.paldock.request;
+  window.__old = [];
+  window.paldock.request = (name, args) => (/^oldRun\.(end|clear)$/.test(name) && window.__old.push([name, args.runId]), real(name, args));
+  window.__previewEvent({ type: 'run.old_checked', aggregateId: 'r1', payload: { state: 'alive' } });
+});
+await page.waitForSelector('[data-e2e="old-runs"]');
+await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').hasAttribute('data-dot'));
+const oldSeen = {
+  ...(await badgeOf()),
+  ...(await page.evaluate(() => ({
+    runs: [...document.querySelectorAll('[data-e2e="old-run"]')].map((x) => ({ text: x.textContent, end: !!x.querySelector('[data-e2e="old-run-end"]'), clear: !!x.querySelector('[data-e2e="old-run-clear"]') })),
+    overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }))),
+};
+if (process.env.OLD_RUNS_SHOT) await page.screenshot({ path: process.env.OLD_RUNS_SHOT });
+await page.click('[data-e2e="old-run-end"]');
+await page.waitForFunction(() => document.querySelector('.att-main > .error').textContent !== '');
+const oldLeft = await page.evaluate(() => document.querySelector('.att-main > .error').textContent);
+await page.click('[data-e2e="old-run-clear"]');
+const oldCalls = await page.evaluate(() => {
+  window.paldock.__f['oldRun.list'] = [];
+  window.__previewEvent({ type: 'run.old_checked', aggregateId: 'r1', payload: { state: 'released' } });
+  return window.__old;
+});
+await page.waitForFunction(() => !document.querySelector('[data-e2e="old-runs"]') && !document.querySelector('[data-e2e="attention-count"]').hasAttribute('data-dot'));
+check(
+  '上次没退干净的执行器：认得出的给「结束它们」、说不清的只给「我看过了」，列出进程和谁在等；结束不掉说还剩谁；长目录不撑宽；解开就收',
+  oldSeen.runs.length === 2 && oldSeen.runs[0].end && !oldSeen.runs[0].clear && !oldSeen.runs[1].end && oldSeen.runs[1].clear && oldSeen.runs[0].text.includes('claude.exe（PID 4120）') && oldSeen.runs[0].text.includes('在等这个目录的：「补测试」') && oldSeen.overflow <= 0 && oldSeen.dot && oldSeen.label === '上次的执行器没退干净' && oldLeft.includes('claude.exe（PID 4120）') && JSON.stringify(oldCalls) === JSON.stringify([['oldRun.end', 'r1'], ['oldRun.clear', 'r2']]),
+  JSON.stringify({ oldSeen: { ...oldSeen, runs: oldSeen.runs.map((r) => r.text.slice(-160)) }, oldLeft, oldCalls }),
+);
 await page.evaluate(() => {
   const f = window.paldock.__f;
   f['attention.list'] = f.__att0;

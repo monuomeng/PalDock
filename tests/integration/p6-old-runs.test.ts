@@ -1,0 +1,296 @@
+/**
+ * 服务被强杀、上次的执行器或它跑的命令还在（P6-03，Willem 2026-12-24）：整个本地服务，库里摆成「正跑着就没了」的样子，
+ * 进程表是假的。没退干净就不续做，也不让别的任务在同一个目录里写；只有他点了才结束进程，认不出是谁的不结束。
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { voidAfterRestore, type ProcessOps } from '@paldock/application';
+import type { CommandArgsOf, CommandName, CommandResultOf, PersistentEvent, RunStartRequest, RuntimeAdapter } from '@paldock/contracts';
+import { LocalService } from '@paldock/local-service';
+import { createIpcPath, createToken, IpcClient, type ProcessInfo } from '@paldock/platform';
+import { openStore, type Store } from '@paldock/storage-sqlite';
+import { afterEach, beforeEach, expect, it, describe } from 'vitest';
+import { expectSendableEvents } from './sendable-events.js';
+
+class CountingRuntime implements RuntimeAdapter {
+  readonly name = 'claude';
+  /** 会写东西的；协调助手只读，重启以后照样被叫起来，不算。 */
+  started: RunStartRequest[] = [];
+  async discover() {
+    return { runtime: this.name, available: true, capabilities: { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false } };
+  }
+  async start(request: RunStartRequest) {
+    if (!request.readOnly) this.started.push(request);
+    return { cancel: async () => {}, respondApproval: () => {}, dispose: async () => {} };
+  }
+  async checkTurn() {
+    return { status: 'not_found' as const };
+  }
+}
+
+/** 假的进程表：结束谁都记下来；stubborn 里的结束不掉。 */
+class FakeProcesses implements ProcessOps {
+  table: ProcessInfo[] = [];
+  killed: number[] = [];
+  stubborn = new Set<number>();
+  broken = false;
+  async list() {
+    return this.broken ? { ok: false as const, reason: 'list_failed' as const, detail: '没有权限' } : { ok: true as const, processes: [{ pid: 1, ppid: 0, name: 'init', startedAt: '2026-01-01T00:00:00.000Z' }, ...this.table] };
+  }
+  async kill(pid: number) {
+    this.killed.push(pid);
+    if (!this.stubborn.has(pid)) this.table = this.table.filter((p) => p.pid !== pid);
+    return true;
+  }
+  exists(pid: number) {
+    return this.table.some((p) => p.pid === pid);
+  }
+}
+
+const ROOT = 70_001;
+let root: string;
+let dataRoot: string;
+let repo: string;
+let runtime: CountingRuntime;
+let ps: FakeProcesses;
+let logs: string[];
+let rootStart: string;
+let service: LocalService | undefined;
+let client: IpcClient | undefined;
+let ids: { task: string; a: string; run: string; other: string; op: string };
+
+const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+const after = (ms: number) => new Date(Date.parse(rootStart) + ms).toISOString();
+const proc = (pid: number, ppid: number, ms: number, name: string): ProcessInfo => ({ pid, ppid, name, startedAt: after(ms) });
+const call = <N extends CommandName>(name: N, args: CommandArgsOf<N>): Promise<CommandResultOf<N>> => client!.request(name, args) as Promise<CommandResultOf<N>>;
+const store = () => (service as unknown as { store: Store }).store;
+const step = (id: string) => store().tasks.getSubtask(id)!;
+
+/** 上次跑到一半：a 正在项目目录里写，另一个任务的 b 排在它后面，还有一张等他确认的提交卡片。 */
+async function seed(): Promise<void> {
+  const s = await openStore(dataRoot);
+  const fresh = s.tasks.ensureWorkspace('repo', repo);
+  s.tasks.setWorkspaceMode(fresh.id, fresh.version, 'current');
+  const ws = s.tasks.getWorkspace(fresh.id)!;
+  const main = s.coordinator.createMainSession(ws.id, '主对话').record;
+  const round = s.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record;
+  s.runs.transitionRun(round.id, round.version, 'failed', '测试');
+  const plan = (title: string) => {
+    const p = s.plans.propose({ workspaceId: ws.id, title, goal: '做完', proposedByRunId: round.id, nodes: [{ key: 'n', role: 'developer', title: `${title}的一步`, goal: `做${title}`, paths: [], dependsOn: [] }] }).record;
+    s.plans.confirm(p.id, s.plans.getPlan(p.id)!.version);
+    s.db.run(`UPDATE tasks SET status = 'running' WHERE id = ?`, p.taskId);
+    const sub = s.tasks.listSubtasks(p.taskId)[0]!;
+    return { task: p.taskId, sub };
+  };
+  const a = plan('大活');
+  const b = plan('小活');
+  s.tasks.transitionSubtask(a.sub.id, a.sub.version, 'running');
+  const run = s.runs.createRun({ subtaskId: a.sub.id, sessionId: s.tasks.getSessionOfSubtask(a.sub.id)!.id, runtime: 'claude', nativeThreadId: 'thr_old' }).record;
+  s.runs.transitionRun(run.id, run.version, 'running');
+  s.runs.setPid(run.id, ROOT);
+  rootStart = new Date(Date.parse(run.startedAt) + 5).toISOString();
+  s.runs.setRootStartedAt(run.id, rootStart);
+  s.launches.record({ runId: run.id, segments: [{ kind: 'sent', body: '做大活' }], requirementVersion: null, runtime: 'claude', modelConfigured: null, cwd: repo, branch: 'main', head: null });
+  const op = s.git.proposeOp({ workspaceId: ws.id, sessionId: main.sessionId, runId: round.id, request: { kind: 'merge', source: 'x', target: 'main', sourceSha: 'a', targetSha: 'b', commits: [], totalCommits: 0, fastForward: true } }).record;
+  ids = { task: a.task, a: a.sub.id, run: run.id, other: b.sub.id, op: op.id };
+  s.close();
+}
+
+async function start(): Promise<void> {
+  runtime = new CountingRuntime();
+  const token = createToken();
+  const ipcPath = createIpcPath(dataRoot);
+  service = await LocalService.start({ dataRoot, ipcPath, token, runtime, log: (m) => logs.push(m), oldRuns: { processes: ps, windows: true, pollMs: 20 } });
+  client = new IpcClient(() => {});
+  await client.connect(ipcPath, token);
+  await until(() => store().events.since(0, 5000).some((e) => e.type === 'recovery.performed' && e.payload.kind === 'queued'), '恢复程序跑完');
+}
+async function quit(): Promise<void> {
+  await client?.close();
+  await service?.stop();
+  client = service = undefined;
+}
+async function until(ok: () => boolean, what: string): Promise<void> {
+  for (const end = Date.now() + 10_000; !ok(); await new Promise((r) => setTimeout(r, 10))) if (Date.now() > end) throw new Error(`等不到：${what}（日志 ${logs.join(' / ')}）`);
+}
+const settle = () => new Promise((r) => setTimeout(r, 150));
+const states = (): string[] => store().events.since(0, 5000).flatMap((e: PersistentEvent) => (e.type === 'run.old_checked' ? [e.payload.state] : []));
+const started = () => runtime.started.map((r) => store().runs.getRun(r.runId)!.subtaskId);
+
+/** 起来的这几个接着哪一次运行做；新开的为 null。 */
+const continues = () => runtime.started.map((r) => store().runs.getRun(r.runId)!.resumesRunId);
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), 'paldock-oldrun-'));
+  dataRoot = join(root, 'data');
+  repo = join(root, 'repo');
+  mkdirSync(dataRoot);
+  mkdirSync(repo);
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'README.md'), '# demo\n');
+  git('add', '-A');
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
+  logs = [];
+  ps = new FakeProcesses();
+  await seed();
+});
+afterEach(async () => {
+  if (service) expectSendableEvents(store());
+  await quit();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe('上次的执行器没退干净', () => {
+  it('都退了：和以前一样按原会话续做，只起一个，不留任何记录', async () => {
+    await start();
+    await until(() => runtime.started.length === 1, '续做');
+    await settle();
+    expect(started()).toEqual([ids.a]);
+    expect(continues()).toEqual([ids.run]);
+    expect(await call('oldRun.list', {})).toEqual([]);
+    expect(states()).toEqual([]);
+    expect(logs.filter((l) => / failed/.test(l))).toEqual([]);
+  });
+
+  it('执行器还在：不续做，别的任务在同一个目录里也不开工，写明在等什么；它自己退了就接着做', async () => {
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe'), proc(70_002, ROOT, 900, 'node.exe')];
+    await start();
+    await settle();
+    expect(runtime.started).toEqual([]);
+    expect(step(ids.a).status).toBe('blocked');
+    expect(step(ids.other).status).toBe('queued');
+    const [view] = await call('oldRun.list', {});
+    expect(view).toMatchObject({ runId: ids.run, taskId: ids.task, title: '大活 · 大活的一步', state: 'alive', dir: repo, waiting: ['「小活的一步」'] });
+    expect(view!.processes.map((p) => `${p.name} ${p.pid}`)).toEqual([`claude.exe ${ROOT}`, 'node.exe 70002']);
+    expect((await call('attention.list', {})).find((i) => i.subtaskId === ids.a)?.reason).toBe(`上次的执行器或它跑的命令还在：claude.exe（PID ${ROOT}）、node.exe（PID 70002），没有续做`);
+    // 两边的任务页上都看得到
+    expect((await call('task.get', { taskId: ids.task })).oldRuns).toHaveLength(1);
+    expect((await call('task.get', { taskId: step(ids.other).taskId })).oldRuns).toHaveLength(1);
+    expect((await call('recovery.report', {})).map((r) => r.outcome)).toContain('没有续做');
+    // Git 卡片留着，等它停下再点；他说「没有在跑」也不行，明明还在
+    await expect(call('gitop.decide', { opId: ids.op, expectedVersion: store().git.getOp(ids.op)!.version, decision: 'confirm' })).rejects.toThrow('它停下以后再点一次');
+    expect(store().git.getOp(ids.op)).toMatchObject({ status: 'proposed', confirmedAt: null });
+    await expect(call('oldRun.clear', { runId: ids.run })).rejects.toThrow('结束它们再续做');
+
+    // 根先退、它起的命令还在：照样锁着
+    ps.table = [proc(70_002, ROOT, 900, 'node.exe')];
+    await until(() => (store().runs.oldLocks()[0]?.lock.processes.length ?? 0) === 1, '重新核实');
+    await settle();
+    expect(runtime.started).toEqual([]);
+    ps.table = [];
+    await until(() => runtime.started.length > 0, '自己退了以后接着做');
+    await settle();
+    // 先还给它自己接着做，同一个目录一次一个，小活还排着
+    expect(started()).toEqual([ids.a]);
+    expect(continues()).toEqual([ids.run]);
+    expect(step(ids.other).status).toBe('queued');
+    expect(states()).toEqual(['alive', 'alive', 'released']);
+    expect(ps.killed).toEqual([]);
+  });
+
+  it('点「结束它们」：只结束认得出是它的，从叶子到根；结束完接着做', async () => {
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe'), proc(70_002, ROOT, 900, 'cmd.exe'), proc(70_003, 70_002, 950, 'node.exe'), proc(80_000, 1, 900, 'notepad.exe')];
+    await start();
+    expect(await call('oldRun.end', { runId: ids.run })).toEqual({ left: null });
+    expect(ps.killed).toEqual([70_003, 70_002, ROOT]);
+    expect(ps.table.map((p) => p.pid)).toEqual([80_000]);
+    await until(() => runtime.started.length === 1, '接着做');
+  });
+
+  it('结束不掉的：说还剩谁，照样锁着', async () => {
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe')];
+    ps.stubborn.add(ROOT);
+    await start();
+    expect((await call('oldRun.end', { runId: ids.run })).left).toBe(`上次的执行器或它跑的命令还在：claude.exe（PID ${ROOT}）`);
+    expect(runtime.started).toEqual([]);
+  }, 20_000);
+
+  it('说不清是谁的：不给结束，点「我看过了」才解开，一个进程都不动', async () => {
+    ps.table = [proc(80_001, 79_999, 900, 'python.exe')];
+    await start();
+    await settle();
+    expect(runtime.started).toEqual([]);
+    expect((await call('oldRun.list', {}))[0]).toMatchObject({ state: 'unclear', processes: [{ pid: 80_001, name: 'python.exe' }] });
+    await expect(call('oldRun.end', { runId: ids.run })).rejects.toThrow('认不出');
+    await call('oldRun.clear', { runId: ids.run });
+    await until(() => runtime.started.length === 1, '接着做');
+    expect(ps.killed).toEqual([]);
+    expect(ps.table).toHaveLength(1);
+    expect(await call('oldRun.list', {})).toEqual([]);
+  });
+
+  it('列不出进程：当成说不清；能列出来以后自己解开', async () => {
+    ps.broken = true;
+    await start();
+    await settle();
+    expect(runtime.started).toEqual([]);
+    expect((await call('oldRun.list', {}))[0]).toMatchObject({ state: 'unclear', processes: [], why: '列不出进程（没有权限）' });
+    ps.broken = false;
+    await call('oldRun.clear', { runId: ids.run });
+    await until(() => runtime.started.length === 1, '接着做');
+  });
+
+  it('锁着的时候再退出、再打开：还锁着；退干净以后照样按原会话接着做', async () => {
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe')];
+    await start();
+    await settle();
+    await quit();
+    await start();
+    await settle();
+    expect(runtime.started).toEqual([]);
+    expect((await call('oldRun.list', {}))[0]).toMatchObject({ runId: ids.run, state: 'alive' });
+    ps.table = [];
+    await until(() => continues().includes(ids.run), '接着做');
+  });
+
+  it('锁着的时候他自己点了「重新开始」：排队等着，解开以后只起他要的那一个', async () => {
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe')];
+    await start();
+    const other = step(ids.other);
+    await call('task.cancel', { taskId: other.taskId });
+    await call('run.recover', { subtaskId: ids.a, expectedVersion: step(ids.a).version, action: 'restart' });
+    await settle();
+    expect(runtime.started).toEqual([]);
+    expect((await call('oldRun.list', {}))[0]!.waiting).toEqual(['「大活的一步」']);
+    ps.table = [];
+    await until(() => runtime.started.length === 1, '重新开始');
+    await settle();
+    expect(started()).toEqual([ids.a]);
+    expect(continues()).toEqual([null]);
+  });
+
+  it('重启前叫停了的任务：不续做，它没退干净的话别的任务照样等着', async () => {
+    const s = await openStore(dataRoot);
+    s.tasks.requestStop(ids.task, 'desktop', null);
+    s.runs.markExitPending(ids.run);
+    s.close();
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe')];
+    await start();
+    await settle();
+    expect(runtime.started).toEqual([]);
+    expect(step(ids.a).status).toBe('cancelled');
+    ps.table = [];
+    await until(() => runtime.started.length === 1, '小活开工');
+    await settle();
+    expect(started()).toEqual([ids.other]);
+  });
+
+  it('锁着的时候换成了另一份数据：照样锁着，解开以后也不自动续做', async () => {
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe')];
+    await start();
+    await settle();
+    await quit();
+    const s = await openStore(dataRoot);
+    voidAfterRestore(s, new Date(), null);
+    s.close();
+    await start();
+    expect(await call('oldRun.list', {})).toHaveLength(1);
+    ps.table = [];
+    await until(() => states().at(-1) === 'released', '解开');
+    await settle();
+    expect(runtime.started).toEqual([]);
+    expect(step(ids.a).status).toBe('blocked');
+  });
+});

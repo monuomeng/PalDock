@@ -1,4 +1,4 @@
-import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService, PreferenceService, MemoryService, BriefService } from '@paldock/application';
+import type { AgentService, ApprovalConversation, ChannelService, CoordinatorService, DeliveryService, ExternalMcpService, GitOpsService, HostedProcessService, IntegrationService, MentionService, OldRuns, OutputService, RequirementReviewService, WorktreeCleanupService, PlanService, RecoveryService, StopService, TaskService, TodoService, PreferenceService, MemoryService, BriefService } from '@paldock/application';
 import type { CommandArgs, CommandName, CommandResultOf, PersistentEvent } from '@paldock/contracts';
 import type { Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
@@ -24,12 +24,16 @@ export function createHandlers(
   integration: IntegrationService,
   coordinator: CoordinatorService,
   recovery: RecoveryService,
+  oldRuns: OldRuns,
   channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, briefs: BriefService, publish: (events: PersistentEvent[]) => void, info: ServiceInfo): Omit<Handlers, StewardCommand> {
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
     'project.grants': () => store.tasks.listWorkspaces().filter((w) => w.kind === 'project').map((w) => store.grants.project(w.id)),
     'recovery.report': () => recovery.report(),
+    'oldRun.list': () => oldRuns.list(),
+    'oldRun.end': ({ runId }) => oldRuns.end(runId),
+    'oldRun.clear': ({ runId }) => oldRuns.clear(runId),
     'restore.notice': () => restoreNotice(store),
     'restore.acknowledge': ({ seq }) => acknowledgeRestore(store, publish, seq),
     'restore.held': () => channels.held(),

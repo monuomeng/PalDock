@@ -3,6 +3,7 @@ import { runtimeErrorKind } from '@paldock/contracts';
 import { REASON, subtaskMachine } from '@paldock/domain';
 import type { ProcessList } from '@paldock/platform';
 import { realProcessOps, verdictAfterRestart, type ProcessOps } from './exit-check.js';
+import { oldRunText, type OldRuns } from './old-runs.js';
 import type { CoordinatorService } from './coordinator.js';
 import type { IntegrationService } from './integration.js';
 import { CORRECTION_PROMPT, resumePrompt } from './prompts.js';
@@ -17,6 +18,8 @@ export interface RecoveryDeps {
   supervisor: {
     enqueue(subtaskId: string, plan: RunPlan): void;
     adoptCompleted(runId: string, finalMessage: string | null): void;
+    /** 目录解开了，排着的再推一次。 */
+    kick?(): void;
     /** 跑这次 Run 的执行器（与监管器选执行器的规则一致）。 */
     adapter(name: string): RuntimeAdapter | undefined;
   };
@@ -28,6 +31,8 @@ export interface RecoveryDeps {
   stops?: { reportAfterRestart(taskId: string, runIds: string[]): void };
   /** 开工会（AU-13）：还开着的接着走（交过问题的不再问）。 */
   kickoff?: { resume(): number };
+  /** 上次没退干净的执行器（P6-03）：被打断的先核实它和它跑的命令，都没了才续做。缺省时不核实（测试）。 */
+  oldRuns?: OldRuns;
   /** 列进程（重启后核实叫停时追踪到的进程，测试替换）；缺省用 platform 的实现。重启后只核实、不补杀。 */
   processes?: ProcessOps;
   publish(events: PersistentEvent[]): void;
@@ -45,6 +50,8 @@ const STOPPED = '已叫停，重启后不再续做';
  */
 export class RecoveryService {
   private readonly items: RecoveryItem[] = [];
+  /** 这次启动里还没轮到恢复的 Run：核实完当场解开的由 recover 接着做，resumeAfter 不重做。 */
+  private readonly ahead = new Set<string>();
   private readonly now: () => Date;
 
   constructor(private readonly deps: RecoveryDeps) {
@@ -62,7 +69,10 @@ export class RecoveryService {
   }
 
   async recover(report: RecoveryReport): Promise<RecoveryItem[]> {
-    const { store } = this.deps;
+    const { store, oldRuns } = this.deps;
+    for (const run of report.interruptedRuns) this.ahead.add(run.id);
+    // 先核实上次的执行器退了没有：没退干净的锁着目录，下面排队的、重新审阅的都等它
+    await oldRuns?.check().catch((error) => this.deps.log(`old runs check failed: ${errorText(error)}`));
     // 合并先收拾：节点的成功与否决定后面的调度
     for (const item of (await this.deps.integration?.recover().catch((error) => (this.deps.log(`recover merges failed: ${errorText(error)}`), []))) ?? []) {
       this.record('merge', item.targetId, item.outcome, item.detail);
@@ -75,10 +85,16 @@ export class RecoveryService {
     const wakes = this.attempt('wakes', () => this.deps.coordinator?.start() ?? []) ?? [];
     for (const wake of wakes) this.record('wake', wake.sessionId, '唤醒放回队列', wake.summary.slice(0, 200));
     for (const interrupted of report.interruptedRuns) {
+      this.ahead.delete(interrupted.id);
       const run = store.runs.getRun(interrupted.id);
       const subtask = run && store.tasks.getSubtask(run.subtaskId);
       if (!run || !subtask?.planId || run.purpose !== 'work' || handled.has(subtask.id)) continue;
       handled.add(subtask.id);
+      const lock = oldRuns?.get(run.id);
+      if (lock) {
+        this.record('run', subtask.id, '没有续做', `${oldRunText(lock)}。它停下以后接着做`);
+        continue;
+      }
       await this.recoverRun(run.id, subtask).catch((error) => this.deps.log(`recover run ${run.id} failed: ${errorText(error)}`));
     }
     for (const { id, from } of report.blockedSubtasks) {
@@ -96,7 +112,23 @@ export class RecoveryService {
     const notices = store.coordinator.unescalatedNotices().length;
     if (notices > 0) this.record('notice', 'notices', '通知继续按升级规则外发', `${notices} 条还没在桌面看过`);
     this.attempt('reschedule', () => this.reschedule());
+    oldRuns?.watch();
     return this.report();
+  }
+
+  /**
+   * 上次的执行器退干净了（或者他看过、说没有在跑）：那一步还停在原处就照旧恢复；他自己选过重新开始、放弃的不再动。
+   * resume 为 false（数据换过）时只解开，留给他选。
+   */
+  async resumeAfter(runId: string, resume: boolean): Promise<void> {
+    const { store } = this.deps;
+    if (this.ahead.has(runId)) return;
+    const run = store.runs.getRun(runId);
+    const subtask = run && store.tasks.getSubtask(run.subtaskId);
+    if (resume && subtask?.planId && subtask.status === 'blocked' && run?.status === 'interrupted' && run.purpose === 'work' && store.runs.latestRun(subtask.id)?.id === runId && !store.tasks.getTask(subtask.taskId)?.stopRequestedAt) {
+      await this.recoverRun(runId, subtask).catch((error) => this.deps.log(`recover run ${runId} failed: ${errorText(error)}`));
+    }
+    this.deps.supervisor.kick?.();
   }
 
   /**

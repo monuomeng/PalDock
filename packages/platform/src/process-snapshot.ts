@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { readlinkSync } from 'node:fs';
 
 /**
  * 叫停后核实整棵进程树（P4-21 补强，2026-11-30，计划见 docs/phases/p4-desktop-pet/p4-21-tree-verify-plan.md）。
@@ -11,6 +12,8 @@ export interface ProcessInfo {
   name: string;
   /** 创建时间（ISO）；读不到为 null。 */
   startedAt: string | null;
+  /** 进程组（macOS、Linux）；Windows 没有。 */
+  pgid?: number;
 }
 
 export type ProcessList = { ok: true; processes: ProcessInfo[] } | { ok: false; reason: 'list_failed' | 'timeout'; detail: string };
@@ -154,15 +157,15 @@ function parseWindows(out: string): ProcessInfo[] {
     .map(([pid, ppid, started, ...name]) => ({ pid: Number(pid), ppid: Number(ppid), startedAt: started ? normalizeIso(started) : null, name: name.join('|') }));
 }
 
-/** `ps -A -o pid=,ppid=,lstart=,comm=`：lstart 是「Mon Nov 30 09:16:44 2026」五段，只精确到秒。 */
+/** `ps -A -o pid=,ppid=,pgid=,lstart=,comm=`：lstart 是「Mon Nov 30 09:16:44 2026」五段，只精确到秒；让 ps 按 UTC 写，电脑换了时区也对得上。 */
 function parsePosix(out: string): ProcessInfo[] {
   return out
     .split('\n')
-    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+)$/))
+    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+)$/))
     .filter((m): m is RegExpMatchArray => m !== null)
     .map((m) => {
-      const t = Date.parse(m[3]!);
-      return { pid: Number(m[1]), ppid: Number(m[2]), startedAt: Number.isNaN(t) ? null : new Date(t).toISOString(), name: m[4]!.split('/').at(-1)! };
+      const t = Date.parse(`${m[4]!} UTC`);
+      return { pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), startedAt: Number.isNaN(t) ? null : new Date(t).toISOString(), name: m[5]!.split('/').at(-1)! };
     });
 }
 
@@ -174,15 +177,43 @@ function normalizeIso(text: string): string | null {
 
 /** 列出本机全部进程。超时或出错返回原因，不返回半份列表。 */
 export function listProcesses(timeoutMs = 5_000): Promise<ProcessList> {
-  const [file, args, parse] = process.platform === 'win32' ? ['powershell.exe', WINDOWS_LIST, parseWindows] as const : ['ps', ['-A', '-o', 'pid=,ppid=,lstart=,comm='], parsePosix] as const;
+  const [file, args, parse] = process.platform === 'win32' ? ['powershell.exe', WINDOWS_LIST, parseWindows] as const : ['ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart=,comm='], parsePosix] as const;
   return new Promise((resolve) => {
-    execFile(file, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => {
+    const env = process.platform === 'win32' ? process.env : { ...process.env, TZ: 'UTC', LC_ALL: 'C' };
+    execFile(file, args, { env, windowsHide: true, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => {
       if (error) {
         const timedOut = (error as NodeJS.ErrnoException & { killed?: boolean }).killed === true;
         return resolve({ ok: false, reason: timedOut ? 'timeout' : 'list_failed', detail: timedOut ? `列进程超过 ${Math.round(timeoutMs / 1000)} 秒` : String(error.message).slice(0, 200) });
       }
       const processes = parse(stdout);
       resolve(processes.length > 0 ? { ok: true, processes } : { ok: false, reason: 'list_failed', detail: '进程列表为空' });
+    });
+  });
+}
+
+/** 这些进程的工作目录（macOS、Linux）；读不到的不在结果里。Windows 上没有不带权限的办法，一律空的。 */
+export function workingDirs(pids: readonly number[]): Promise<Map<number, string>> {
+  const dirs = new Map<number, string>();
+  if (process.platform === 'win32' || pids.length === 0) return Promise.resolve(dirs);
+  if (process.platform === 'linux') {
+    for (const pid of pids) {
+      try {
+        dirs.set(pid, readlinkSync(`/proc/${pid}/cwd`));
+      } catch {
+        // 刚退出，或者是别的用户的
+      }
+    }
+    return Promise.resolve(dirs);
+  }
+  return new Promise((resolve) => {
+    // 有一个进程已经退出时 lsof 也返回非零，读得到的照样用
+    execFile('lsof', ['-a', '-d', 'cwd', '-Fpn', '-p', pids.join(',')], { timeout: 5_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (_error, stdout) => {
+      let pid = 0;
+      for (const line of stdout.split('\n')) {
+        if (line.startsWith('p')) pid = Number(line.slice(1));
+        else if (line.startsWith('n') && pid) dirs.set(pid, line.slice(1));
+      }
+      resolve(dirs);
     });
   });
 }

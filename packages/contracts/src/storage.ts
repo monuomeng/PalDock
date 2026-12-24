@@ -57,6 +57,7 @@ import type {
   TaskMessage,
   RunDetail,
   RunExitState,
+  OldRunLock,
   RunExitTree,
   LeftoverProcess,
   RunRecord,
@@ -434,6 +435,10 @@ export interface RunStorePort {
   /** 叫停时的进程快照（每次采集后整份覆盖）。 */
   setExitTree(runId: string, tree: RunExitTree): void;
   getExitTree(runId: string): RunExitTree | null;
+  /** 上次的执行器还在、锁着目录（P6-03），和叫停时的快照放在同一列；null 是解开。 */
+  setOldLock(runId: string, lock: OldRunLock | null, reason?: string): PersistentEvent[];
+  /** 还锁着的，启动时读一次。 */
+  oldLocks(): { runId: string; lock: OldRunLock }[];
   /** 这一轮结束时随进程树被结束的进程（AU-14，runs.leftover）；没有的不记。 */
   setLeftover(runId: string, processes: LeftoverProcess[]): void;
   getLeftover(runId: string): LeftoverProcess[] | null;

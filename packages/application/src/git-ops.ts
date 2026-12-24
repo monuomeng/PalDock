@@ -22,6 +22,7 @@ import { errorText } from './util.js';
 import { landingSession } from './landing-session.js';
 import { modeOf } from './project-policy.js';
 import { nodeTitle } from './task-graph-scheduler.js';
+import { oldRunText, type OldRuns } from './old-runs.js';
 
 export interface GitOpsDeps {
   store: StorePort;
@@ -32,6 +33,8 @@ export interface GitOpsDeps {
   indexChanged?(workspaceId: string): void;
   /** 项目恢复写入后，让调度器接着排。 */
   kick?(): void;
+  /** 上次没退干净的执行器锁着的目录（P6-03）：提交、撤回、合并这些也等它。 */
+  oldRuns?: Pick<OldRuns, 'lockOn'>;
 }
 
 /** tasks：这个对话发起的、在项目目录里干活的任务；projectShared：项目本身是共享当前工作区（才能按整个项目提交）。 */
@@ -366,6 +369,9 @@ export class GitOpsService {
       return request.kind === 'index' ? this.resumeAfterIndex(cancelled) : cancelled;
     }
     const repo = store.tasks.getWorkspace(op.workspaceId)!.rootPath;
+    // 上次没退干净的执行器可能还在这个目录里写（P6-03）：卡片留着，等它停下再点。推送不碰工作区，照常
+    const lock = request.kind === 'push' ? undefined : this.deps.oldRuns?.lockOn(repo);
+    if (lock) throw new CodedError('conflict', `${oldRunText(lock)}。先到「待我处理」里看一下，它停下以后再点一次`);
     // 先记「已批准，正在执行」（AU-06 两层）：执行期间卡片不能再确认第二次，结束时用确认后的版本收尾
     const confirmed = store.git.confirmOp(op.id, op.version);
     this.deps.publish(confirmed.events);

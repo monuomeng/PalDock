@@ -18,6 +18,7 @@ import type {
   ReviewDecision,
   RiskLevel,
   RunDetail,
+  OldRunLock,
   RunExitTree,
   LeftoverProcess,
   RunRecord,
@@ -62,7 +63,12 @@ const SQL = {
   // 退出核实（P4-21）：叫停时记 pending，核实后记结果，只记一次
   markExitPending: `UPDATE runs SET exit_state = 'pending' WHERE id = ? AND exit_state IS NULL`,
   setRootStartedAt: `UPDATE runs SET root_started_at = ? WHERE id = ?`,
-  setExitTree: `UPDATE runs SET exit_tree = ? WHERE id = ?`,
+  // 两样各占一个键，谁后写都不盖掉另一样
+  setExitTree: `UPDATE runs SET exit_tree = json_patch(coalesce(exit_tree, '{}'), ?) WHERE id = ?`,
+  setOldLock: `UPDATE runs SET exit_tree = json_set(coalesce(exit_tree, '{}'), '$.lock', json(?2)) WHERE id = ?1`,
+  dropOldLock: `UPDATE runs SET exit_tree = nullif(json_remove(exit_tree, '$.lock'), '{}') WHERE id = ?1 AND exit_tree -> '$.lock' IS NOT NULL`,
+  // 只在启动时读一次，这一列绝大多数是空的
+  oldLocks: `SELECT id AS runId, exit_tree -> '$.lock' AS lock FROM runs WHERE exit_tree IS NOT NULL AND exit_tree -> '$.lock' IS NOT NULL ORDER BY rowid`,
   getExitTree: `SELECT exit_tree AS tree FROM runs WHERE id = ?`,
   setLeftover: `UPDATE runs SET leftover = ? WHERE id = ?`,
   getLeftover: `SELECT leftover FROM runs WHERE id = ?`,
@@ -263,7 +269,23 @@ export class RunRepository implements RunStorePort {
 
   getExitTree(runId: string): RunExitTree | null {
     const row = this.db.get<{ tree: string | null }>(SQL.getExitTree, runId);
-    return row?.tree ? (JSON.parse(row.tree) as RunExitTree) : null;
+    const { members, gaps } = row?.tree ? (JSON.parse(row.tree) as Partial<RunExitTree>) : {};
+    return members && gaps ? { members, gaps } : null;
+  }
+
+  setOldLock(runId: string, lock: OldRunLock | null, reason?: string): PersistentEvent[] {
+    const row = this.db.get<{ tree: string | null }>(SQL.getExitTree, runId);
+    const before = row?.tree ? (JSON.parse(row.tree) as { lock?: OldRunLock }).lock : undefined;
+    if (lock) this.db.run(SQL.setOldLock, runId, JSON.stringify(lock));
+    else this.db.run(SQL.dropOldLock, runId);
+    // 还没核实完就不说；一核实就都没了的也不说
+    const state = lock ? lock.state : before && before.state !== 'checking' ? 'released' : 'checking';
+    if (state === 'checking') return [];
+    return [this.events.append(runId, { type: 'run.old_checked', payload: { state, ...(reason ? { reason: reason.slice(0, 500) } : {}) } })];
+  }
+
+  oldLocks(): { runId: string; lock: OldRunLock }[] {
+    return this.db.all<{ runId: string; lock: string }>(SQL.oldLocks).map((r) => ({ runId: r.runId, lock: JSON.parse(r.lock) as OldRunLock }));
   }
 
   setExitState(runId: string, state: 'exited' | 'unverified', reason?: string, tracked?: number): PersistentEvent[] {

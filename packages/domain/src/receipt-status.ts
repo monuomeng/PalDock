@@ -12,8 +12,8 @@ import type { ReceiptProgress, ReceiptWaitingFor } from '@paldock/contracts';
  */
 export type ReceiptActivity = NonNullable<ReceiptProgress['last']>['kind'];
 
-/** 还没开始的原因：前面有别的消息；同时在跑的助手满了；执行器还在启动。 */
-export type ReceiptWait = 'ahead' | 'busy' | 'starting';
+/** 还没开始的原因：前面有别的消息；同时在跑的助手满了；目录被上次没退干净的执行器锁着；执行器还在启动。 */
+export type ReceiptWait = 'ahead' | 'busy' | 'locked' | 'starting';
 
 /** 宿主能核实的进度（字段说明见 contracts ReceiptProgress），加上现在的时间。 */
 export type ReceiptInput = ReceiptProgress & { nowMs: number };
@@ -54,6 +54,7 @@ export function elapsedText(ms: number): string {
 const WAIT_REASON: Record<ReceiptWait, string> = {
   ahead: '前面还有消息在处理，处理完就轮到它；不急的话不用管。',
   busy: '同时在跑的助手已经满了，排在后面；可以到电脑上看看是哪些任务占着。',
+  locked: '上次的执行器可能还在这个目录里写，等它停下；可以到电脑上的「待我处理」里看。',
   starting: '执行器还在启动（第一次启动、网络慢时会久一点）；一直不动的话到电脑上「设置 → 执行器」点「测试连接」。',
 };
 

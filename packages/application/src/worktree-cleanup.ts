@@ -17,6 +17,7 @@ import {
 import { taskMachine } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 import { git, gitInput, withWorktreeLock } from './git.js';
+import type { OldRuns } from './old-runs.js';
 import { errorText } from './util.js';
 
 /**
@@ -607,6 +608,8 @@ export interface CleanupDeps {
   dataRoot: string;
   publish(events: PersistentEvent[]): void;
   log(message: string): void;
+  /** 上次没退干净的执行器锁着的目录（P6-03）：不清。 */
+  oldRuns?: Pick<OldRuns, 'dirs'>;
   /** 复制一个文件（默认 copyFileSync）。只给测试注入「复制到一半出错」用。 */
   copyFile?: (from: string, to: string) => void;
   /** 只给测试注入并发改动用：备份核对完（backed-up）、目录改名到隔离区之后（quarantined）。 */
@@ -771,6 +774,7 @@ export class WorktreeCleanupService {
       const path = dir && isInsideReal(dir, p.cwd) ? dir : p.cwd;
       if (!keep.has(path)) keep.set(path, `有 PalDock 托管的进程「${p.name}」在用`);
     }
+    for (const dir of this.deps.oldRuns?.dirs() ?? []) if (!keep.has(dir)) keep.set(dir, '上次的执行器可能还在里面写');
     for (const record of store.cleanups.ofWorkspace(workspaceId, 10)) {
       for (const r of record.results) {
         const item = record.scan.items.find((i) => i.path === r.path);

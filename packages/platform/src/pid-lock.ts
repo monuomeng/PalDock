@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { linkSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { linkSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { listProcesses, type ProcessList } from './process-snapshot.js';
 
 export const LOCK_FILE = 'paldock.lock';
 
-/** leftover：接管的是上一个持有者没来得及删的锁，也就是上次没有正常退出。 */
-export type LockResult = { acquired: true; leftover: boolean; release: () => void } | { acquired: false; holderPid: number };
+/**
+ * leftover：接管的是上一个持有者没来得及删的锁，也就是上次没有正常退出。
+ * lastBeat：上一个持有者最后一次说「还在」的时刻（毫秒）；它是旧版本、不说的，或者没有上一个，为 null。
+ */
+export type LockResult = { acquired: true; leftover: boolean; lastBeat: number | null; beat: () => void; release: () => void } | { acquired: false; holderPid: number };
 
 /** 进程是否还在（不能据此判断是不是同一个进程：PID 可能已被复用）。 */
 export function isProcessAlive(pid: number): boolean {
@@ -25,21 +28,29 @@ interface Holder {
   pid: number | undefined;
   /** 第二行：持有者进程的启动时间（ISO）。0.5.0-p5.7 及以前的锁没有。 */
   startedAt: number | undefined;
+  /** 文件的修改时间就是它最后一次说「还在」的时刻（第三行写着 beat）。 */
+  beatAt: number | null;
 }
+
+/** 持有锁的进程隔这么久说一次「还在」。 */
+export const LOCK_BEAT_MS = 10_000;
+const BEATS = 'beat';
 
 /** gone：没有这个文件；unreadable：在，但读不出来（比如另一个系统账户的），不知道是谁的，只能当成被占着。 */
 function readHolder(path: string): Holder | 'gone' | 'unreadable' {
   let raw: string;
+  let mtime: number | null;
   try {
     raw = readFileSync(path, 'utf8');
+    mtime = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? null;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unreadable';
   }
   // 旧版本只读开头的数字，多出来的第二行不影响它
-  const [first = '', second = ''] = raw.split('\n');
+  const [first = '', second = '', third = ''] = raw.split('\n');
   const pid = Number.parseInt(first, 10);
   const startedAt = Date.parse(second.split(' ')[0]!);
-  return { raw, pid: Number.isInteger(pid) && pid > 0 ? pid : undefined, startedAt: Number.isNaN(startedAt) ? undefined : startedAt };
+  return { raw, pid: Number.isInteger(pid) && pid > 0 ? pid : undefined, startedAt: Number.isNaN(startedAt) ? undefined : startedAt, beatAt: third === BEATS ? mtime : null };
 }
 
 /**
@@ -106,14 +117,23 @@ const ownStart = () => new Date(Date.now() - process.uptime() * 1000).toISOStrin
  * 已存在时检查持有者是否存活，持有者已死则移走遗留锁后重试。读不出来的当成被占着（holderPid 是 -1）。
  * 只看进程号：号还活着就算被占着。号可能已经是别的程序的了，那一步由 acquireDataLock 核实。
  */
-export function acquirePidLock(dataRoot: string, pid = process.pid, leftover = false, link: typeof linkSync = linkSync): LockResult {
+export function acquirePidLock(dataRoot: string, pid = process.pid, stale?: { lastBeat: number | null }, link: typeof linkSync = linkSync): LockResult {
   const path = join(dataRoot, LOCK_FILE);
-  const content = `${pid}\n${ownStart()} ${basename(process.execPath)}\n`;
+  const content = `${pid}\n${ownStart()} ${basename(process.execPath)}\n${BEATS}\n`;
   for (let attempt = 0; attempt < TAKEOVER_TRIES; attempt++) {
     if (createExclusive(path, content, link)) {
       return {
         acquired: true,
-        leftover,
+        leftover: stale !== undefined,
+        lastBeat: stale?.lastBeat ?? null,
+        beat: () => {
+          try {
+            const now = new Date();
+            utimesSync(path, now, now);
+          } catch {
+            // 盘一时不在、文件被锁住：下一次再说
+          }
+        },
         release: () => {
           const holder = readHolder(path);
           if (typeof holder !== 'string' && holder.pid === pid) rmSync(path, { force: true });
@@ -125,7 +145,7 @@ export function acquirePidLock(dataRoot: string, pid = process.pid, leftover = f
     if (holder === 'gone') continue;
     if (holder === 'unreadable') return { acquired: false, holderPid: -1 };
     if (holder.pid !== undefined && isProcessAlive(holder.pid)) return { acquired: false, holderPid: holder.pid };
-    if (removeStaleLock(path, holder, link)) leftover = true;
+    if (removeStaleLock(path, holder, link)) stale = { lastBeat: holder.beatAt };
     else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   }
   const holder = readHolder(path);
@@ -160,5 +180,5 @@ export async function acquireDataLock(dataRoot: string, list: () => Promise<Proc
   if (now && (now.startedAt === null || Math.abs(Date.parse(now.startedAt) - holder.startedAt) <= SAME_START_MS)) return result;
   // 移走以后用同一条路重拿：期间别的进程先拿到了，就按被占着回
   if (!removeStaleLock(path, holder, linkSync)) return result;
-  return acquirePidLock(dataRoot, process.pid, true);
+  return acquirePidLock(dataRoot, process.pid, { lastBeat: holder.beatAt });
 }
