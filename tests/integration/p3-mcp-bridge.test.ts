@@ -50,7 +50,11 @@ describe('MCP 网关', () => {
     expect(() => gateway.call(caller, 'write_file', {})).toThrow(/没有工具/);
     expect(() => gateway.call(caller, 'submit_result', { summary: '' })).toThrow();
 
+    // 过了时限、这一轮还在跑（比如等批准等久了）：照样能用；结束了才算过期
     advance(61_000);
+    expect(gateway.authenticate(token)).toEqual(caller);
+    expect(gateway.call(caller, 'get_task', {})).toMatchObject({ goal: '实现记住我' });
+    store.runs.transitionRun(run.id, run.version, 'failed', '测试');
     expect(() => gateway.call(caller, 'get_task', {})).toThrow(/已作废/);
     expect(gateway.authenticate(token)).toBeUndefined();
 
@@ -64,6 +68,7 @@ describe('MCP 网关', () => {
       'mcp.get_status:denied:role',
       'mcp.write_file:denied:unknown_tool',
       'mcp.submit_result:denied:invalid_args',
+      'mcp.get_task:ok',
       'mcp.get_task:denied:revoked',
       'mcp.hello:denied:expired',
       'mcp.hello:denied:invalid_token',

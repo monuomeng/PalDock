@@ -388,8 +388,11 @@ describe('睡着、断网不算出错', () => {
     expect(callerOf(1)).toBeDefined();
     expect(day.store.runs.getRun(run.id)!.status).toBe('running');
     expect(day.store.runs.getApproval(approval.id)!.status).toBe('expired');
-    // 醒着满了时限的照样作废
+    // 醒着做了很久也一样，只要这一轮还在跑；做完了才作废
     await day.minutes(6 * 60);
+    expect(callerOf(1)).toBeDefined();
+    ai!.rounds[0]!.done('看完了');
+    await day.minutes(1);
     expect(callerOf(1)).toBeUndefined();
   });
 

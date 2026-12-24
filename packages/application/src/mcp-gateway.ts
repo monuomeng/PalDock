@@ -117,6 +117,9 @@ interface Grant extends McpCaller {
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 
+/** 这几种状态的 Run 还在跑（等批准也算）。 */
+const ALIVE: ReadonlySet<string> = new Set(['starting', 'running', 'waiting_approval']);
+
 /** 开工会那一轮能用的工具：读任务、看项目里的任务、交问题。 */
 const KICKOFF_ROUND_TOOLS: ReadonlySet<string> = new Set(['get_task', 'get_status', 'kickoff_questions']);
 /** 答复轮能用的工具（AU-09 3b）：读任务、看项目里的任务、在任务群里答复、登记改要求（AU-10）。 */
@@ -179,7 +182,7 @@ export class McpGateway {
   /** 握手：令牌无效或过期时返回 undefined，并写审计。 */
   authenticate(token: string): McpCaller | undefined {
     const grant = this.grants.get(hash(token));
-    if (!grant || grant.expiresAt <= this.now()) {
+    if (!grant || this.expired(grant)) {
       this.deps.store.audit.append('mcp:unknown', 'mcp.hello', null, grant ? 'denied:expired' : 'denied:invalid_token');
       if (grant) this.revoke(grant.runId);
       return undefined;
@@ -191,7 +194,15 @@ export class McpGateway {
   private stillValid(caller: McpCaller): boolean {
     const key = this.byRun.get(caller.runId);
     const grant = key ? this.grants.get(key) : undefined;
-    return !!grant && grant.expiresAt > this.now();
+    return !!grant && !this.expired(grant);
+  }
+
+  /**
+   * 令牌跟着 Run 走，结束时作废；时限只兜底收掉 Run 结束了却没作废的。还在跑的不算过期：
+   * 等你批准等久了、一件事做得长，最后照样要能交结论（独立审查第 26 条）。
+   */
+  private expired(grant: Grant): boolean {
+    return grant.expiresAt <= this.now() && !ALIVE.has(this.deps.store.runs.getRun(grant.runId)?.status ?? '');
   }
 
   list(caller: McpCaller): McpToolDefinition[] {
