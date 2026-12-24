@@ -31,4 +31,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
+      # 真改一次系统时区，看开着的进程认不认得到（P6-05）；会改整台机器的时区，所以排在用例后面，改完改回去
+      - run: node scripts/p6/zone-check.mjs
+        if: runner.os == 'Windows'
       - run: node scripts/check-licenses.mjs

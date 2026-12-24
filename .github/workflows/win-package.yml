@@ -88,6 +88,13 @@ jobs:
           }
           Get-Content win-out/login-items.txt
 
+      # 打包版里的 Node 也认得到改时区（P6-05）；会改整台机器的时区，改完改回去
+      - name: 打包版改时区
+        if: always()
+        env:
+          ELECTRON_RUN_AS_NODE: '1'
+        run: ./release/desktop/win-unpacked/PalDock.exe scripts/p6/zone-check.mjs 2>&1 | tee win-out/zone-check.log
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

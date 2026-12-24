@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { ChannelDeliveryError, type Card, type ChannelAdapter, type ChannelAddress, type ChannelSink, type EphemeralEvent } from '@paldock/contracts';
 import type { DeliveryService, TodoService } from '@paldock/application';
 import { LocalService, type ServiceOptions } from '@paldock/local-service';
-import { createIpcPath, createToken } from '@paldock/platform';
+import { createIpcPath, createToken, useTimeZone } from '@paldock/platform';
 import type { Store } from '@paldock/storage-sqlite';
 import { vi } from 'vitest';
 
@@ -101,9 +101,11 @@ const breathe = async (n = 1) => {
 
 export type FakeDay = Awaited<ReturnType<typeof fakeDay>>;
 
-/** 从第 1 天的 start（时、分）开始；单聊已经绑好。用完要 end()。 */
-export async function fakeDay(start: [number, number] = [18, 50], options: Partial<ServiceOptions> = {}) {
+/** 从第 1 天的 start（时、分）开始；单聊已经绑好。tz：开始时在哪个时区，不写按电脑的。用完要 end()。 */
+export async function fakeDay(start: [number, number] = [18, 50], options: Partial<ServiceOptions> = {}, tz?: string) {
   const savedTz = process.env.TZ;
+  const savedZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (tz) process.env.TZ = tz;
   const zero = new Date(2026, 11, 17);
   /** 第 d 天 hh:mm 在开始那个时区里的时刻。 */
   const at = (d: number, hh: number, mm = 0) => new Date(2026, 11, 16 + d, hh, mm).getTime();
@@ -211,8 +213,9 @@ export async function fakeDay(start: [number, number] = [18, 50], options: Parti
     end: async () => {
       await quit();
       vi.useRealTimers();
-      if (savedTz === undefined) delete process.env.TZ;
-      else process.env.TZ = savedTz;
+      // Windows 上只删 TZ 换不回来，下一条用例会接着用这条的时区：先设回原来的名字
+      useTimeZone(savedZone);
+      if (savedTz !== undefined) process.env.TZ = savedTz;
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     },
     DAY_MS,

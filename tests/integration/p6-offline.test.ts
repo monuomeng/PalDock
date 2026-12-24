@@ -350,19 +350,21 @@ describe('睡一夜、改时区', () => {
     expect(day.on('desktop', '看跑批')[0]!.body).toContain('02:00');
   });
 
-  for (const [what, tz, at] of [
-    ['往东', 'Pacific/Auckland', '09:30'],
-    ['往西', 'Pacific/Honolulu', '09:30'],
+  // 从上海往西跨过日界线：到那边又是 18 日，18 日的响过了，下一次是 19 日，要等 39 个半小时
+  for (const [what, from, tz, hours] of [
+    ['往东', 'Etc/UTC', 'Pacific/Auckland', 34],
+    ['往西', 'Etc/UTC', 'Pacific/Honolulu', 34],
+    ['从上海往西', 'Asia/Shanghai', 'Pacific/Honolulu', 46],
   ] as const)
     it(`程序开着时改时区${what}：按新的当地钟点响，今天响过的不再响，日志记一行`, async () => {
-      day = await fakeDay();
+      day = await fakeDay(undefined, {}, from);
       day.remind('每天 9 点半提醒我吃药');
       await day.sleepUntil(day.at(2, 9, 20));
       await day.until(day.at(2, 12));
       expect(deskAt(day, '吃药')).toHaveLength(1);
       day.zone(tz);
-      await day.minutes(34 * 60);
-      expect(deskAt(day, '吃药').slice(1).every((x) => x.endsWith(at))).toBe(true);
+      await day.minutes(hours * 60);
+      expect(deskAt(day, '吃药').slice(1).every((x) => x.endsWith('09:30'))).toBe(true);
       expect(new Set(deskAt(day, '吃药').map((x) => x.slice(0, 4))).size).toBe(deskAt(day, '吃药').length);
       expect(deskAt(day, '吃药').length).toBeGreaterThan(1);
       expect(day.logs.filter((l) => l.includes('time zone'))).toEqual([expect.stringContaining(tz)]);

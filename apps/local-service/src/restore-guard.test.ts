@@ -26,7 +26,9 @@ afterEach(() => {
 
 const db = () => join(root, 'paldock.db');
 const bootOf = (s: Store) => s.db.get<{ user_version: number }>('PRAGMA user_version')!.user_version;
-const outside = () => (JSON.parse(readFileSync(guardFile, 'utf8')) as Record<string, { boot: number; previous: number | null; swapping: number | null; seq: number }>)[process.platform === 'win32' ? root.toLowerCase() : root]!;
+/** Windows 上目录名按小写记。 */
+const entryIn = (text: string) => (JSON.parse(text) as Record<string, { boot: number; previous: number | null; swapping: number | null; seq: number }>)[process.platform === 'win32' ? root.toLowerCase() : root]!;
+const outside = () => entryIn(readFileSync(guardFile, 'utf8'));
 const addEvent = (s: Store) => s.recordRecovery({ kind: 'wake', targetId: 'x', outcome: '测试', detail: null });
 
 class PowerCut extends Error {}
@@ -272,18 +274,22 @@ it('记最大事件号之前库先落盘：外面的数不会比盘上的库新'
   await first();
   store = await openStore(root);
   const seen: number[] = [];
-  const guard = new RestoreGuard(store, guardFile, root, () => {}, (path, text) => {
+  const logs: string[] = [];
+  const guard = new RestoreGuard(store, guardFile, root, (line) => void logs.push(line), (path, text) => {
     // 只拷主库文件（没有 -wal）：里面要已经有外面要写的那么多事件
     const copy = join(dir, 'disk.db');
     copyFileSync(db(), copy);
-    seen.push((JSON.parse(text) as Record<string, { seq: number }>)[root]!.seq);
+    seen.push(entryIn(text).seq);
     writeDurable(path, text);
   });
   guard.begin();
   addEvent(store);
   const head = store.events.headSeq();
   guard.track();
+  // 写的时候抛的错只进日志：先看它，不然只看得到「没写」
+  expect(logs.filter((line) => line.includes('failed'))).toEqual([]);
   expect(seen.at(-1)).toBe(head);
+  expect(outside().seq).toBe(head);
   const disk = new DatabaseSync(join(dir, 'disk.db'));
   expect((disk.prepare('SELECT max(seq) AS n FROM events').get() as { n: number }).n).toBe(head);
   disk.close();
