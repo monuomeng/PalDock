@@ -1,7 +1,7 @@
 /**
  * 睡眠、改时区、断网、时钟往回调的用例共用（P6-05）：真的 LocalService + 假时钟 + 能断网的模拟飞书。
  * 睡眠 = 时钟往前跳、定时器在睡的那段不走；往回调 = 时钟往后跳；改时区 = 换 process.env.TZ。
- * 第 1 天是 2026-12-17（周四），时刻都按开始时的本机时区写，两个时区跑出来一样。
+ * 第 1 天不写就是 2026-12-17（周四），时刻都按开始时的本机时区写，两个时区跑出来一样。
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,7 +33,8 @@ interface Inside {
 }
 
 export interface Seen {
-  where: 'desktop' | 'phone';
+  /** phone 是你的单聊；group 是群：群里大家都看得到，和打断你几次分开数。 */
+  where: 'desktop' | 'phone' | 'group';
   title: string;
   body: string;
   /** 手机卡片上的按钮（电脑上的没有）。 */
@@ -58,7 +59,7 @@ export class FakePhone implements ChannelAdapter {
   refuse: ((card: Card) => Error | undefined) | undefined;
   private refs = 0;
 
-  constructor(private readonly got: (card: Card, edited: boolean) => void) {}
+  constructor(private readonly got: (card: Card, address: ChannelAddress) => void) {}
 
   async start(sink: ChannelSink) {
     this.sink = sink;
@@ -67,21 +68,21 @@ export class FakePhone implements ChannelAdapter {
   async stop() {
     this.sink = undefined;
   }
-  private async pass(card: Card, edited: boolean) {
+  private async pass(address: ChannelAddress, card: Card) {
     this.tries++;
     await this.gate;
     if (this.net === 'off') throw new ChannelDeliveryError('retry', '网络不可用：ENOTFOUND', true);
     const refused = this.refuse?.(card);
     if (refused) throw refused;
-    this.got(card, edited);
+    this.got(card, address);
     if (this.net === 'lost') throw new ChannelDeliveryError('unknown', '网络中断或超时');
   }
-  async send(_address: ChannelAddress, card: Card) {
-    await this.pass(card, false);
+  async send(address: ChannelAddress, card: Card) {
+    await this.pass(address, card);
     return `om_${++this.refs}`;
   }
-  async edit(_address: ChannelAddress, _ref: string, card: Card) {
-    await this.pass(card, true);
+  async edit(address: ChannelAddress, _ref: string, card: Card) {
+    await this.pass(address, card);
   }
 
   async clock() {
@@ -101,6 +102,13 @@ export class FakePhone implements ChannelAdapter {
   }
   address(): ChannelAddress {
     return { provider: 'feishu', account: this.account, tenant: 't', chatId: 'oc', threadKey: '', kind: 'dm' };
+  }
+  group(): ChannelAddress {
+    return { ...this.address(), chatId: 'oc_group', kind: 'group' };
+  }
+  /** 你在群里 @ 它说一句。 */
+  sayInGroup(text: string, eventId: string): void {
+    this.sink!.inbound({ eventId, address: this.group(), sender: { externalId: 'ou', displayName: 'me' }, body: { kind: 'text', text, mentionsBot: true } });
   }
   say(text: string, eventId: string, extra: object = {}): void {
     this.sink!.inbound({ eventId, address: this.address(), sender: { externalId: 'ou', displayName: 'me' }, body: { kind: 'text', text, mentionsBot: false }, ...extra });
@@ -141,14 +149,15 @@ const breathe = async (n = 1) => {
 
 export type FakeDay = Awaited<ReturnType<typeof fakeDay>>;
 
-/** 从第 1 天的 start（时、分）开始；单聊已经绑好。tz：开始时在哪个时区，不写按电脑的。用完要 end()。 */
-export async function fakeDay(start: [number, number] = [18, 50], options: Partial<ServiceOptions> = {}, tz?: string) {
+/** 从第 1 天的 start（时、分）开始；单聊已经绑好。tz：开始时在哪个时区，不写按电脑的；first：第 1 天是哪天（年、月、日）。用完要 end()。 */
+export async function fakeDay(start: [number, number] = [18, 50], options: Partial<ServiceOptions> = {}, tz?: string, first: [number, number, number] = [2026, 12, 17]) {
   const savedTz = process.env.TZ;
   const savedZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (tz) process.env.TZ = tz;
-  const zero = new Date(2026, 11, 17);
+  const [year, month, date] = first;
+  const zero = new Date(year, month - 1, date);
   /** 第 d 天 hh:mm 在开始那个时区里的时刻。 */
-  const at = (d: number, hh: number, mm = 0) => new Date(2026, 11, 16 + d, hh, mm).getTime();
+  const at = (d: number, hh: number, mm = 0) => new Date(year, month - 1, date - 1 + d, hh, mm).getTime();
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'], now: at(1, ...start) - 2 * 60_000 });
   const dir = mkdtempSync(join(tmpdir(), 'paldock-day-'));
   const seen: Seen[] = [];
@@ -159,7 +168,7 @@ export async function fakeDay(start: [number, number] = [18, 50], options: Parti
     return `${now.getDate()} 日 ${two(now.getHours())}:${two(now.getMinutes())}`;
   };
   const note = (where: Seen['where'], title: string, body: string) => void seen.push({ where, title, body, at: clock() });
-  const phone = new FakePhone((card) => void seen.push({ where: 'phone', title: card.title, body: card.lines.join('\n'), buttons: card.buttons, at: clock() }));
+  const phone = new FakePhone((card, address) => void seen.push({ where: address.kind === 'group' ? 'group' : 'phone', title: card.title, body: card.lines.join('\n'), buttons: card.buttons, at: clock() }));
   let s!: Inside & LocalService;
   let live = false;
   const open = async () => {

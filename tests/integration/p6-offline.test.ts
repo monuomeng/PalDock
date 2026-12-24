@@ -412,3 +412,114 @@ describe('一次醒来三样同时到', () => {
     expect(day.on('desktop', '今天的简报')).toHaveLength(1);
   });
 });
+
+describe('跨零点', () => {
+  it('23:59 和 0:00 各响一次，日子不串；23:59 断着网、过了零点才到的写明是前一天', async () => {
+    day = await fakeDay();
+    for (const t of ['每天 23 点 59 分提醒我吃药', '每天 0 点提醒我看跑批']) day.remind(t);
+    await day.until(day.at(2, 0, 10));
+    expect(deskAt(day, '到点提醒')).toEqual(['17 日 23:59', '18 日 00:00']);
+    await day.sleepUntil(day.at(2, 23, 50));
+    await day.lock(true);
+    await day.until(day.at(2, 23, 58));
+    day.phone.cut();
+    await day.until(day.at(3, 0, 10));
+    day.phone.back();
+    await day.until(day.at(3, 0, 20));
+    expect(day.on('phone', '到点提醒').map((x) => [x.at, x.body])).toEqual([
+      ['19 日 00:10', '吃药\n（12 月 18 日（周五）23:59 发出，晚到了）'],
+      ['19 日 00:10', '看跑批\n（00:00 发出，晚到了）'],
+    ]);
+    expect(deskAt(day, '到点提醒')).toHaveLength(2);
+  });
+
+  it('23:58 睡着、零点以后醒：两条都补一次，前一天的写明是哪天', async () => {
+    day = await fakeDay();
+    for (const t of ['每天 23 点 59 分提醒我吃药', '每天 0 点提醒我看跑批']) day.remind(t);
+    await day.until(day.at(1, 23, 58));
+    await day.sleepUntil(day.at(2, 0, 5));
+    await day.minutes(10);
+    expect(day.on('desktop', '到点提醒').map((x) => [x.at, x.body])).toEqual([
+      ['18 日 00:05', '吃药（原定 12 月 17 日（周四）23:59）'],
+      ['18 日 00:05', '看跑批（原定 00:00）'],
+    ]);
+  });
+});
+
+describe('夏令时（纽约）：每天的和只响一次的都走整条链', () => {
+  const NEW_YORK = 'America/New_York';
+
+  it('跳过的那一小时：02:30 的在 03:00 响一次，第二天照旧 02:30', async () => {
+    day = await fakeDay(undefined, {}, NEW_YORK, [2027, 3, 12]);
+    for (const t of ['每天凌晨 2 点半提醒我吃药', '3 月 14 日凌晨 2 点半提醒我看跑批']) day.remind(t);
+    await day.sleepUntil(day.at(3, 1, 50));
+    await day.until(day.at(3, 5));
+    expect([deskAt(day, '吃药'), deskAt(day, '看跑批')]).toEqual([['14 日 03:00'], ['14 日 03:00']]);
+    await day.sleepUntil(day.at(4, 2, 20));
+    await day.minutes(20);
+    expect(deskAt(day, '吃药')).toEqual(['14 日 03:00', '15 日 02:30']);
+  });
+
+  it('重复的那一小时：01:30 的只在头一次响，过一小时又到 01:30 不再响；第二天照旧', async () => {
+    day = await fakeDay(undefined, {}, NEW_YORK, [2027, 11, 5]);
+    for (const t of ['每天凌晨 1 点半提醒我吃药', '11 月 7 日凌晨 1 点半提醒我看跑批']) day.remind(t);
+    await day.sleepUntil(day.at(3, 1, 20));
+    await day.minutes(11);
+    const once = [deskAt(day, '吃药'), deskAt(day, '看跑批')];
+    expect(once).toEqual([['7 日 01:30'], ['7 日 01:30']]);
+    await day.minutes(60);
+    expect(new Date().getHours()).toBe(1); // 又走到了一次 01:30
+    await day.minutes(120);
+    expect([deskAt(day, '吃药'), deskAt(day, '看跑批')]).toEqual(once);
+    await day.sleepUntil(day.at(4, 1, 20));
+    await day.minutes(20);
+    expect(deskAt(day, '吃药')).toEqual(['7 日 01:30', '8 日 01:30']);
+  });
+});
+
+describe('群里的提醒另外数：群里一次，你这边（电脑加单聊）也正好一次', () => {
+  async function meeting(): Promise<void> {
+    day = await fakeDay();
+    day.store.tasks.ensureWorkspace('商城后台', `${day.dir}/shop`);
+    day.phone.sayInGroup('大家好', 'g0');
+    await day.minutes(1);
+    const [group] = day.store.db.all<{ id: string; version: number }>(`SELECT id, version FROM external_conversations WHERE kind = 'group'`);
+    await day.s.handlers['channel.setGroupAllowed']!({ conversationId: group!.id, expectedVersion: group!.version, allowed: true });
+    day.phone.sayInGroup('明天下午三点开会，到时在群里提醒大家', 'g1');
+    await day.minutes(1);
+    expect(day.on('group', '记下了')).toHaveLength(1);
+    await day.sleepUntil(day.at(2, 14, 50));
+    day.seen.length = 0;
+  }
+  const meetingAt = () => (['group', 'phone', 'desktop'] as const).map((where) => day.on(where, '开会').map((x) => x.at));
+
+  it('在电脑前：群里一次、电脑一次，单聊不来', async () => {
+    await meeting();
+    await day.minutes(60);
+    expect(meetingAt()).toEqual([['18 日 15:00'], [], ['18 日 15:00']]);
+  });
+
+  it('锁着屏、到点时断着网：网好了群里一次、单聊一次，回到电脑前不重说', async () => {
+    await meeting();
+    await day.lock(true);
+    day.phone.cut();
+    await day.until(day.at(2, 15, 20));
+    day.phone.back();
+    await day.minutes(10);
+    await day.lock(false);
+    await day.minutes(10);
+    expect(meetingAt()).toEqual([['18 日 15:20'], ['18 日 15:20'], []]);
+  });
+
+  it('断着网时他回到电脑前：撤的只是单聊那份，群里的照样到', async () => {
+    await meeting();
+    await day.lock(true);
+    day.phone.cut();
+    await day.until(day.at(2, 15, 10));
+    await day.lock(false);
+    await day.minutes(5);
+    day.phone.back();
+    await day.minutes(10);
+    expect(meetingAt()).toEqual([['18 日 15:15'], [], ['18 日 15:10']]);
+  });
+});
