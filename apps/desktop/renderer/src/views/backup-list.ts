@@ -43,7 +43,7 @@ export function backupList(backups: readonly BackupEntry[], supported: number | 
 
 function contentsOf(b: BackupEntry): string {
   const parts = [b.database === null ? '数据库' : `数据库（第 ${b.database} 版）`, b.artifacts && '任务的产出', b.memory > 0 && `${b.memory} 个项目的记忆`, b.desktopSettings && '桌面设置'].filter(Boolean);
-  return `里面有${parts.join('、')}${b.memoryFailed > 0 ? `；有 ${b.memoryFailed} 个项目的记忆当时没备份成` : ''}。`;
+  return `里面有${parts.join('、')}${b.memoryFailed > 0 ? `；有 ${b.memoryFailed} 个项目的记忆当时没备份成` : ''}${b.otherComputer ? `；是在另一台电脑（${b.otherComputer}）上做的` : ''}。`;
 }
 
 const sizeText = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(bytes < 100 * 1024 * 1024 ? 1 : 0)} MB`);

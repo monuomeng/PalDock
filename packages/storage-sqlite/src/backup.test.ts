@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { backupDataRoot, renameWhenFree } from './backup.js';
+import { backupDataRoot, matchesManifest, renameWhenFree } from './backup.js';
 import { DataDamagedError, MIGRATIONS, manualBackupHasMemory, openStore, type BackupManifest, type Store } from './index.js';
 
 const NOW = new Date('2026-12-23T08:00:00.000Z');
@@ -22,7 +22,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'paldock-备份-'));
   data = join(dir, '数据');
   for (const d of [join(data, 'artifacts', 'checks'), join(data, 'memory'), join(dir, 'userData')]) mkdirSync(d, { recursive: true });
-  store = await openStore(data, () => NOW, { program: '0.6.0-test', desktopSettings: settings() });
+  store = await openStore(data, () => NOW, { program: '0.6.0-test', computer: '书房', desktopSettings: settings() });
 });
 afterEach(() => {
   store.close();
@@ -81,6 +81,7 @@ describe('手动备份', () => {
     expect(manifest(result.path)).toEqual({
       format: 1,
       program: '0.6.0-test',
+      computer: '书房',
       database: MIGRATIONS.at(-1)!.version,
       at: NOW.toISOString(),
       contents: {
@@ -96,6 +97,15 @@ describe('手动备份', () => {
     a.close();
     b.close();
     expect(atoms(join(data, 'memory', 'proj-ws_a.db'))).toEqual(['发票写全称', '备份以后写的']);
+  });
+
+  it('刚做好的备份和自己的清单对得上（恢复时靠它看出被动过没有）', async () => {
+    writeFileSync(join(data, 'artifacts', 'checks', 'a.txt'), 'ok');
+    memoryDb('ws_a', '发票写全称').close();
+    const { path } = await store.backup();
+    expect(matchesManifest(path)).toBe(true);
+    rmSync(join(path, 'artifacts', 'checks', 'a.txt'));
+    expect(matchesManifest(path)).toBe(false);
   });
 
   it('没有记忆、没存过桌面设置：照常备份，清单写明没有', async () => {

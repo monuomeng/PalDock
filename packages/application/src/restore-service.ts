@@ -18,8 +18,9 @@ const KEPT_IDS = 50;
  * 之后照常的那次中断就没有东西了，恢复程序不会把它们接着跑。
  * 写的事件不广播：这时还没有人连着，桌面连上来按事件号补；协调助手的游标直接推过去，不为它们叫醒。
  * lastRecordAt：刚打开时库里最后一条记录的时刻；from：从界面选了哪一份恢复的（那份备份的时刻），自己换的文件为空。
+ * files：盘上找不到几个文件、选的那份和清单对不对得上，调用方看过传进来。
  */
-export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null): RestoreRecord {
+export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null, files: Pick<RestoreSummary, 'missingFiles' | 'altered'> = {}): RestoreRecord {
   const blocked = store.interruptActiveWork(RESTORED, 'data_restored').blockedSubtasks;
   // 上次没退干净的执行器锁着的目录照样锁着，停下以后不自动续做（P6-03）
   for (const { runId, lock } of store.runs.oldLocks()) store.runs.setOldLock(runId, { ...lock, resume: false });
@@ -52,6 +53,7 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
     buttons: queues.buttons,
     exceptions: queues.exceptions,
     inspections: queues.inspections,
+    ...files,
   });
   store.restores.skipEvents(REPLAY_LOOKBACK);
   return record;
@@ -202,6 +204,8 @@ function noticeLines(store: StorePort, s: RestoreSummary, at: Date): string[] {
     s.exceptions && `${s.exceptions} 条「这个任务里都允许」撤掉了，再用到时会重新问你。`,
     s.buttons && '手机上以前那些卡片的按钮都失效了。',
     s.inspections && '巡检重新打底，这之前的变化不再报。',
+    s.missingFiles && `有 ${s.missingFiles} 个文件找不到了（检查的输出、助手存下的文件），点开时会说文件不在，别的不受影响。`,
+    s.altered && '这份备份和它自己的清单对不上，做完以后可能被动过，里面的内容可能不全。',
     '项目仓库和分支没有动，个别任务的状态可能和代码对不上。',
   ].filter((line): line is string => !!line);
 }

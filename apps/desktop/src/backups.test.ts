@@ -25,14 +25,17 @@ describe('备份列表', () => {
     put(`${manual}/memory/proj-a.db`);
     put(`${manual}/memory/proj-a.db-wal`);
     put(`${manual}/desktop-settings.json`, '{}');
-    put(`${manual}/backup.json`, JSON.stringify({ format: 1, database: 72, failedMemory: [{ file: 'proj-b.db', reason: 'x' }] }));
+    put(`${manual}/backup.json`, JSON.stringify({ format: 1, database: 72, failedMemory: [{ file: 'proj-b.db', reason: 'x' }], computer: '书房' }));
     put('paldock-v70-2026-12-21T02-00-00-000Z.db', '123');
     put('before-restore-2026-12-22T02-00-00-000Z/paldock.db');
     for (const other of ['manual-2026-12-23T02-00-00-000Z.partial/paldock.db', 'before-rebuild-2026-12-23T02-00-00-000Z/paldock.db', 'manual-2026-12-23T03-00-00-000Z/a.txt', '照片.zip', 'paldock-v70-2026-12-23T02-00-00-000Z/paldock.db']) put(other);
-    const list = listBackups(dir);
+    const list = listBackups(dir, '书房');
     expect(list.map((b) => [b.kind, b.database])).toEqual([['replaced', null], ['upgrade', 70], ['manual', 72]]);
     expect(list[1]).toMatchObject({ at: '2026-12-21T02:00:00.000Z', bytes: 3, artifacts: false, memory: 0, desktopSettings: false });
     expect(list[2]).toMatchObject({ artifacts: true, memory: 1, memoryFailed: 1, desktopSettings: true });
+    // 只有写明是别的电脑做的才算；没写的（旧备份、自动备份）不算
+    expect(list.some((b) => 'otherComputer' in b)).toBe(false);
+    expect(listBackups(dir, '客厅').map((b) => b.otherComputer)).toEqual([undefined, undefined, '书房']);
   });
 });
 
@@ -59,6 +62,13 @@ describe('恢复之前的确认框', () => {
     expect(box).toMatchObject({ buttons: ['取消', '恢复'], defaultId: 0, cancelId: 0, checkboxChecked: true });
     for (const part of ['消失：30 条对话、4 条待办。', '正在跑和排队的 2 个任务会停下', '忘掉的记忆、清除过的个人数据会回来', '项目仓库和分支不动', `before-restore-${STAMP}`]) expect(box.detail).toContain(part);
     expect(box.detail).not.toContain('这份只有数据库');
+  });
+
+  it('在另一台电脑上做的：说明白，桌面设置默认不勾', () => {
+    const box = restoreDialog({ ...entry, otherComputer: '书房' }, STAMP, undefined);
+    expect(box).toMatchObject({ checkboxChecked: false });
+    expect(box.detail).toContain('这份是在另一台电脑（书房）上做的，桌面设置默认不带过来。');
+    expect(restoreDialog({ ...entry, otherComputer: '书房', desktopSettings: false }, STAMP, undefined).detail).toContain('（书房）上做的。那些项目');
   });
 
   it('忘掉的记忆只在备份里有记忆时会回来；缺哪样写哪样保持现在的样子', () => {

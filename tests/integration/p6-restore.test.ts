@@ -207,6 +207,13 @@ async function seed(): Promise<Seeded> {
     s.db.run(`UPDATE tasks SET status = 'running' WHERE id = ?`, plan.taskId);
     s.merges.start({ taskId: plan.taskId, subtaskId: at('merge').id, sourceSha: git('rev-parse', 'HEAD'), targetOld: git('rev-parse', 'HEAD') });
 
+    // 检查的输出：一个在盘上，一个不在
+    mkdirSync(join(dataRoot, 'artifacts', 'checks'), { recursive: true });
+    writeFileSync(join(dataRoot, 'artifacts', 'checks', 'here.log'), '好');
+    for (const [key, ref] of [['done', 'checks/here.log'], ['gate', 'checks/gone.log']] as const) {
+      s.db.run(`INSERT INTO run_results (run_id, check_status, check_output_ref, collected_at) VALUES (?, 'passed', ?, 't')`, s.runs.latestRun(at(key).id)!.id, ref);
+    }
+
     // 到了自动确认时间的简单计划
     const simple = s.plans.propose({ workspaceId: ws.id, title: '小活', goal: '小', proposedByRunId: round.id, nodes: [node('auto')] }).record;
     s.plans.setPreflight(simple.id, 'clear', []);
@@ -300,6 +307,8 @@ describe('从备份恢复以后', () => {
     expect(text).toContain('1 张等你批的审批、2 张等你确认的 Git 卡片作废了，要的话让助手重新提。');
     expect(text).toContain('1 条「这个任务里都允许」撤掉了');
     expect(text).toContain('手机上以前那些卡片的按钮都失效了');
+    expect(text).toContain('有 1 个文件找不到了（检查的输出、助手存下的文件）');
+    expect(text).not.toContain('清单对不上');
     // 手机上点旧卡片：只说失效了
     feishu.click(ids.button);
     await until(() => titles().includes('这个按钮已失效'), '旧按钮失效');
@@ -481,6 +490,8 @@ describe('从备份恢复以后', () => {
     const name = 'manual-2026-12-22T02-00-00-000Z';
     mkdirSync(join(dataRoot, 'backups', name), { recursive: true });
     copyFileSync(db(), join(dataRoot, 'backups', name, 'paldock.db'));
+    // 清单上写着两个产物，备份里没有
+    writeFileSync(join(dataRoot, 'backups', name, 'backup.json'), JSON.stringify({ format: 1, contents: { database: { bytes: statSync(db()).size }, artifacts: { files: 2, bytes: 9 }, memory: [], desktopSettings: null }, failedMemory: [] }));
     await start();
     await until(() => existsSync(marker()), '批过的进程照常启动');
     const later = (await call('todo.add', { text: '备份以后才记的' })) as { added: boolean };
@@ -493,7 +504,9 @@ describe('从备份恢复以后', () => {
     await start({ restore: { backup: name, stamp } });
     await pause(1500);
     quiet();
-    expect((await call('restore.notice', {}))!.lines[0]).toMatch(/^数据是从 .*12 月 2[12] 日.*的备份恢复的，最后一条记录在/);
+    const { lines } = (await call('restore.notice', {}))!;
+    expect(lines[0]).toMatch(/^数据是从 .*12 月 2[12] 日.*的备份恢复的，最后一条记录在/);
+    expect(lines).toContain('这份备份和它自己的清单对不上，做完以后可能被动过，里面的内容可能不全。');
     await quit();
     await withStore((s) => {
       expect(s.todos.exportRows().todos.map((t) => t.title)).not.toContain('备份以后才记的');
@@ -574,8 +587,8 @@ describe('从备份恢复以后', () => {
     });
     cut('作废完了、服务还没起来');
     store.close();
-    // 换下来的库；换进来的产物、库
-    expect(moves).toBe(3);
+    // 库和产物，换下来、换进来
+    expect(moves).toBe(4);
     expect(writes).toBe(2);
 
     const swapped: boolean[] = [];

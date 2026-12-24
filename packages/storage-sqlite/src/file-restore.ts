@@ -1,10 +1,10 @@
 import { closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED, UnopenedRestore } from '@paldock/contracts';
-import { MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
+import { matchesManifest, MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
 import { assertSpace, sizeOf } from './disk-space.js';
 import { MIGRATIONS } from './migrations/index.js';
-import { assertSound, DataDamagedError } from './open-check.js';
+import { assertSound, brokenLinks, DataDamagedError } from './open-check.js';
 import { RepairFailedError } from './repair.js';
 import { assertNotNewer, NewerDataError, versionOf } from './upgrade-guard.js';
 
@@ -59,12 +59,12 @@ export async function restoreBackup(dataRoot: string, { backup, stamp, broken }:
       mkdirSync(dirname(join(staging, to)), { recursive: true });
       cpSync(from, join(staging, to), { recursive: true });
     }
-    checkStaged(join(staging, 'paldock.db'));
+    checkStaged(join(staging, 'paldock.db'), backupNameOf(backup)!.kind === 'replaced');
     const fresh = parts.map((p) => p.to);
     // 上一次换进来的还没打开过：他原来的数据是更早换下来的那份，不是这次要换下来的
     const last = unopenedRestore(dataRoot);
     const original = last ? { original: last.original, broken: last.broken } : { original: beforeRestoreName(stamp), broken };
-    journal = { backup, stamp, ...original, old: replacedBy(dataRoot, fresh), fresh };
+    journal = { backup, stamp, ...original, ...(matchesManifest(source) ? {} : { altered: true }), old: replacedBy(dataRoot, fresh), fresh };
   } catch (error) {
     rmSync(staging, { recursive: true, force: true });
     throw new RepairFailedError(true, error);
@@ -121,6 +121,9 @@ export function restoreUndone(dataRoot: string): boolean {
 export function restoreOpened(dataRoot: string): void {
   rmSync(join(dataRoot, RESTORE_UNOPENED), { force: true });
 }
+
+/** 换进来还没成功打开过的那份，和它自己的清单对不对得上。 */
+export const unopenedRestoreAltered = (dataRoot: string): boolean => unopenedRestore(dataRoot)?.altered === true;
 
 /** 换进来还没成功打开过的，是从哪一份备份来的（ISO 时刻）。 */
 export function unopenedRestoreAt(dataRoot: string): string | null {
@@ -208,8 +211,11 @@ function refuseLinks(path: string): void {
   if (stat.isDirectory()) for (const name of readdirSync(path)) refuseLinks(join(path, name));
 }
 
-/** 拷好的那份从头查一遍，版本不能比程序新；再落盘。 */
-function checkStaged(file: string): void {
+/**
+ * 拷好的那份从头查一遍，版本不能比程序新，表和表之间对得上；再落盘。
+ * his：恢复时换下来的，本来就是他一直在用的那份，对不上也要让他换得回去。
+ */
+function checkStaged(file: string, his: boolean): void {
   try {
     assertNotNewer(file, MIGRATIONS.at(-1)!.version);
     assertSound(file);
@@ -217,6 +223,8 @@ function checkStaged(file: string): void {
     if (error instanceof NewerDataError) throw new Error(`这份备份是更新版本的 PalDock 做的：数据库是第 ${error.found} 版，现在这个版本只认到第 ${error.supported} 版`, { cause: error });
     throw error instanceof DataDamagedError ? new Error('这份备份的数据库也是坏的，换更早的一份', { cause: error }) : error;
   }
+  const broken = his ? 0 : brokenLinks(file);
+  if (broken > 0) throw new Error(`这份备份里的数据互相对不上（${broken} 处），换更早的一份`);
   flush(file);
 }
 

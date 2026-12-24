@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
+import { hostname } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentService, ApprovalConversation, ensurePersonalSpace, OldRuns, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
@@ -28,7 +29,7 @@ import { acquireDataLock, LOCK_BEAT_MS, AwakeClock, listenIpc, MemoryHost, nodeR
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAt, type Store } from '@paldock/storage-sqlite';
+import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -253,7 +254,8 @@ export class LocalService {
       }
       // 换进来以后上次没打开的，这次打开了，卡片上照样写从哪一份来的
       const swappedFrom = unopenedRestoreAt(dataRoot);
-      const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, desktopSettings: options.desktopSettingsPath });
+      const altered = unopenedRestoreAltered(dataRoot);
+      const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, computer: hostname(), desktopSettings: options.desktopSettingsPath });
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
       const guard = options.restoreGuardPath ? new RestoreGuard(store, options.restoreGuardPath, dataRoot, log) : undefined;
@@ -262,7 +264,7 @@ export class LocalService {
       const restored = replaced || restore !== undefined;
       if (restored) {
         const lastRecordAt = store.restores.lastRecordAt();
-        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom);
+        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom, { missingFiles: store.restores.missingFiles(dataRoot), ...(altered ? { altered } : {}) });
         if (guard) guard.finish(voidAll);
         else store.transaction(voidAll);
         log('data was replaced by another copy: old work voided');

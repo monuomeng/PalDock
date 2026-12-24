@@ -1,8 +1,9 @@
 import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Database, migrate, RepairFailedError, restoreBackup, RestoreJournalError, restoreOpened, undoHalfRestore, unopenedRestoreAt } from './index.js';
+import { Database, migrate, RepairFailedError, restoreBackup, RestoreJournalError, restoreOpened, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt } from './index.js';
 
 const STAMP = '2026-12-23T10-00-00-000Z';
 const MANUAL = 'manual-2026-12-20T02-00-00-000Z';
@@ -121,6 +122,42 @@ describe('从备份恢复：换文件', () => {
       expect(tree()).toEqual(before);
       expect(existsSync(aside())).toBe(false);
     }
+  });
+
+  it('页都好、表和表之间对不上的：不换；换下来的那份本来就是他的，对不上也换得回去', async () => {
+    const spoil = (file: string) => {
+      const db = new DatabaseSync(file);
+      db.exec(`PRAGMA foreign_keys = OFF; INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at) VALUES ('t', '没有的项目', 'x', 'draft', 't', 't')`);
+      db.close();
+    };
+    spoil(at('backups', MANUAL, 'paldock.db'));
+    const before = tree();
+    expect((await failure(restoreBackup(dir, { backup: MANUAL, stamp: STAMP }))).message).toBe('这份备份里的数据互相对不上（1 处），换更早的一份');
+    expect(tree()).toEqual(before);
+    spoil(at('paldock.db'));
+    await restoreBackup(dir, { backup: UPGRADE, stamp: STAMP });
+    await restoreBackup(dir, { backup: `before-restore-${STAMP}`, stamp: '2026-12-23T11-00-00-000Z' });
+    expect(says(at('paldock.db'))).toBe('现在的');
+  });
+
+  it('和清单对不上的照样换，记下来；一样的、没有清单的不记', async () => {
+    const list = (over: object = {}) => {
+      const size = (...path: string[]) => statSync(at('backups', MANUAL, ...path)).size;
+      const contents = { database: { bytes: size('paldock.db') }, artifacts: { files: 1, bytes: size('artifacts', 'old.txt') }, memory: [{ file: 'proj-a.db', bytes: size('memory', 'proj-a.db') }], desktopSettings: null, ...over };
+      put(at('backups', MANUAL, 'backup.json'), JSON.stringify({ format: 1, program: null, database: 1, at: '2026-12-20T02:00:00.000Z', contents, failedMemory: [] }));
+    };
+    let hour = 10;
+    const altered = async () => {
+      await restoreBackup(dir, { backup: MANUAL, stamp: `2026-12-23T${hour++}-00-00-000Z` });
+      return unopenedRestoreAltered(dir);
+    };
+    expect(await altered()).toBe(false);
+    list();
+    expect(await altered()).toBe(false);
+    list({ artifacts: { files: 2, bytes: 100 } });
+    expect(await altered()).toBe(true);
+    list({ memory: [{ file: 'proj-gone.db', bytes: 5 }] });
+    expect(await altered()).toBe(true);
   });
 
   it('盘上的地方：拷的加 64 MB；备份比程序旧的，再加一份数据库（打开时要抄升级前备份）；刚好够就做', async () => {

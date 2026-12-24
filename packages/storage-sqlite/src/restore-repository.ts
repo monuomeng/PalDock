@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { isAbsolute, join, relative } from 'node:path';
 import { CodedError, HELD_TARGET, type PersistentEvent, type RestoreLoss, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
@@ -42,6 +44,10 @@ const SQL = {
            (SELECT count(*) FROM events WHERE seq > coalesce((SELECT seq FROM events WHERE occurred_at <= ?1 ORDER BY seq DESC LIMIT 1), 0) AND type = 'message.created') AS messages,
            (SELECT count(*) FROM tasks WHERE created_at > ?1 AND kind <> 'conversation') AS tasks,
            (SELECT count(*) FROM todos WHERE created_at > ?1) AS todos`,
+  // 恢复以后数一次，整表扫
+  files: `
+    SELECT check_output_ref AS ref FROM run_results WHERE check_output_ref IS NOT NULL
+    UNION ALL SELECT path FROM saved_outputs WHERE status = 'saved' AND path IS NOT NULL`,
   cursor: `UPDATE event_wake_cursor SET seq = MAX(seq, ?) WHERE id = 1`,
 } as const;
 
@@ -97,6 +103,15 @@ export class RestoreRepository implements RestoreStorePort {
       this.last = undefined;
       return { seq, at, acknowledgedAt: null, summary };
     });
+  }
+
+  missingFiles(dataRoot: string): number {
+    const artifacts = join(dataRoot, 'artifacts');
+    return this.db.all<{ ref: string }>(SQL.files).filter(({ ref }) => {
+      const path = isAbsolute(ref) ? ref : join(artifacts, ref);
+      const inside = relative(artifacts, path);
+      return !inside.startsWith('..') && !isAbsolute(inside) && !existsSync(path);
+    }).length;
   }
 
   skipEvents(lookback: number): void {

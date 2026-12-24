@@ -12,6 +12,8 @@ export interface BackupOptions {
   now: Date;
   /** 写进清单的程序版本。 */
   program?: string | undefined;
+  /** 写进清单的电脑名：换一台电脑恢复时，桌面设置默认不带过去。 */
+  computer?: string | undefined;
   /** 桌面设置文件（在 userData，不在数据目录）；没有就不带。 */
   desktopSettings?: string | undefined;
   /** 盘上还有多少地方（测试用）。 */
@@ -24,6 +26,8 @@ export interface BackupOptions {
 export interface BackupManifest {
   format: 1;
   program: string | null;
+  /** 在哪台电脑上做的；0.6.0 以前的清单没有这一项。 */
+  computer?: string | undefined;
   /** 数据库第几版。 */
   database: number;
   at: string;
@@ -53,7 +57,7 @@ const ANY_PARTIAL = new RegExp(`${UPGRADE_PARTIAL.source}|^(manual|before-rebuil
  * - 主库先于记忆：备份期间记忆写成了，主库那份里还排着队，恢复后按同一个 op_id 重放，不会丢。反过来主库说写好了、记忆里却没有。
  * 不在范围内：worktree、执行器原生会话、撤回留底、凭据（见 docs/ops/backup-and-uninstall.md）。
  */
-export async function backupDataRoot(db: Database, { dataRoot, now, program, desktopSettings, free, rename = renameWhenFree }: BackupOptions): Promise<BackupResult> {
+export async function backupDataRoot(db: Database, { dataRoot, now, program, computer, desktopSettings, free, rename = renameWhenFree }: BackupOptions): Promise<BackupResult> {
   const path = join(dataRoot, 'backups', `manual-${now.toISOString().replace(/[:.]/g, '-')}`);
   const partial = path + PARTIAL;
   if (existsSync(path)) throw new Error('这一刻已经有一份备份了，请再点一次');
@@ -72,6 +76,7 @@ export async function backupDataRoot(db: Database, { dataRoot, now, program, des
     const manifest: BackupManifest = {
       format: 1,
       program: program ?? null,
+      ...(computer ? { computer } : {}),
       database: db.get<{ v: number }>('SELECT max(version) AS v FROM schema_migrations')!.v,
       at: now.toISOString(),
       contents: {
@@ -118,12 +123,23 @@ export function clearPartials(dir: string, ours: RegExp): void {
 }
 
 /** 清单是最后写的：读得出来就说明前面的都做完了。 */
-function hasManifest(dir: string): boolean {
+const hasManifest = (dir: string) => manifestOf(dir) !== undefined;
+
+function manifestOf(dir: string): BackupManifest | undefined {
   try {
-    return (JSON.parse(readFileSync(join(dir, 'backup.json'), 'utf8')) as BackupManifest).format === 1;
+    const manifest = JSON.parse(readFileSync(join(dir, 'backup.json'), 'utf8')) as BackupManifest;
+    return manifest.format === 1 ? manifest : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/** 备份做完以后有没有被动过：个数和大小跟清单一样就算没有。没有清单的（旧备份、升级前的自动备份、换下来的）没法比，不算动过。 */
+export function matchesManifest(dir: string): boolean {
+  const contents = manifestOf(dir)?.contents;
+  if (!contents) return true;
+  const { files, bytes } = folderSize(join(dir, 'artifacts'));
+  return files === contents.artifacts.files && bytes === contents.artifacts.bytes && sizeOf(join(dir, 'paldock.db')) === contents.database.bytes && contents.memory.every((m) => sizeOf(join(dir, 'memory', m.file)) === m.bytes);
 }
 
 /** 记忆进程可能正开着库：用另一条只读连接做在线备份，不用停它。一个项目的库坏了不挡别的，如实记下。 */

@@ -127,6 +127,9 @@ export function peek<T>(file: string, look: (db: DatabaseSync) => T): T {
   }
 }
 
+/** 表和表之间有几处对不上（外键指着没有的行）；页都好的库也可能这样。 */
+export const brokenLinks = (file: string): number => peek(file, (db) => db.prepare('PRAGMA foreign_key_check').all().length);
+
 const MAX_PROBLEMS = 100;
 /** 搜索索引自己的检查报的；它底下的页坏了报的是别的字，那种不算。 */
 const INDEX_PROBLEM = /^fts5: .*"messages_fts"/s;

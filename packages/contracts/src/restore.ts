@@ -31,6 +31,10 @@ export const RestoreSummary = z.object({
   exceptions: z.number().int().nonnegative(),
   /** 重新打底的巡检。 */
   inspections: z.number().int().nonnegative(),
+  /** 库里记着、盘上找不到的文件（检查输出、存下的文件）；以前的记录没有这一项。 */
+  missingFiles: z.number().int().nonnegative().optional(),
+  /** 选的那份备份和它自己的清单对不上：做完以后有人动过。 */
+  altered: z.boolean().optional(),
 });
 export type RestoreSummary = z.infer<typeof RestoreSummary>;
 
@@ -93,6 +97,8 @@ export interface RestoreStorePort {
   lastRecordAt(): string | null;
   /** 记下这次恢复。 */
   record(summary: RestoreSummary): RestoreRecord;
+  /** 库里记着、数据目录的 artifacts 里却没有的文件有几个；存到别处的不看。 */
+  missingFiles(dataRoot: string): number;
   /** 协调助手的事件游标推过现有的全部事件；lookback 是它每次往回多看的条数。 */
   skipEvents(lookback: number): void;
   /** 恢复过几次，新的在前。 */

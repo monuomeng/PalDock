@@ -138,6 +138,7 @@ export interface BackupEntry {
   memory: number;
   memoryFailed: number;
   desktopSettings: boolean;
+  otherComputer?: string;
   lastGood?: boolean;
 }
 

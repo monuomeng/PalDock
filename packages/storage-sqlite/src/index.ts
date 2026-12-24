@@ -72,7 +72,7 @@ export type { RunRepository } from './run-repository.js';
 export type { TaskRepository } from './task-repository.js';
 export { asDamage, DataDamagedError, DataMissingError, isDamage } from './open-check.js';
 export { repairData, RepairFailedError } from './repair.js';
-export { restoreBackup, RestoreJournalError, restoreOpened, restoreUndone, undoHalfRestore, unopenedRestoreAt } from './file-restore.js';
+export { restoreBackup, RestoreJournalError, restoreOpened, restoreUndone, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt } from './file-restore.js';
 export { NewerDataError, UpgradeFailedError, upgradeFailedText } from './upgrade-guard.js';
 
 export interface Store extends StorePort {
@@ -147,7 +147,7 @@ export function checkBeforeOpen(dataRoot: string, options: { openedBefore?: bool
 }
 
 /** 打开数据根下的 paldock.db 并迁移到最新版本；库比程序新、升级没成功都抛错，不留打开的连接。`:memory:` 用于测试。 */
-export async function openStore(dataRoot: string | ':memory:', now: () => Date = () => new Date(), backupExtras: Pick<BackupOptions, 'program' | 'desktopSettings'> = {}): Promise<Store> {
+export async function openStore(dataRoot: string | ':memory:', now: () => Date = () => new Date(), backupExtras: Pick<BackupOptions, 'program' | 'computer' | 'desktopSettings'> = {}): Promise<Store> {
   const inMemory = dataRoot === ':memory:';
   const clock = new Clock(now);
   if (!inMemory) assertNotNewer(join(dataRoot, 'paldock.db'), MIGRATIONS.at(-1)!.version);

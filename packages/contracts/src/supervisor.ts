@@ -27,6 +27,8 @@ export const beforeRebuildName = (stamp: string) => `before-rebuild-${stamp}`;
 export const UnopenedRestore = DataRestore.extend({
   /** 最早换下来的、恢复之前一直在用的那份，在 backups 里的哪个文件夹。连着几次都没打开时不变；broken 说的也是它。 */
   original: z.string().refine((name) => backupNameOf(name)?.kind === 'replaced').optional(),
+  /** 换进来的这份和它自己的清单对不上。 */
+  altered: z.boolean().optional(),
 });
 export type UnopenedRestore = z.infer<typeof UnopenedRestore>;
 
