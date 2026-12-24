@@ -1,11 +1,11 @@
 name: Windows 打包版冒烟
 
-# 只在推到 claude/admin-ux 或 claude/p5-personal-assistant、且提交说明里带 [win-pack] 时运行（监督线程 2026-12-04：打包版冒烟不在他的电脑上跑）。
+# 只在推到 claude/admin-ux、claude/p5-personal-assistant 或 claude/p6-stability-release、且提交说明里带 [win-pack] 时运行（监督线程 2026-12-04：打包版冒烟不在他的电脑上跑）。
 # 打出未安装的 win-unpacked，在 runner 上用 PALDOCK_APP_EXECUTABLE 起打包好的应用跑端到端冒烟；结果和日志作为 artifact 上传。
 # 不用任何证书，不建 Release，不打 tag。
 on:
   push:
-    branches: [claude/admin-ux, claude/p5-personal-assistant]
+    branches: [claude/admin-ux, claude/p5-personal-assistant, claude/p6-stability-release]
 
 permissions:
   contents: read

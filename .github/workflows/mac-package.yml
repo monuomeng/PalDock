@@ -1,11 +1,11 @@
 name: mac 试用包
 
-# 只在推到 claude/admin-ux 或 claude/p5-personal-assistant、且提交说明里带 [mac-pack] 时打包。
+# 只在推到 claude/admin-ux、claude/p5-personal-assistant 或 claude/p6-stability-release、且提交说明里带 [mac-pack] 时打包。
 # 产物只作为 Actions 的 artifact 上传：不建 Release，不打 tag。
 # 不用任何 Apple 证书：ad-hoc 签名（identity "-"），不公证；别人第一次打开要按上手指南里的步骤放行。
 on:
   push:
-    branches: [claude/admin-ux, claude/p5-personal-assistant]
+    branches: [claude/admin-ux, claude/p5-personal-assistant, claude/p6-stability-release]
 
 permissions:
   contents: read
