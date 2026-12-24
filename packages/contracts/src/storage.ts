@@ -658,6 +658,10 @@ export interface InboxPort {
   defer(queue: string, eventId: string, delayMs: number): void;
   /** 这个会话里还没处理完的有几条。 */
   openCount(conversationKey: string): number;
+  /** 这个会话里收了还没处理的，按次序；except 是现在到的和手上正在处理的。 */
+  waiting(conversationKey: string, except: readonly string[]): { queue: string; eventId: string; payload: string }[];
+  /** 还没处理完（没被作废）。 */
+  isOpen(queue: string, eventId: string): boolean;
 }
 
 /** 使用者档案（AU-20）：用户自己写的，拼在每个助手说明的末尾；全局一份。 */

@@ -148,6 +148,7 @@ export class ChannelService {
       publishEphemeral: deps.publishEphemeral,
       log: deps.log,
       process: (envelope) => processor.process(envelope),
+      urgent: (envelope) => processor.urgent(envelope),
       overflow: (envelope) => processor.overflow(envelope),
       wanted: (item) => item.subject === null || this.notifier.wanted(item.subject),
       gaveUp: (item) => item.subject !== null && deps.gaveUp?.(item.subject),

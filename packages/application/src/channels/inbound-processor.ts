@@ -8,6 +8,7 @@ import type {
   StorePort,
 } from '@paldock/contracts';
 import type { P2Limits } from '@paldock/domain';
+import { onlyStops } from '../stop-service.js';
 import { pairingCard, waitingCard } from './cards.js';
 import type { InboundOutcome, TimedEnvelope } from './channel-hub.js';
 
@@ -25,6 +26,8 @@ export interface InboundContext {
   platformAt?: string;
   /** 这条消息的平台编号（Telegram）。 */
   messageId?: string;
+  /** 这句是叫停：排在它前面、作废了的有几条。 */
+  dropped?: number;
 }
 
 /** 已绑定账号的消息交给它：确定性命令、建任务、卡片动作（RemoteCommands）。 */
@@ -46,7 +49,7 @@ export interface InboundProcessorDeps {
 
 /**
  * 入站管线的身份与准入（02「入站管线」第 4–7 步）：
- * 账号与会话 → 限速 → 绑定状态（未绑定的单聊只回配对码）→ 群白名单与 @ → 交给命令处理。
+ * 账号与会话 → 限速 → 绑定状态（未绑定的单聊只回配对码）→ 群白名单与 @ → 交给命令处理。整句叫停的不受限速。
  * 每一步拒绝都写审计事件，不往下走；外部文本在这里之后仍是不可信内容。
  */
 export class InboundProcessor {
@@ -70,6 +73,14 @@ export class InboundProcessor {
     return { account, conversation: channels.upsertConversation(address, account.id, address.kind === 'dm' ? sender.displayName : '') };
   }
 
+  /** 整句就是叫停，说的人是绑定的（群里还要 @ 了、群在用）：不排队。 */
+  urgent(envelope: InboundEnvelope): boolean {
+    const { address, body } = envelope;
+    if (body.kind !== 'text' || !onlyStops(body.text.trim())) return false;
+    const { account, conversation } = this.identify(envelope);
+    return account.status === 'active' && (address.kind === 'dm' || (conversation.groupAllowed && body.mentionsBot));
+  }
+
   /** 绑定的人一分钟里发多了的不丢：返回还要等多久，等到了再来。 */
   async process(envelope: TimedEnvelope): Promise<InboundOutcome | { waitMs: number }> {
     const { address, body } = envelope;
@@ -84,9 +95,9 @@ export class InboundProcessor {
       if (!conversation.groupAllowed) return reject('group_not_allowed');
       if (body.kind === 'text' && !body.mentionsBot) return reject('not_mentioned');
     }
-    if (waitMs > 0) return { waitMs };
-    const { eventId, sentAt, unsure, platformAt, messageId } = envelope;
-    const ctx: InboundContext = { eventId, account, conversation, ...(sentAt ? { sentAt } : {}), ...(unsure ? { unsure } : {}), ...(platformAt ? { platformAt } : {}), ...(messageId ? { messageId } : {}) };
+    if (waitMs > 0 && !this.urgent(envelope)) return { waitMs };
+    const { eventId, sentAt, unsure, platformAt, messageId, dropped } = envelope;
+    const ctx: InboundContext = { eventId, account, conversation, ...(sentAt ? { sentAt } : {}), ...(unsure ? { unsure } : {}), ...(platformAt ? { platformAt } : {}), ...(messageId ? { messageId } : {}), ...(dropped ? { dropped } : {}) };
     return body.kind === 'action' ? this.deps.handler.action(ctx, body.token) : this.deps.handler.text(ctx, body.text, body.replyTo);
   }
 

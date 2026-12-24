@@ -42,6 +42,10 @@ const SQL = {
   openCount: `
     SELECT count(*) AS n FROM inbox INDEXED BY inbox_open
      WHERE status IN ('pending', 'processing') AND conversation_key = ?`,
+  waiting: `
+    SELECT queue, event_id AS eventId, payload FROM inbox INDEXED BY inbox_open
+     WHERE status IN ('pending', 'processing') AND conversation_key = ? AND event_id NOT IN (SELECT value FROM json_each(?)) ORDER BY received_at`,
+  isOpen: `SELECT 1 AS yes FROM inbox WHERE queue = ? AND event_id = ? AND status IN ('pending', 'processing')`,
 } as const;
 
 /** 入站先落库再处理；以（队列, 平台事件 ID）为主键去重，重启后依然有效。 */
@@ -75,6 +79,14 @@ export class Inbox implements InboxPort {
 
   openCount(conversationKey: string): number {
     return this.db.get<{ n: number }>(SQL.openCount, conversationKey)!.n;
+  }
+
+  waiting(conversationKey: string, except: readonly string[]): { queue: string; eventId: string; payload: string }[] {
+    return this.db.all(SQL.waiting, conversationKey, JSON.stringify(except));
+  }
+
+  isOpen(queue: string, eventId: string): boolean {
+    return this.db.get(SQL.isOpen, queue, eventId) !== undefined;
   }
 
   private stamp(): number {

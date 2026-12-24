@@ -18,8 +18,8 @@ import { errorText } from '../util.js';
 
 export type InboundOutcome = 'done' | 'rejected';
 
-/** 换算过的入站事件：sentAt 是电脑的钟；没和平台对过钟的（unsure）发送时刻不可信，不带，只给平台自己写的那个（platformAt）。 */
-export type TimedEnvelope = InboundEnvelope & { unsure?: boolean; platformAt?: string };
+/** 换算过的入站事件：sentAt 是电脑的钟；没和平台对过钟的（unsure）发送时刻不可信，不带，只给平台自己写的那个（platformAt）。叫停的那句带上它作废了几条排着的（dropped）。 */
+export type TimedEnvelope = InboundEnvelope & { unsure?: boolean; platformAt?: string; dropped?: number };
 
 /** 对过一次钟管多久；问平台时间最多等多久（排在后面的话都等着它）。 */
 const CLOCK_FRESH_MS = 60_000;
@@ -31,6 +31,8 @@ export interface ChannelHubDeps {
   log(message: string): void;
   /** 处理一条已落库的入站事件（身份、准入、路由、命令），见 InboundProcessor。 */
   process(envelope: TimedEnvelope): Promise<InboundOutcome | { waitMs: number }>;
+  /** 整句就是叫停、说的人也有资格：不排队，排在它前面的作废。 */
+  urgent(envelope: InboundEnvelope): boolean;
   /** 这个会话攒得太多，这一条不收（记审计）。 */
   overflow(envelope: InboundEnvelope): void;
   /** 这张还没发过的卡片还要不要发（排着的时候可能已经在别处处理掉了）。 */
@@ -69,6 +71,10 @@ export class ChannelHub {
   /** 上次问平台时间是什么时候：不说时间的平台也只一分钟问一次。 */
   private readonly asked = new Map<ChannelProvider, number>();
   private sendingSince = 0;
+  /** 手上正在处理的那一条：已经交出去了，叫停作废不了它。 */
+  private handling: string | undefined;
+  /** 叫停的那几句各作废了几条。 */
+  private readonly dropped = new Map<string, number>();
 
   constructor(private readonly deps: ChannelHubDeps) {}
 
@@ -232,11 +238,23 @@ export class ChannelHub {
     const queue = inboxQueue(adapter.provider, adapter.account);
     const key = conversationKey(envelope.address);
     if (!inbox.accept(queue, envelope.eventId, key, JSON.stringify(envelope))) return;
+    if (this.deps.urgent(envelope)) this.clearFor(envelope, key);
     if (inbox.openCount(key) > this.limits.inboundWaitingMax) {
       inbox.finish(queue, envelope.eventId, 'rejected');
       return this.deps.overflow(envelope);
     }
     this.kick();
+  }
+
+  /** 叫停：同一个会话里在它之前说、还没处理的都作废，免得叫停以后再去开工。过后才补投来的叫停，不碰它之后说的。 */
+  private clearFor(stop: InboundEnvelope, key: string): void {
+    const { inbox } = this.deps.store;
+    const before = inbox.waiting(key, [stop.eventId, ...(this.handling ? [this.handling] : [])]).filter(({ payload }) => {
+      const { sentAt } = JSON.parse(payload) as InboundEnvelope;
+      return !sentAt || !stop.sentAt || Date.parse(sentAt) <= Date.parse(stop.sentAt);
+    });
+    for (const { queue, eventId } of before) inbox.finish(queue, eventId, 'rejected');
+    if (before.length > 0) this.dropped.set(stop.eventId, before.length);
   }
 
   /** 单个工作器按到达顺序处理，天然满足同一会话串行；处理出错的事件记为 rejected，不无限重试。 */
@@ -248,7 +266,12 @@ export class ChannelHub {
       let outcome: InboundOutcome = 'rejected';
       try {
         const envelope = await this.onPcClock(InboundEnvelope.parse(JSON.parse(item.payload)));
-        const result = await this.deps.process(envelope);
+        // 等平台时间的这一会儿，他叫停了
+        if (!this.deps.store.inbox.isOpen(item.queue, item.eventId)) continue;
+        this.handling = item.eventId;
+        const dropped = this.dropped.get(item.eventId);
+        const result = await this.deps.process(dropped ? { ...envelope, dropped } : envelope);
+        this.dropped.delete(item.eventId);
         if (typeof result === 'object') {
           if (this.stopped) return;
           this.deps.store.inbox.defer(item.queue, item.eventId, Math.min(result.waitMs, this.limits.inboxLeaseMs));
@@ -257,6 +280,8 @@ export class ChannelHub {
         outcome = result;
       } catch (error) {
         this.deps.log(`inbound ${item.queue} failed: ${errorText(error)}`);
+      } finally {
+        this.handling = undefined;
       }
       if (this.stopped) return; // 数据库可能已关闭；租约过期后下次启动重做
       this.deps.store.inbox.finish(item.queue, item.eventId, outcome);

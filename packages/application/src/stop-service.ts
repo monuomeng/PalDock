@@ -46,6 +46,9 @@ export function isStopIntent(text: string): boolean {
     });
 }
 
+/** 整句只说了叫停，没带别的话。 */
+export const onlyStops = (text: string): boolean => isStopIntent(text) && text.split(/[，,。.;；!！\n]+/).filter((part) => part.trim() !== '').length === 1;
+
 type Handled = { handled: false } | { handled: true; note: string };
 
 /** 一次叫停要等的：在哪个对话里说、叫停时还活着的 Run（等它们核实退出）、撤销了哪些审批。 */
