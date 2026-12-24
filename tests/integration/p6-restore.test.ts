@@ -3,7 +3,7 @@
  * 同一份数据走三遍：没换过时该跑的照常跑、该发的照常发；换回备份以后一样都不自动做；之后正常重启也还是不做，他点了才动。
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +13,8 @@ import { clearPersonalData, exportPersonalData, restoreNotice, voidAfterRestore 
 import { LocalService, type ServiceOptions } from '@paldock/local-service';
 import { IpcClient, createIpcPath, createToken } from '@paldock/platform';
 import { INDEX_PAUSE } from '@paldock/domain';
-import { openStore, type Store } from '@paldock/storage-sqlite';
+import { Database, migrate, MIGRATIONS, openStore, restoreBackup, unopenedRestoreAt, type Store } from '@paldock/storage-sqlite';
+import { RestoreGuard } from '../../apps/local-service/src/restore-guard.js';
 import { beforeRestore } from '../../packages/application/src/restore-cutoff.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
@@ -513,6 +514,112 @@ describe('从备份恢复以后', () => {
     await quit();
     await start();
     expect(await call('restore.notice', {})).toBeNull();
+  });
+
+  it('恢复一份旧版本的备份，断在哪一步，之后连着重启两次：旧的一样都不自己起来，说明卡最多一张，还退得回去', { timeout: 120_000 }, async () => {
+    await bindFeishu();
+    copyFileSync(db(), join(root, 'clean.db'));
+    const ids = await seed();
+    const name = 'manual-2026-12-22T02-00-00-000Z';
+    const stamp = '2026-12-23T10-00-00-000Z';
+    const source = join(dataRoot, 'backups', name);
+    mkdirSync(join(source, 'artifacts'), { recursive: true });
+    writeFileSync(join(source, 'artifacts', 'a.txt'), '旧的产物');
+    copyFileSync(db(), join(source, 'paldock.db'));
+    // 退回第 72 版：换进来以后还要升级，升级也是会断的一步
+    const old = new DatabaseSync(join(source, 'paldock.db'));
+    old.exec(`ALTER TABLE run_launches DROP COLUMN runtime_version; ALTER TABLE run_launches DROP COLUMN app_version; ALTER TABLE runs DROP COLUMN end_code; DELETE FROM schema_migrations WHERE version > 72`);
+    old.close();
+    // 现在用的这份：没有欠着的事，多一条备份以后才记的
+    copyFileSync(join(root, 'clean.db'), db());
+    await start();
+    await call('todo.add', { text: '备份以后才记的' });
+    await quit();
+
+    /** 断在这里时盘上是什么样：等于进程这时被结束。锁由下一个进程接过去，不拷。 */
+    const cuts: { at: string; dir: string }[] = [];
+    const cut = (at: string) => {
+      const dir = join(root, 'cuts', String(cuts.length));
+      for (const part of ['data', 'user']) cpSync(join(root, part), join(dir, part), { recursive: true, preserveTimestamps: true, filter: (from) => !/paldock\.(lock|db-shm)$/.test(from) });
+      cuts.push({ at, dir });
+    };
+    // 和服务启动时一样的次序：换文件、升级、作废
+    let moves = 0;
+    await restoreBackup(dataRoot, { backup: name, stamp }, {
+      rename: async (from, to) => {
+        cut(`第 ${++moves} 次改名之前`);
+        renameSync(from, to);
+      },
+    });
+    cut('换完了、还没打开');
+    const raw = Database.open(db());
+    const slow = MIGRATIONS.map((m) => ({ ...m, get sql() {
+      if (m.version > 72) cut(`升级前的备份做好了、正要升到第 ${m.version} 版`);
+      return m.sql;
+    } }));
+    await migrate(raw, { backupDir: join(dataRoot, 'backups'), migrations: slow });
+    raw.close();
+    cut('升完了、还没作废');
+    const swappedFrom = unopenedRestoreAt(dataRoot);
+    const store = await openStore(dataRoot);
+    let writes = 0;
+    const guard = new RestoreGuard(store, guardPath, dataRoot, (m) => logs.push(m), (path, text) => {
+      cut(`作废时第 ${++writes} 次写外面的编号之前`);
+      writeFileSync(path, text);
+    });
+    expect(guard.begin()).toBe(true);
+    guard.finish(() => {
+      voidAfterRestore(store, new Date(), store.restores.lastRecordAt(), swappedFrom);
+      cut('正在作废、还没提交');
+    });
+    cut('作废完了、服务还没起来');
+    store.close();
+    // 换下来的库；换进来的产物、库
+    expect(moves).toBe(3);
+    expect(writes).toBe(2);
+
+    const swapped: boolean[] = [];
+    for (const { at, dir } of cuts) {
+      for (const part of ['data', 'user']) {
+        rmSync(join(root, part), { recursive: true, force: true });
+        cpSync(join(dir, part), join(root, part), { recursive: true, preserveTimestamps: true });
+      }
+      // 拷一遍，修改时间会丢掉毫秒以下的；程序靠它认出库没变过，照着盘上现在的写回去
+      const attempt = join(dataRoot, 'upgrade-attempt.json');
+      if (existsSync(attempt)) {
+        const noted = JSON.parse(readFileSync(attempt, 'utf8')) as { mtimeMs: number };
+        const now = statSync(db()).mtimeMs;
+        expect(Math.abs(now - noted.mtimeMs), at).toBeLessThan(2);
+        writeFileSync(attempt, JSON.stringify({ ...noted, mtimeMs: now }));
+      }
+      const seqs: (number | null)[] = [];
+      for (const round of [1, 2]) {
+        await start();
+        await pause(300);
+        expect({ at, round, prompts: runtime.prompts, titles: titles(), started: existsSync(marker()) }).toEqual({ at, round, prompts: [], titles: [], started: false });
+        seqs.push((await call('restore.notice', {}))?.seq ?? null);
+        await quit();
+      }
+      // 第二次没有再作废一遍、再出一张
+      expect(seqs[1], at).toBe(seqs[0]);
+      swapped.push(seqs[0] !== null);
+      const before = join(dataRoot, 'backups', `before-restore-${stamp}`);
+      const mine = seqs[0] === null ? dataRoot : before;
+      expect(existsSync(before), at).toBe(seqs[0] !== null);
+      const his = new DatabaseSync(join(mine, 'paldock.db'), { readOnly: true });
+      expect(his.prepare(`SELECT title FROM todos WHERE title LIKE '备份以后%'`).all(), at).toHaveLength(1);
+      his.close();
+      await withStore((s) => expect(s.tasks.listSubtasks(ids.taskId).filter((x) => x.status === 'running' || x.status === 'queued'), at).toEqual([]));
+      expect(readdirSync(join(dataRoot, 'backups')).filter((f) => f.startsWith('paldock-v')).length, at).toBe(seqs[0] === null ? 0 : 1);
+    }
+    // 换文件换到一半的都换回来了，换完以后断的都算换过
+    expect(swapped).toEqual(cuts.map((_, i) => i >= moves));
+
+    // 最后这一份还能退回去：他原来的数据在，照样什么都不自己起来
+    await start({ restore: { backup: `before-restore-${stamp}`, stamp: '2026-12-23T11-00-00-000Z' } });
+    await pause(300);
+    quiet();
+    expect(JSON.stringify(await call('todo.board', {}))).toContain('备份以后才记的');
   });
 
   it('在这里从头开始：新库是空的，没有卡片；接着正常重启也没有', async () => {

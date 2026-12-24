@@ -3,7 +3,7 @@
  * 进程表是假的。没退干净就不续做，也不让别的任务在同一个目录里写；只有他点了才结束进程，认不出是谁的不结束。
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { voidAfterRestore, type OldRuns, type ProcessOps, type RunSupervisor } from '@paldock/application';
@@ -24,6 +24,7 @@ class CountingRuntime implements RuntimeAdapter {
   }
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
     (request.readOnly ? this.talks : this.started).push(request);
+    setImmediate(() => onEvent({ type: 'thread', threadId: request.threadId ?? `thr_${request.runId}` }));
     return { cancel: async () => onEvent({ type: 'interrupted' }), respondApproval: () => {}, ...(request.readOnly ? { dispose: async () => {} } : launch()) };
   }
   async checkTurn() {
@@ -305,6 +306,30 @@ describe('上次的执行器没退干净', () => {
     expect((await call('oldRun.list', {}))[0]).toMatchObject({ runId: ids.run, state: 'alive' });
     ps.table = [];
     await until(() => continues().includes(ids.run), '接着做');
+  });
+
+  it('续做刚起来又被强杀，连着两次：每次只起一个，接着最近的那一轮；没退干净的那次照样先锁着', async () => {
+    for (const round of [1, 2]) {
+      await start();
+      await until(() => runtime.started.length > 0, '续做');
+      await settle();
+      expect({ round, started: started(), continues: continues() }).toEqual({ round, started: [ids.a], continues: [store().runs.runDetails(ids.a, { messages: false }).at(-2)!.run.id] });
+      // 盘上这时的样子就是被强杀后留下的；锁由下一个进程接过去
+      const killed = join(root, `killed-${round}`);
+      cpSync(dataRoot, killed, { recursive: true, preserveTimestamps: true, filter: (from) => !/(paldock\.(lock|db-shm)|\.sock)$/.test(from) });
+      await quit();
+      dataRoot = killed;
+    }
+    const s = await openStore(dataRoot);
+    const last = s.runs.latestRun(ids.a)!;
+    s.runs.setPid(last.id, ROOT);
+    s.runs.setRootStartedAt(last.id, rootStart);
+    s.close();
+    ps.table = [proc(ROOT, 9, 0, 'claude.exe')];
+    await start();
+    await settle();
+    expect(runtime.started).toEqual([]);
+    expect(await call('oldRun.list', {})).toHaveLength(1);
   });
 
   it('锁着的时候他自己点了「重新开始」：排队等着，解开以后只起他要的那一个', async () => {
