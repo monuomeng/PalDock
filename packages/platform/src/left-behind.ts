@@ -1,4 +1,4 @@
-import type { ProcessInfo, TrackedProcess } from './process-snapshot.js';
+import { describe, type ProcessInfo, type TrackedProcess } from './process-snapshot.js';
 import { isInsideReal } from './paths.js';
 
 /**
@@ -27,16 +27,21 @@ export interface Surroundings {
   processes: readonly ProcessInfo[];
   /** 确定不是它留下的：PalDock 自己、它带起来的、托管着的。 */
   ours: ReadonlySet<number>;
+  /** 其中 PalDock 自己的父辈：旧执行器在里面的话，这个 PalDock 是它打开的。 */
+  above?: ReadonlySet<number>;
   /** 电脑最近一次开机的时刻（毫秒）。 */
   bootAt: number;
   windows: boolean;
-  workingDirs(pids: readonly number[]): Promise<ReadonlyMap<number, string>>;
+  /** 整个读不了为 null；只是某几个读不到的不在结果里。 */
+  workingDirs(pids: readonly number[]): Promise<ReadonlyMap<number, string> | null>;
 }
 
 /** gone 都没了；alive 认得出是它的；unclear 有来路不明、可能是它的。 */
 export interface LeftBehind {
   state: 'gone' | 'alive' | 'unclear';
   processes: TrackedProcess[];
+  /** 说不清、又点不出是哪几个进程时的原因。 */
+  why?: string;
 }
 
 /** macOS、Linux 上进程的创建时间只精确到秒，两次读出来还会差一秒。 */
@@ -80,6 +85,7 @@ export function ancestorsOf(pid: number, processes: readonly ProcessInfo[]): Set
  * - 来路不明：父进程号、进程组号对得上，但起得比最后一次看见它活着还晚（可能是它最后起的，也可能号已经给了别人）；Windows 上父进程已经不在、又是那次运行期间起来的（中间那一层先退了，查不到是谁的）；
  *   macOS、Linux 上自己另开一组、那次运行期间起来、工作目录在它干活的目录里的。
  * 电脑重启过的，进程号都重新排了，只认根进程本身。
+ * 该看的看不全（创建时间、工作目录读不到），或者旧执行器是 PalDock 自己的父辈：也算说不清，写明原因。
  */
 export async function findLeftBehind(run: OldRun, around: Surroundings): Promise<LeftBehind> {
   const { root } = run;
@@ -97,7 +103,9 @@ export async function findLeftBehind(run: OldRun, around: Surroundings): Promise
     if (seen) seen.seen = Math.max(seen.seen, rootSeen);
     else parents.push(self);
   }
-  const rebooted = around.bootAt > at(run.from) + BOOT_SLACK_MS;
+  // 开机时刻是按现在的钟倒推的，钟往前拨过也会显得比运行开始还晚：有进程比「开机」还早，或者「开机」以后还看见过它，就不是重启
+  const clockMoved = () => around.processes.some((p) => p.startedAt !== null && at(p.startedAt) < around.bootAt - BOOT_SLACK_MS) || parents.some((k) => k.seen > around.bootAt + BOOT_SLACK_MS);
+  const rebooted = around.bootAt > at(run.from) + BOOT_SLACK_MS && !clockMoved();
   const from = at(run.from) - SLACK_MS;
   const until = run.until === null ? Infinity : at(run.until);
   const inTime = (p: Started) => at(p.startedAt) >= from && at(p.startedAt) <= until;
@@ -109,7 +117,11 @@ export async function findLeftBehind(run: OldRun, around: Surroundings): Promise
     parents.push({ pid: p.pid, startedAt: p.startedAt, seen: Infinity });
   };
   for (const p of started) if (parents.some((k) => isSame(k, p))) take(alive, p);
-  if (rebooted) return { state: alive.length > 0 ? 'alive' : 'gone', processes: alive };
+  if (rebooted && alive.length === 0) return { state: 'gone', processes: [] };
+  const why: string[] = [];
+  // 上面 started 里没有自己人，父辈要另外看；不列进去，免得他点一下把 PalDock 也结束了
+  const opener = around.processes.find((p): p is Started => p.startedAt !== null && !!around.above?.has(p.pid) && parents.some((k) => isSame(k, { pid: p.pid, startedAt: p.startedAt! })));
+  if (opener) why.push(`现在这个 PalDock 就是从上次的执行器里打开的（${opener.name}，PID ${opener.pid}）`);
 
   // 没记下根进程的创建时间：同一个号的进程说不准是不是它
   const nameless = root.pid !== null && root.startedAt === null ? started.find((p) => p.pid === root.pid && at(p.startedAt) >= from) : undefined;
@@ -155,9 +167,13 @@ export async function findLeftBehind(run: OldRun, around: Surroundings): Promise
     unclear.push(...rest.filter(orphan).map(toTracked));
   } else if (rest.length > 0) {
     const dirs = await around.workingDirs(rest.map((p) => p.pid));
-    unclear.push(...rest.filter((p) => dirs.has(p.pid) && isInsideReal(run.dir, dirs.get(p.pid)!)).map(toTracked));
+    if (dirs) unclear.push(...rest.filter((p) => dirs.has(p.pid) && isInsideReal(run.dir, dirs.get(p.pid)!)).map(toTracked));
+    else why.push('读不到别的进程在哪个目录里干活');
   }
+  const hidden = around.processes.filter((p) => p.startedAt === null && !around.ours.has(p.pid) && (parents.some((k) => k.pid === p.ppid) || (!around.windows && root.pid !== null && p.pgid === root.pid)));
+  if (hidden.length > 0) why.push(`读不到是什么时候起的：${describe(hidden)}`);
   // 认得出的在，就先按认得出的说；它们都结束了再看来路不明的
   if (alive.length > 0) return { state: 'alive', processes: alive };
-  return unclear.length > 0 ? { state: 'unclear', processes: unclear } : { state: 'gone', processes: [] };
+  if (unclear.length > 0) return { state: 'unclear', processes: unclear };
+  return why.length > 0 ? { state: 'unclear', processes: [], why: why.join('；') } : { state: 'gone', processes: [] };
 }

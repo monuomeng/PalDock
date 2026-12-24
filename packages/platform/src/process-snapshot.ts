@@ -191,8 +191,11 @@ export function listProcesses(timeoutMs = 5_000): Promise<ProcessList> {
   });
 }
 
-/** 这些进程的工作目录（macOS、Linux）；读不到的不在结果里。Windows 上没有不带权限的办法，一律空的。 */
-export function workingDirs(pids: readonly number[]): Promise<Map<number, string>> {
+/**
+ * 这些进程的工作目录（macOS、Linux）；读不到的（刚退出、别的用户的）不在结果里。Windows 上没有不带权限的办法，一律空的。
+ * 连自己的都读不到，是 lsof 没跑成，返回 null：不能当成「都不在那个目录里」。
+ */
+export function workingDirs(pids: readonly number[]): Promise<Map<number, string> | null> {
   const dirs = new Map<number, string>();
   if (process.platform === 'win32' || pids.length === 0) return Promise.resolve(dirs);
   if (process.platform === 'linux') {
@@ -207,13 +210,13 @@ export function workingDirs(pids: readonly number[]): Promise<Map<number, string
   }
   return new Promise((resolve) => {
     // 有一个进程已经退出时 lsof 也返回非零，读得到的照样用
-    execFile('lsof', ['-a', '-d', 'cwd', '-Fpn', '-p', pids.join(',')], { timeout: 5_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (_error, stdout) => {
+    execFile('lsof', ['-a', '-d', 'cwd', '-Fpn', '-p', [process.pid, ...pids].join(',')], { timeout: 5_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (_error, stdout) => {
       let pid = 0;
       for (const line of stdout.split('\n')) {
         if (line.startsWith('p')) pid = Number(line.slice(1));
         else if (line.startsWith('n') && pid) dirs.set(pid, line.slice(1));
       }
-      resolve(dirs);
+      resolve(dirs.has(process.pid) ? dirs : null);
     });
   });
 }
