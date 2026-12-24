@@ -55,6 +55,9 @@ interface FoundEvent {
   taskId: string;
   carry?: 'team_finish' | 'host_progress';
 }
+/** 攒着的话一轮最多合几句、合计多少字（唤醒提示词第一层太长会整层丢掉）。 */
+const JOIN_MAX = 10;
+const JOIN_CHARS = 6000;
 /** 评估开关后（监督线程 2026-12-10，第二次探针协调助手每次进度都重读文件）：进度唤醒只更新进度。 */
 const PROGRESS_ONLY = '只更新进度，不用读文件核对。';
 /** 决定 83（评估开关后面）：只读角色的命令交协调助手判时，唤醒里只给这一类加的一句（钉住）。 */
@@ -169,6 +172,8 @@ export class CoordinatorService {
   private readonly memoryWaitMs: number;
   /** 正在跑的那一轮带着哪几条攒下的进度（唤醒编号 → 那几条的编号）：跑成了才记成带过，服务重启就当没带。 */
   private readonly carrying = new Map<number, number[]>();
+  /** 合在一轮里的几句话（lean_rounds）：开轮的那次唤醒 → 前几句的唤醒。 */
+  private readonly joined = new Map<number, number[]>();
   /** 每个主会话上次用的工作模式（团队 / 单人和隔离方式）；变了就新开会话，换一套角色说明。 */
   private readonly lastMode = new Map<string, string>();
   private readonly batch: MicroBatch<string>;
@@ -984,10 +989,10 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
           // 任务事件唤醒在等频率间隔：不挡你的消息，先处理排在后面的用户消息
           this.retryAt(sessionId, gate);
           const message = coordinator.nextPendingWake(sessionId, 'user_message');
-          return message ? this.startWake(session, message) : undefined;
+          return message ? this.startWake(session, this.joinMessages(session, message)) : undefined;
         }
       }
-      return this.startWake(session, this.mergeProgress(wake));
+      return this.startWake(session, this.joinMessages(session, this.mergeProgress(wake)));
     }
   }
 
@@ -1006,6 +1011,35 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     this.deps.publish(later.flatMap((w) => coordinator.setWake(w.id, 'dropped', { note }).events));
     const latest = later.at(-1)!.summary.slice(PROGRESS_WAKE_MARK.length);
     return { ...wake, summary: `${PROGRESS_WAKE_MARK}（这段时间同一任务共有 ${later.length + 1} 条进度，这是最新的一条）${latest}` };
+  }
+
+  /**
+   * 攒着的几句话合成一轮（lean_rounds，评估开关后面）：协调助手忙的时候你连着说的几句，一起交给最后那句的那一轮，原话按先后全带上。
+   * 用最后那句的唤醒开轮：核对「你这一轮说的」、计划的原话出处都按它算，前几句照旧算规划期间的补充。
+   * 只合你本人直接说的、没有绑卡片、没有带任务、不是在答审批或问题的话；个人空间不合（记待办、改偏好要逐句核对原话）。
+   * 前几句一直留在待处理里，这一轮跑成了才一起标完成：没跑成、服务重启，它们照样在。
+   */
+  private joinMessages(session: MainSessionRecord, wake: WakeRecord): WakeRecord {
+    const { store } = this;
+    if (!evalOn('lean_rounds') || session.lane !== 'chat' || store.tasks.getWorkspace(session.workspaceId)?.kind === 'personal') return wake;
+    const batch: WakeRecord[] = [];
+    let chars = 0;
+    let channel: ChannelProvider | null | undefined;
+    for (const { id } of [wake, ...store.coordinator.pendingWakes(session.sessionId).filter((w) => w.id > wake.id)]) {
+      const next = store.coordinator.getWake(id)!;
+      const message = next.trigger === 'user_message' && next.messageId !== null ? store.messages.get(next.messageId) : undefined;
+      // 摘要和原话一字不差：没有绑卡片、没有带「关于任务」这些
+      if (!isOwnWords(store, session.sessionId, message) || message.body !== next.summary || this.deps.questionContext?.(session.sessionId, message.id)) break;
+      if (channel !== undefined && message.channel !== channel) break;
+      channel = message.channel;
+      chars += message.body.length;
+      if (batch.length > 0 && (batch.length >= JOIN_MAX || chars > JOIN_CHARS)) break;
+      batch.push(next);
+    }
+    const last = batch.at(-1);
+    if (!last || batch.length === 1) return wake;
+    this.joined.set(last.id, batch.slice(0, -1).map((w) => w.id));
+    return { ...last, summary: `（你忙的时候他连着说了 ${batch.length} 句，按先后；后面的可能在改前面的，一起处理、一次回复）\n${batch.map((w, i) => `${i + 1}. ${w.summary}`).join('\n')}` };
   }
 
   /** 任务事件唤醒能不能现在跑：可以返回 'go'，今天已满返回 'drop'（并通知你一次），太快返回要等的毫秒数。 */
@@ -1250,7 +1284,9 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    */
   stopRound(wakeId: number): 'stopped' | 'ended' | 'queued' {
     const { coordinator } = this.store;
-    const wake = coordinator.getWake(wakeId);
+    // 合在一轮里的那几句：叫停的就是那一轮
+    const main = [...this.joined].find(([, ids]) => ids.includes(wakeId))?.[0];
+    const wake = coordinator.getWake(main ?? wakeId);
     if (wake?.status === 'pending') return 'queued';
     if (wake?.status !== 'running') return 'ended';
     const session = coordinator.getMainSession(wake.sessionId);
@@ -1265,6 +1301,8 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const { coordinator } = this.store;
     const carried = this.carrying.get(wake.id) ?? [];
     this.carrying.delete(wake.id);
+    const joined = this.joined.get(wake.id) ?? [];
+    this.joined.delete(wake.id);
     // 续不上原生会话、放回队列重试的不算这一轮结束
     if (!isResumeFailure(reason)) this.deps.roundEnded?.(wake);
     if (status === 'succeeded') {
@@ -1272,6 +1310,8 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
         this.store.transaction(() => [
           ...coordinator.setWake(wake.id, 'done').events,
           ...carried.flatMap((id) => coordinator.setWake(id, 'dropped', { note: `已带给唤醒 #${wake.id}` }).events),
+          // 这期间被宿主处理掉（叫停之类）的不再动
+          ...joined.filter((id) => coordinator.getWake(id)?.status === 'pending').flatMap((id) => coordinator.setWake(id, 'done', { note: `和后面几句一起在唤醒 #${wake.id} 处理了` }).events),
         ]),
       );
     }

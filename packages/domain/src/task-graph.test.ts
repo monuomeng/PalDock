@@ -1,7 +1,7 @@
 import { SUBTASK_STATUSES, TASK_STATUSES, type GraphNode, type PlanNodeInput, type SubtaskStatus } from '@paldock/contracts';
 import { describe, expect, it } from 'vitest';
 import { subtaskMachine, taskMachine } from './state-machine.js';
-import { graphStep, pathProblem, planDiff, taskPath, taskStatusOf, upstreamBlockReason, validatePlan } from './task-graph.js';
+import { graphStep, pathProblem, planDiff, taskPath, taskStatusOf, upstreamBlockReason, validatePlan, worthKickoff } from './task-graph.js';
 
 const ROLES = new Set(['developer', 'tester', 'docs']);
 const node = (key: string, dependsOn: string[] = [], extra: Partial<PlanNodeInput> = {}): PlanNodeInput => ({
@@ -12,6 +12,17 @@ const node = (key: string, dependsOn: string[] = [], extra: Partial<PlanNodeInpu
   paths: [],
   dependsOn,
   ...extra,
+});
+
+describe('worthKickoff', () => {
+  const n = (paths: string[], dependsOn: string[] = []) => ({ paths, dependsOn });
+  it('一步的、互不依赖且路径不重叠的不开；有依赖、没写路径、路径重叠或看不出范围的照旧开', () => {
+    expect(worthKickoff([n([])])).toBe(false);
+    expect(worthKickoff([n(['src/a']), n(['src/ab', 'docs/x.md'])])).toBe(false);
+    expect(worthKickoff([n(['src/a']), n(['src/b'], ['x'])])).toBe(true);
+    expect(worthKickoff([n(['src/a']), n([])])).toBe(true);
+    for (const other of ['src/a/b.ts', 'SRC\\A', './src//a/', 'src/*.ts', '**/a', '.', 'src', 'docs/../src/a', '..\\x']) expect(worthKickoff([n(['src/a']), n([other])]), other).toBe(true);
+  });
 });
 
 describe('validatePlan', () => {

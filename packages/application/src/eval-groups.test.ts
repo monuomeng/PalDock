@@ -65,6 +65,7 @@ function diff(on: Record<string, string>, off: Record<string, string>): Record<s
 /** 只开一组时和全关的差别：每处多了、少了的行（写行首，够认出是哪一句）。没列出的地方必须逐字相同。 */
 const COORDINATOR_D0 = { added: ['- 你只读：可以看项目里的代码和文档、运行不改文件的命令', '- 只读的事你自己做完直接回答，不出计划'], removed: ['- 你只读：可以看项目里的代码和文档，不修改、不提交任何文件。', '- 要动手的事用 propose_plan 拆成子任务'] };
 const USER_ACTION_LINE = { added: ['- 只有用户能做的事（在他那边跑查询或命令、提供文件或数据、登录某个系统）用 request_user_action'], removed: [] };
+const LIGHTEST = { added: ['- 选能做成这件事的最轻的做法'], removed: [] };
 const OWN_COPY = '这一轮的工作目录是你自己的副本，所有命令都在这里跑';
 const FOREGROUND = '命令和测试在前台跑完再看结果，不要放到后台再等输出。';
 const CHECK_RULE = { added: ['核对时先读文件、跑项目里现成的测试命令'], removed: [] };
@@ -105,6 +106,7 @@ const EXPECTED: Record<EvalGroup, Record<string, { added: string[]; removed: str
   host_progress: {},
   // 只改主对话什么时候换新会话、换新时带什么
   context_budget: {},
+  lean_rounds: { coordinator: LIGHTEST, coordinatorClaude: LIGHTEST },
   handoff_card: Object.fromEntries([
     ['tools:coordinator', tool('read_evidence')],
     ...SPECIALISTS.map((r) => [`tools:${r}`, { added: ['read_evidence', 'submit_result.unresolved'], removed: [] }]),
@@ -131,7 +133,7 @@ describe('评估开关按组拆开', () => {
 
   it('全开（PALDOCK_COORDINATOR_EVAL=1）：说明和工具表和评估开关补丁里 prompt-pins 钉的一样；@ 的两句和拆之前开关开着时一样', () => {
     setCoordinatorEval(true);
-    // 全开不含原型组（review_copy、host_progress、handoff_card、context_budget 只能按名字开）
+    // 全开不含原型组（review_copy、host_progress、handoff_card、context_budget、lean_rounds 只能按名字开）
     expect([...evalGroups()]).toEqual(EVAL_GROUPS.filter((g) => !PROTOTYPE_GROUPS.has(g)));
     const hashes = {
       coordinator: sha(coordinatorInstructions(project)),

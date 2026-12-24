@@ -13,10 +13,11 @@ import {
   type StorePort,
   type SubtaskRecord,
 } from '@paldock/contracts';
-import { headline, isSimplePlan, runMachine, taskMachine, taskRef } from '@paldock/domain';
+import { headline, isSimplePlan, worthKickoff, runMachine, taskMachine, taskRef } from '@paldock/domain';
 import { awakeTimeout, type AwakeTimer } from '@paldock/platform';
 import { memberOfDispatch, REVIEWER_ROLE } from './members.js';
 import { kickoffAnswerPrompt, kickoffBriefText, kickoffPrompt, kickoffWorkBlock } from './prompts.js';
+import { evalOn } from './coordinator-eval.js';
 import { basisOf, MAX_REQUIREMENT } from './requirements.js';
 import type { RunPlan } from './run-supervisor.js';
 import { HOST_SOURCE } from './stop-service.js';
@@ -82,7 +83,10 @@ export class KickoffService {
     const task = store.tasks.getTask(plan.taskId);
     const settings = task && store.projectSettings.get(task.workspaceId);
     if (!task || !settings?.kickoff || settings.mode === 'solo' || created.length === 0) return false;
-    if (isSimplePlan(store.plans.nodes(plan.id), wasDraft)) return false;
+    const nodes = store.plans.nodes(plan.id);
+    if (isSimplePlan(nodes, wasDraft)) return false;
+    // 一步的、各干各的计划不值得开会（开会加作答是最贵的一段之一）；第一版才看，改计划照旧开
+    if (evalOn('lean_rounds') && wasDraft && !worthKickoff(nodes)) return false;
     const members = firstNodeOfEachRole(created.filter((s) => s.role !== REVIEWER_ROLE));
     if (members.length === 0) return false;
     const { record, events } = store.kickoffs.create({ taskId: task.id, planId: plan.id, held: created.map((s) => s.id), members });

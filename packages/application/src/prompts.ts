@@ -1,5 +1,5 @@
 import { evalGroupOn, type EvalGroupsInput, type ProjectAgentSettings, type TaskGrantScope } from '@paldock/contracts';
-import { evalGroups } from './coordinator-eval.js';
+import { evalGroups, evalOn } from './coordinator-eval.js';
 /**
  * 发给执行器的提示词模板。只传目标、下一步指令和工作目录说明，不传整段聊天记录（02「助手间编排」）。
  */
@@ -199,6 +199,10 @@ const EVAL_USER_ACTION_RULE =
 const EVAL_CLAUDE_COMMAND_RULE =
   '- 看项目先用读文件、列目录、搜内容的工具（Read、Glob、Grep）；要跑命令时一条命令只做一件事，不用管道、重定向、通配符和命令替换。这样的只读命令 PalDock 能直接放行，别的写法都要先问用户。';
 
+/** 用最轻的做法（AR-4，lean_rounds，评估开关后面）：步骤越多轮数越多，审阅由宿主照旧安排，不能省。 */
+const EVAL_LIGHTEST_RULE =
+  '- 选能做成这件事的最轻的做法：自己能答的直接答；一个助手做得完的只出一个步骤（改代码顺手补测试、更新说明都算同一步，不要另拆）；只有要不同角色、或互不相干能同时做的，才拆成多步，并给每一步写清相关路径。提计划时用半句话说明为什么拆。每一步做完 PalDock 都会安排审阅，不用为审阅单列步骤。';
+
 /** 协调助手的规则：按评估开关取（关着时和开关出现之前逐字相同）；executor 是这个项目协调助手用的执行器。 */
 const coordinatorRules = (groups: EvalGroupsInput = evalGroups(), executor?: string): string => {
   const research = evalGroupOn(groups, 'self_research');
@@ -255,7 +259,8 @@ export function withRolePrompt(instructions: string, parts?: RolePromptDraft | n
 
 /** 协调助手的角色说明：只在新开原生会话时发一次（RunPlan.instructions），续用时不再重发。executor：协调助手用的执行器（不知道时不给）。 */
 export function coordinatorInstructions(project: { name: string; rootPath: string }, profile?: string | null, executor?: string): string {
-  return withProfile(`${coordinatorRules(evalGroups(), executor)}\n项目：${project.name}（${project.rootPath}）`, profile);
+  const lightest = evalOn('lean_rounds') ? `\n${EVAL_LIGHTEST_RULE}` : '';
+  return withProfile(`${coordinatorRules(evalGroups(), executor)}${lightest}\n项目：${project.name}（${project.rootPath}）`, profile);
 }
 
 /** 主对话协调助手实际用的说明：项目是单人模式时换成单人助手的说明。 */

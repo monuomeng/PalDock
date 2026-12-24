@@ -19,6 +19,7 @@ import {
   RunSupervisor,
   TaskGraphScheduler,
   TaskService,
+  setEvalGroups,
 } from '@paldock/application';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalDecision, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -232,7 +233,7 @@ afterEach(async () => {
   behavior = {};
 });
 
-type NodeArg = { key: string; role?: string; dependsOn?: string[]; goal?: string };
+type NodeArg = { key: string; paths?: string[]; role?: string; dependsOn?: string[]; goal?: string };
 const nodesOf = (list: NodeArg[]) => list.map((n) => ({ role: 'developer', title: n.key, goal: n.goal ?? `做 ${n.key}`, paths: [], dependsOn: n.dependsOn ?? [], ...n }));
 const propose = async (list: NodeArg[], taskId?: string) => (await plans.propose(proposerRunId, { title: '记住我', goal: '加记住我', nodes: nodesOf(list), ...(taskId ? { taskId } : {}) })).plan;
 const confirm = async (list: NodeArg[], taskId?: string) => {
@@ -399,6 +400,24 @@ describe('AU-13 开工会', () => {
     settings({ mode: 'solo' });
     await plans.confirm(pending.id, store.plans.getPlan(pending.id)!.version);
     expect(store.kickoffs.latestOfTask(pending.taskId)).toBeUndefined();
+  });
+
+  it('lean_rounds 开着（评估开关后面）：各步互不依赖、路径不重叠的计划不开会；有先后的照旧开', async () => {
+    await setup();
+    setEvalGroups(['lean_rounds']);
+    try {
+      const apart = await confirm([{ key: 'dev', paths: ['src'] }, { key: 'doc', role: 'docs', paths: ['docs'] }]);
+      expect(kickoffOf(apart.taskId)).toBeUndefined();
+      const chained = await confirm(TWO_ROLES);
+      expect(kickoffOf(chained.taskId)).toBeDefined();
+      // 不开会的那份直接开工；开会的那几轮等到结束
+      await started('dev');
+      await started('doc');
+      await until(() => runs.filter((r) => r.kickoff), (rounds) => rounds.length === 2 && rounds.every((r) => r.ended), '开会的两轮结束');
+      await statusOf(chained.taskId, 'started');
+    } finally {
+      setEvalGroups([]);
+    }
   });
 
   it('成员没交 / 失败 / 超时：不卡住开工，开工会上写明谁没问上；开会那一轮要的权限一律拒绝', async () => {

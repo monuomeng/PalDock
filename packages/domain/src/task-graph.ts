@@ -189,3 +189,22 @@ export function planDiff<N extends PlanNodeInput & { executor?: string | null; c
 export function isSimplePlan(nodes: readonly { checkCommand: unknown }[], taskIsDraft: boolean): boolean {
   return taskIsDraft && nodes.length === 1 && !nodes[0]!.checkCommand;
 }
+
+/** 路径按目录比：统一斜杠和大小写，通配符从它所在的那一级起都算；空、「.」是整个项目。 */
+const scopeOf = (path: string): string[] => {
+  const parts = path.replace(/\\/g, '/').toLowerCase().split('/').filter((p) => p !== '' && p !== '.');
+  const glob = parts.findIndex((p) => /[*?[{]/.test(p));
+  return glob === -1 ? parts : parts.slice(0, glob);
+};
+const scopesMeet = (a: readonly string[], b: readonly string[]): boolean => a.slice(0, b.length).every((p, i) => p === b[i]);
+
+/**
+ * 这份计划要不要开开工会（lean_rounds，评估开关后面）：只有一个步骤的不开；各步骤互不依赖、都写了相关路径、路径互不重叠的也不开。
+ * 往上走的路径（..）看不出范围，算重叠。不开会的成员有疑问照旧用 ask_coordinator。
+ */
+export function worthKickoff(nodes: readonly { paths: readonly string[]; dependsOn: readonly string[] }[]): boolean {
+  if (nodes.length <= 1) return false;
+  if (nodes.some((n) => n.dependsOn.length > 0 || n.paths.length === 0 || n.paths.some((p) => /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(p)))) return true;
+  const scopes = nodes.map((n) => n.paths.map(scopeOf));
+  return scopes.some((mine, i) => scopes.slice(i + 1).some((other) => mine.some((a) => other.some((b) => scopesMeet(a, b)))));
+}
