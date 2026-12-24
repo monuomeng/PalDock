@@ -266,6 +266,9 @@ export class RecoveryService {
     );
     const prompt = resume ? (resumeWith ?? resumePrompt(subtask.goal)) : this.deps.scheduler.promptFor(store.tasks.getSubtask(subtask.id)!);
     this.deps.supervisor.enqueue(subtask.id, { prompt, ...(resume ?? {}), ...(resumeWith ? { continues: true } : {}), origin: 'restart' });
+    // 任务到上限停着的（run_limits）：派不出去，又交回给你了
+    const now = store.tasks.getSubtask(subtask.id);
+    if (now?.status === 'blocked') return this.record('queued', subtask.id, '没有续做', now.statusReason);
     this.record('queued', subtask.id, outcome);
   }
 

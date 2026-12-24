@@ -1005,7 +1005,7 @@ export class RunSupervisor {
   }
 
   /**
-   * 到上限：先记下（之后不再派工，重启也认），再停正在跑的、收回排着的，在对话里说做到哪。
+   * 到上限：先记下（之后不再派工，重启也认），再收回排着的、停正在跑的，在对话里说做到哪。
    * 停一轮和叫停同一套（拦审批、中断、看门狗、核实整棵进程树退出）；已经做完在取证的让它交付，之后的审阅、下游由 overLimit 挡住。
    */
   private stopAtLimit(task: TaskRecord, hits: string): void {
@@ -1015,15 +1015,13 @@ export class RunSupervisor {
     markLimit(store, task.id, 'stop', hits);
     this.deps.log(`task ${task.id} 到了上限：${hits}`);
     const waiting = this.queue.filter((q) => q.taskId === task.id && !q.plan.reply && !q.plan.kickoff);
-    for (const q of waiting) {
-      this.queue.splice(this.queue.indexOf(q), 1);
-      this.handBack(q.subtaskId, reason);
-    }
+    for (const q of waiting) this.queue.splice(this.queue.indexOf(q), 1);
     for (const live of this.live.values()) {
       if (live.task.id !== task.id || live.reply || live.cancelRequested || runMachine.isTerminal(live.run.status)) continue;
       live.limited = reason;
       this.cancel(live.subtask.id, 'limit_reached');
     }
+    for (const q of waiting) this.handBack(q.subtaskId, reason);
     this.deps.onLimitReached?.(task.id, note);
   }
 

@@ -46,7 +46,8 @@ export const taskMachine = defineMachine<TaskStatus>('task', {
  */
 export const subtaskMachine = defineMachine<SubtaskStatus>('subtask', {
   draft: ['queued', 'cancelled'],
-  queued: ['running', 'waiting_dependency', 'cancelled'],
+  // queued → blocked：任务到上限，排着还没开的交回给你（run_limits）
+  queued: ['running', 'waiting_dependency', 'blocked', 'cancelled'],
   running: ['waiting_approval', 'blocked', 'review', 'failed', 'cancelled'],
   waiting_approval: ['running', 'failed', 'cancelled'],
   waiting_dependency: ['queued', 'blocked', 'cancelled'],

@@ -17,6 +17,8 @@ interface FakeRun {
   request: RunStartRequest;
   title: string;
   ended: boolean;
+  /** 叫它停也没反应，直到被杀。 */
+  stuck: boolean;
   steered: string[];
   /** 来问过的请求编号。 */
   asked: string[];
@@ -52,6 +54,7 @@ class FakeRuntime implements RuntimeAdapter {
       request,
       title,
       ended: false,
+      stuck: false,
       steered: [],
       asked: [],
       emit: onEvent,
@@ -77,7 +80,7 @@ class FakeRuntime implements RuntimeAdapter {
     setImmediate(begin);
     return {
       cancel: async () => {
-        if (run.ended) return;
+        if (run.ended || run.stuck) return;
         run.ended = true;
         onEvent({ type: 'interrupted' });
       },
@@ -312,6 +315,39 @@ describe('任务到上限就停', () => {
     await idle();
     expect(teamRuns()).toBe(before);
     expect(node(taskId, 'a').status).toBe('blocked');
+  });
+
+  it('正停着、执行器还没退就断了：重启时推一次队列，这一步和排在后面的都不开；你点了恢复才接着做', async () => {
+    await setup(['run_limits'], { taskMaxTokens: 1000, maxRunsPerTask: 1 });
+    const taskId = await confirmPlan([{ key: 'a' }, { key: 'b' }]);
+    const a = await started('a');
+    a.stuck = true;
+    a.spend(1500);
+    await until(() => said(taskId), (m) => m.length === 1, '说到上限了');
+    expect((await reaches(taskId, 'b', 'blocked')).statusReason).toContain(LIMIT_REACHED);
+    expect(store.runs.latestRun(node(taskId, 'a').id)!.status).toBe('running');
+    await restart();
+    await idle();
+    await restart();
+    await idle();
+    expect(teamRuns()).toBe(1);
+    expect([node(taskId, 'a').status, node(taskId, 'b').status]).toEqual(['blocked', 'blocked']);
+    const blocked = node(taskId, 'a');
+    tasks.recover(blocked.id, blocked.version, 'resume');
+    await started('a', 2);
+  });
+
+  it('到上限停下的那一轮，工具令牌照旧作废', async () => {
+    await setup(['run_limits'], { taskMaxTokens: 1000 });
+    const taskId = await confirmPlan([{ key: 'a' }]);
+    const a = await started('a');
+    const token = a.request.mcpServer!.env.PALDOCK_MCP_TOKEN!;
+    expect(gateway.authenticate(token)).toBeDefined();
+    a.spend(1500);
+    await reaches(taskId, 'a', 'blocked');
+    await until(() => supervisor.isActive(node(taskId, 'a').id), (busy) => !busy, '收尾');
+    expect(store.runs.latestRun(node(taskId, 'a').id)!.endCode).toBe('limit_reached');
+    expect(gateway.authenticate(token)).toBeUndefined();
   });
 
   it('组关着：不看用量，不停也不说，页面上没有这几种状态', async () => {
