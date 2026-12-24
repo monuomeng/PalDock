@@ -20,7 +20,7 @@ import type { FocusView } from './focus.js';
 import type { ModelOption } from './runtime.js';
 import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
 import type { ProjectGrant } from './grants.js';
-import { ApprovalStrictness, RoleIsolation, WorkMode, type ProjectAssistantsView, type ProjectSetupView, type ServiceDiagnostics, type SettingsPreview } from './project-settings.js';
+import { ApprovalStrictness, RoleIsolation, WorkMode, type DiskUse, type ProjectAssistantsView, type ProjectSetupView, type ServiceDiagnostics, type SettingsPreview } from './project-settings.js';
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
 import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
@@ -83,6 +83,8 @@ export const CommandArgs = {
   'service.status': z.object({}),
   /** 设置首页「高级 → 诊断」（AU-07）：数据目录、日志目录、备份几份。只读。 */
   'service.diagnostics': z.object({}),
+  /** 数据目录各项占多少（P6-04）：要一个个文件看过去，点了才算。只读。 */
+  'service.diskUse': z.object({}),
   /** 每个代码项目的授权（设置首页「谁替我批」，AU-07）。只读。 */
   'project.grants': z.object({}),
   /** 这次启动时恢复了哪些 P3 的中间状态。 */
@@ -495,6 +497,7 @@ export interface BackupResult {
 export interface CommandResults {
   'service.status': { version: string; /** 数据库迁移到第几版。 */ dbVersion: number; startedAt: string; interruptedRuns: number; runtime: string; dataRoot: string };
   'service.diagnostics': ServiceDiagnostics;
+  'service.diskUse': DiskUse;
   'project.grants': ProjectGrant[];
   'recovery.report': RecoveryItem[];
   'restore.notice': RestoreNotice | null;

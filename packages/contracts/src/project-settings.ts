@@ -148,3 +148,14 @@ export interface ServiceDiagnostics {
   backups: number;
   backupDir: string;
 }
+
+/** 数据目录里分开算的几项（P6-04）；other 是没归进前面几项的。 */
+export type DiskUsePart = 'database' | 'backups' | 'worktrees' | 'artifacts' | 'logs' | 'memory' | 'personal' | 'other';
+
+/** 数据目录各项占多少字节。unread 是没权限看、没算进去的有几处；free 是这个盘还空着多少，问不出来为 null。 */
+export interface DiskUse {
+  bytes: Record<DiskUsePart, number>;
+  unread: number;
+  free: number | null;
+  at: string;
+}

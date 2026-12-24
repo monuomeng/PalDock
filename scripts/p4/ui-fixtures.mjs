@@ -561,7 +561,7 @@ const proc = (id, kind, name, status, patch = {}) => ({
 });
 const viteOut = '  VITE v5.4.2  ready in 812 ms\n\n  ➜  Local:   http://localhost:5173/\n  ➜  Network: use --host to expose\n12:01:44 [vite] page reload src/App.tsx';
 const procs = {
-  web: proc('hp-web', 'service', '网页预览', 'running', { outcome: 'met', outcomeText: '存活满 10 秒，就绪检查通过', readyAt: live(94), recentOutput: viteOut, createdAt: at(18) }),
+  web: proc('hp-web', 'service', '网页预览', 'running', { outcome: 'met', outcomeText: '存活满 10 秒，就绪检查通过', readyAt: live(94), logWarnedAt: at(5), recentOutput: viteOut, createdAt: at(18) }),
   api: proc('hp-api', 'service', '接口服务', 'exited', {
     command: { executable: 'node', args: ['server/index.js'] }, readyCheck: { port: 8080 }, outcome: 'unmet', exitCode: 1, launchedAt: at(16), endedAt: at(15), createdAt: at(17),
     outcomeText: '启动后就退出了，退出码 1。最后几行输出：\nError: listen EADDRINUSE: address already in use :::8080', recentOutput: 'server starting on :8080\nError: listen EADDRINUSE: address already in use :::8080\n    at Server.setupListenHandle [as _listen2] (node:net:1872:16)',
@@ -772,6 +772,7 @@ export function withSettingsHome(f, { versionLow = false } = {}) {
   const grant = (w, i) => ({ workspaceId: w.id, access: i % 3 === 1 ? 'readonly' : 'project', approver: i % 2 === 1 ? 'me' : 'coordinator', network: i === 0 ? 'delegated' : 'off', externalMcp: i === 0 ? ['figma'] : [], version: 3 });
   f['project.grants'] = projects.map(grant);
   f['service.status'] = { ...f['service.status'], dataRoot: 'D:\\PalDockData' };
+  f['service.diskUse'] = { bytes: { database: 523 * 1024 * 1024, backups: 2.4 * 1024 * 1024 * 1024, worktrees: 890 * 1024 * 1024, artifacts: 41.5 * 1024 * 1024, logs: 812 * 1024, memory: 0, personal: 2048, other: 1.5 * 1024 * 1024 }, unread: 2, free: 118.4 * 1024 * 1024 * 1024, at: '2026-12-24T02:00:00.000Z' };
   f['service.diagnostics'] = { dataRoot: 'D:\\PalDockData', logDir: 'D:\\PalDockData\\logs', logRetentionDays: 14, backups: 2, backupDir: 'D:\\PalDockData\\backups' };
   const codex = versionLow
     ? { runtime: 'codex', available: false, version: '0.152.0', minimumVersion: '0.166.0', reason: 'Codex 0.152.0 版本过低，需要 0.166.0 或更高，请升级', executable: { path: 'C:\\Users\\me\\AppData\\Local\\Programs\\Codex\\resources\\codex.exe', source: 'configured' }, capabilities: {} }

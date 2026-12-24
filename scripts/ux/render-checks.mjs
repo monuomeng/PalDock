@@ -579,6 +579,17 @@ const awake = await page.evaluate(async () => {
   return { checked: !box.checked ? 'was-on' : 'was-off', seen };
 });
 check('设置里「长任务运行时不让电脑自动睡眠」默认开，点了关掉', awake.checked === 'was-on' && awake.seen[0] === false, JSON.stringify(awake));
+// 各项占多少（P6-04）：不点不算；点了从大到小列，没有的不写；页面重画后还在
+const diskBefore = await page.$eval('[data-e2e="disk-use"]', (e) => e.innerText.replace(/\s+/g, ' '));
+await page.click('[data-e2e="disk-use"] button');
+await page.waitForFunction(() => document.querySelector('[data-e2e="disk-use"]').innerText.includes('一共'));
+await goShown('#/settings?tier=advanced&r=disk');
+const diskAfter = await page.$eval('[data-e2e="disk-use"]', (e) => e.innerText.replace(/\s+/g, ' '));
+check(
+  '诊断里点「算一下」：各项占多少从大到小、空着多少、没算进去几处；重画后还在',
+  !diskBefore.includes('一共') && diskBefore.endsWith('算一下') && diskAfter.includes('一共 3.8 GB：备份 2.4 GB、工作目录 890 MB、数据库 523 MB、任务的产出 41.5 MB、其余 1.5 MB、日志 812 KB、个人空间 2 KB；这个盘还空着 118.4 GB；有 2 处没权限看，没算进去') && !diskAfter.includes('项目记忆') && diskAfter.endsWith('再算一次'),
+  JSON.stringify({ diskBefore, diskAfter }),
+);
 
 // 046 之前建的任务：原话后面说明开工后的话没记到任务上，给去对话的链接
 const oldNote = await page.evaluate(async () => {

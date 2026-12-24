@@ -4,6 +4,7 @@ import { brokenLinksIn, type Store } from '@paldock/storage-sqlite';
 import type { z } from 'zod';
 import { settingsPreview } from '@paldock/domain';
 import { diagnostics } from './diagnostics.js';
+import { diskUse } from './disk-use.js';
 import { acknowledgeRestore, restoreNotice, fitConversation, hostedView, mentionsForFrame, promptSettingsView, refreshPlan, requestRefresh, rolePromptView, saveRolePrompt } from '@paldock/application';
 
 /** 处理函数的返回类型由 contracts 的 CommandResults 约束；写入产生的事件由用例层直接广播。 */
@@ -29,6 +30,7 @@ export function createHandlers(
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),
+    'service.diskUse': () => diskUse(info.dataRoot),
     'project.grants': () => store.tasks.listWorkspaces().filter((w) => w.kind === 'project').map((w) => store.grants.project(w.id)),
     'recovery.report': () => recovery.report(),
     'oldRun.list': () => oldRuns.list(),

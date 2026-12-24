@@ -8,6 +8,8 @@ import type {
   SessionOverview,
   PairingRecord,
   CommandResultOf,
+  DiskUse,
+  DiskUsePart,
   WorkspaceRecord,
   ProjectGrant,
   ServiceDiagnostics,
@@ -16,7 +18,7 @@ import { settingsNav } from './prompts.js';
 import { backupList } from './backup-list.js';
 import { bridge, call, type BackupEntry, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
 import { field, h, revealButton, scrollTable, type Child } from '../dom.js';
-import { shortTime, time } from '../format.js';
+import { shortTime, sizeText, time } from '../format.js';
 import { projectLink, settingsLink } from '../router.js';
 import { modelLists } from './model-picker.js';
 import { approveBlock, block, disturbBlock, executorBlock, kv, opsBlock, type Act } from './settings-home.js';
@@ -175,10 +177,55 @@ function diagBlock(diag: ServiceDiagnostics | null, status: CommandResultOf<'ser
     ? [
         kv('日志', diag.logDir, ` · 保留 ${diag.logRetentionDays} 天 · `, revealButton(diag.logDir)),
         kv('数据目录', diag.dataRoot, status ? ` · 数据库第 ${status.dbVersion} 版` : '', ` · 升级前和手动的备份 ${diag.backups} 份`, ...(diag.backups > 0 ? [' · ', revealButton(diag.backupDir)] : [])),
+        diskUseRow(),
       ]
     : [h('p', { class: 'empty' }, '读不到。')];
   const service = status ? kv('本地服务', `在运行 · ${shortTime(status.startedAt)} 启动 · ${status.interruptedRuns > 0 ? `启动时发现 ${status.interruptedRuns} 个被打断的运行` : '没有被打断的运行'}`) : null;
   return block({ id: 'diag' }, '诊断', '出了问题时给我看的东西', ...rows, service);
+}
+
+const DISK_PARTS: readonly (readonly [part: DiskUsePart, label: string])[] = [
+  ['database', '数据库'],
+  ['backups', '备份'],
+  ['worktrees', '工作目录'],
+  ['artifacts', '任务的产出'],
+  ['logs', '日志'],
+  ['memory', '项目记忆'],
+  ['personal', '个人空间'],
+  ['other', '其余'],
+];
+
+/** 最近算的一次和正在算的那次：页面重画后接着用，不用再算。 */
+let diskUse: DiskUse | null = null;
+let countingDisk: Promise<DiskUse> | null = null;
+
+/** 各项占多少（P6-04）：要一个个文件看过去，点了才算；算着的时候别的照常能用。 */
+function diskUseRow(): HTMLElement {
+  const row = h('div', { 'data-e2e': 'disk-use' });
+  const paint = (state: 'idle' | 'counting' | 'failed') => {
+    const button = h('button', { type: 'button', class: 'link', disabled: state === 'counting', onclick: count }, state === 'counting' ? '在算…' : diskUse ? '再算一次' : '算一下');
+    row.replaceChildren(kv('占多少', state === 'failed' ? '没算出来。' : diskUse ? diskUseText(diskUse) : '数据库、备份、工作目录这些各占多少', ' · ', button));
+  };
+  const count = async () => {
+    paint('counting');
+    try {
+      diskUse = await (countingDisk ??= call('service.diskUse', {}));
+      paint('idle');
+    } catch {
+      paint('failed');
+    } finally {
+      countingDisk = null;
+    }
+  };
+  if (countingDisk) void count();
+  else paint('idle');
+  return row;
+}
+
+export function diskUseText({ bytes, unread, free, at }: DiskUse): string {
+  const total = Object.values(bytes).reduce((sum, n) => sum + n, 0);
+  const parts = DISK_PARTS.filter(([part]) => bytes[part] > 0).sort(([a], [b]) => bytes[b] - bytes[a]);
+  return `一共 ${sizeText(total)}：${parts.map(([part, label]) => `${label} ${sizeText(bytes[part])}`).join('、')}${free === null ? '' : `；这个盘还空着 ${sizeText(free)}`}${unread > 0 ? `；有 ${unread} 处没权限看，没算进去` : ''}（${time(at)} 算的）`;
 }
 
 /** 关于：装的是哪一版、数据库升到第几版（验收时对安装包和升级用）。 */
