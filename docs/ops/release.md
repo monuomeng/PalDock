@@ -72,6 +72,8 @@ pnpm exec electron-builder --win nsis --x64 --publish never
 cd ..\..
 ```
 
+镜像只是换个地方下载，下来的每一样都按 electron-builder 自带的校验值核对。日志里出现 `downloading without an integrity checksum` 就停下：那一样没有核对过，先查清楚是什么，这次打的包不用。
+
 出来的是 `release\desktop\PalDock-Setup-<版本>.exe`。
 
 ## 6. 校验值和发布说明
