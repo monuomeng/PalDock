@@ -37,7 +37,7 @@ import { Database } from './database.js';
 import { EventLog } from './event-log.js';
 import { Inbox } from './inbox.js';
 import { MessageStore } from './messages.js';
-import { migrate, type MigrateResult } from './migrations/index.js';
+import { MIGRATIONS, migrate, type MigrateResult } from './migrations/index.js';
 import { Outbox } from './outbox.js';
 import { PlanRepository } from './plan-repository.js';
 import { MergeRepository } from './merge-repository.js';
@@ -47,6 +47,7 @@ import { AutoDecisionLog } from './auto-decisions.js';
 import { interruptActiveWork } from './recovery.js';
 import { RunRepository } from './run-repository.js';
 import { TaskRepository } from './task-repository.js';
+import { assertNotNewer } from './newer-data.js';
 
 export type { AgentRepository } from './agent-repository.js';
 export type { AttentionQueries } from './attention.js';
@@ -67,6 +68,7 @@ export { MIGRATIONS, migrate, type MigrateResult, type Migration } from './migra
 export { ACTIVE_RUN_STATUSES, interruptActiveWork } from './recovery.js';
 export type { RunRepository } from './run-repository.js';
 export type { TaskRepository } from './task-repository.js';
+export { NewerDataError } from './newer-data.js';
 
 export interface Store extends StorePort {
   db: Database;
@@ -122,10 +124,11 @@ export interface Store extends StorePort {
   close(): void;
 }
 
-/** 打开数据根下的 paldock.db 并迁移到最新版本；`:memory:` 用于测试。 */
+/** 打开数据根下的 paldock.db 并迁移到最新版本；库比程序新时打开前就抛 NewerDataError（P5.10）。`:memory:` 用于测试。 */
 export async function openStore(dataRoot: string | ':memory:', now: () => Date = () => new Date()): Promise<Store> {
   const inMemory = dataRoot === ':memory:';
   const clock = new Clock(now);
+  if (!inMemory) assertNotNewer(join(dataRoot, 'paldock.db'), MIGRATIONS.at(-1)!.version);
   const db = Database.open(inMemory ? ':memory:' : join(dataRoot, 'paldock.db'));
   const migration = await migrate(db, inMemory ? { now } : { backupDir: join(dataRoot, 'backups'), now });
   const events = new EventLog(db, clock);

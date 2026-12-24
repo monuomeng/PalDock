@@ -26,15 +26,16 @@ export type ParentToService = z.infer<typeof ParentToService>;
 
 export const ServiceToParent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready'), interruptedRuns: z.number().int().nonnegative() }),
-  z.object({ type: z.literal('fatal'), reason: z.enum(['locked', 'error']), message: z.string() }),
+  z.object({ type: z.literal('fatal'), reason: z.enum(['locked', 'newer_data', 'error']), message: z.string() }),
   /** 在跑的长任务数（AU-14）：变化时发送；主进程据此在退出前问你、长任务运行时不让电脑睡眠。 */
   z.object({ type: z.literal('jobs'), running: z.number().int().nonnegative() }),
 ]);
 export type ServiceToParent = z.infer<typeof ServiceToParent>;
 
-/** 服务退出码：看护程序据此判断是否重启。数据根被锁时重启也没用。 */
+/** 服务退出码：看护程序据此判断是否重启。数据根被锁、数据比程序新时重启也没用。 */
 export const ServiceExitCode = {
   ok: 0,
   error: 1,
   locked: 75,
+  newerData: 76,
 } as const;

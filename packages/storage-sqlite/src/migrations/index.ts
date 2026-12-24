@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup } from 'node:sqlite';
 import type { Database } from '../database.js';
+import { NewerDataError } from '../newer-data.js';
 import { initialSchema } from './001-initial.js';
 import { p1Schema } from './002-p1-sessions-runs.js';
 import { p2Schema } from './003-p2-channels.js';
@@ -177,12 +178,16 @@ export interface MigrateOptions {
 }
 
 /**
+ * 库比 migrations 里最新的一版还新：抛 NewerDataError，不备份、不执行（openStore 在打开前已经只读拦过一次，
+ * 这里拦直接调 migrate 的，比如升级核对脚本）。
  * 有待执行的迁移且库里已有数据时，先用 SQLite online backup 备份到 backupDir，
  * 再在一个事务里依次执行；任何一步失败整体回滚，备份保留供恢复。
  */
 export async function migrate(db: Database, options: MigrateOptions = {}): Promise<MigrateResult> {
   const { backupDir, now = () => new Date(), migrations = MIGRATIONS } = options;
   const from = currentVersion(db);
+  const latest = migrations.at(-1)?.version ?? 0;
+  if (from > latest) throw new NewerDataError(from, latest);
   const pending = migrations.filter((m) => m.version > from);
   if (pending.length === 0) return { from, to: from };
 

@@ -25,6 +25,8 @@ export class ServiceHost {
   private child: UtilityProcess | undefined;
   private readonly policy = new RestartPolicy();
   private stopping = false;
+  /** 这一次启动失败时服务说的话：退出后停下的状态要带上，不然窗口上只剩一个代号。 */
+  private fatal: string | undefined;
   private restartTimer: NodeJS.Timeout | undefined;
   private presence: Presence | undefined;
 
@@ -39,6 +41,7 @@ export class ServiceHost {
     if (this.stopping) return;
     const ipcPath = createIpcPath(this.dataRoot);
     const token = createToken();
+    this.fatal = undefined;
     this.onStatus({ state: 'starting' });
 
     const child = utilityProcess.fork(SERVICE_ENTRY, [], { serviceName: 'PalDock Local Service', stdio: 'inherit' });
@@ -57,7 +60,8 @@ export class ServiceHost {
       } else if (message.data.type === 'jobs') {
         this.onJobs(message.data.running);
       } else {
-        this.onStatus({ state: 'stopped', reason: 'fatal', message: message.data.message });
+        this.fatal = message.data.message;
+        this.onStatus({ state: 'stopped', reason: 'fatal', message: this.fatal });
       }
     });
     child.on('exit', (code) => this.onExit(code));
@@ -68,7 +72,7 @@ export class ServiceHost {
     this.onJobs(0);
     const decision = this.policy.onExit(code, Date.now(), this.stopping);
     if (this.stopping) return;
-    if (decision.action === 'stop') return this.onStatus({ state: 'stopped', reason: decision.reason });
+    if (decision.action === 'stop') return this.onStatus({ state: 'stopped', reason: decision.reason, ...(this.fatal ? { message: this.fatal } : {}) });
     this.onStatus({ state: 'restarting', inMs: decision.delayMs });
     this.restartTimer = setTimeout(() => this.start(), decision.delayMs);
   }

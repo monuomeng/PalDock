@@ -9,6 +9,12 @@ describe('服务重启策略', () => {
     expect(policy.onExit(0, 0, false)).toEqual({ action: 'restart', delayMs: 3000 });
   });
 
+  it('数据比程序新（退出码 76，P5.10）不重启：重启还是打不开，只会一遍遍去开那个库', () => {
+    const policy = new RestartPolicy();
+    expect(policy.onExit(76, 0, false)).toEqual({ action: 'stop', reason: 'newer_data' });
+    expect(policy.onExit(76, 1000, false)).toEqual({ action: 'stop', reason: 'newer_data' });
+  });
+
   it('5 分钟内第 6 次崩溃时停止；窗口外的崩溃不计', () => {
     const policy = new RestartPolicy();
     for (let i = 0; i < 5; i++) expect(policy.onExit(1, i * 1000, false).action).toBe('restart');

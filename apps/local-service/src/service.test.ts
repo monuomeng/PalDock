@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { PersistentEvent, RuntimeAdapter } from '@paldock/contracts';
 import { IpcClient, createIpcPath, createToken, readFrames, writeFrame } from '@paldock/platform';
+import { MIGRATIONS } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DataRootLockedError, LocalService } from './service.js';
 
@@ -142,6 +144,32 @@ describe('本地服务 IPC', () => {
     const reason = process.platform === 'win32' ? '这台电脑上的记忆组件不全，项目记忆用不了' : '这一版 macOS 上没有项目记忆';
     expect(page).toMatchObject({ stateText: reason, writable: false, canRetry: false });
     await client.close();
+  });
+
+  it('数据比程序新（P5.10）：服务不启动，报两个版本号；不留锁、不留半份文件，库改回认得的版本后照常启动', async () => {
+    const latest = MIGRATIONS.at(-1)!.version;
+    const newer = join(dir, 'newer');
+    mkdirSync(newer);
+    const first = await LocalService.start({ dataRoot: newer, ipcPath: createIpcPath(newer), token, runtime: offlineRuntime });
+    await first.stop();
+    const raw = new DatabaseSync(join(newer, 'paldock.db'));
+    raw.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(latest + 1, 'newer', '2026-12-24T08:00:00Z');
+    raw.close();
+    const files = readdirSync(newer).sort();
+
+    const start = () => LocalService.start({ dataRoot: newer, ipcPath: createIpcPath(newer), token, runtime: offlineRuntime });
+    await expect(start()).rejects.toMatchObject({ name: 'NewerDataError', dataVersion: latest + 1, appVersion: latest });
+    // 第二次还是同一个原因，不是「数据目录被占用」：锁放掉了
+    await expect(start()).rejects.toMatchObject({ name: 'NewerDataError' });
+    // 没有锁文件、没有只读看版本时 SQLite 建的空 -wal 和 -shm，也没有对外 MCP 的端点文件
+    expect(readdirSync(newer).sort()).toEqual(files);
+    expect(existsSync(join(newer, 'backups'))).toBe(false);
+
+    const back = new DatabaseSync(join(newer, 'paldock.db'));
+    back.prepare('DELETE FROM schema_migrations WHERE version = ?').run(latest + 1);
+    back.close();
+    const ok = await start();
+    await ok.stop();
   });
 
   it('同一数据根不能启动第二个服务', async () => {
