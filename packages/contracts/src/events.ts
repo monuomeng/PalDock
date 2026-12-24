@@ -210,6 +210,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('data.restored'), payload: RestoreSummary }),
   /** 他在那张卡上点了「知道了」；seq 是 data.restored 的事件号，聚合 ID 固定为 data。 */
   z.object({ type: z.literal('data.restore_seen'), payload: z.object({ seq: z.number().int().positive() }) }),
+  /** 恢复数据以前发的话又投来、没有照做，或者他处理了一句；waiting 是还有几句等他点，聚合 ID 固定为 data。 */
+  z.object({ type: z.literal('data.held_changed'), payload: z.object({ waiting: z.number().int().nonnegative() }) }),
   /** 新建了协调助手主会话；聚合 ID 为会话 ID。 */
   z.object({ type: z.literal('main_session.created'), payload: z.object({ workspaceId: Id }) }),
   /** 会话改名、置顶、归档（会话管理）；聚合 ID 为会话 ID。 */

@@ -18,8 +18,8 @@ import { errorText } from '../util.js';
 
 export type InboundOutcome = 'done' | 'rejected';
 
-/** 换算过的入站事件：sentAt 是电脑的钟；没和平台对过钟的（unsure）发送时刻不可信，不带。 */
-export type TimedEnvelope = InboundEnvelope & { unsure?: boolean };
+/** 换算过的入站事件：sentAt 是电脑的钟；没和平台对过钟的（unsure）发送时刻不可信，不带，只给平台自己写的那个（platformAt）。 */
+export type TimedEnvelope = InboundEnvelope & { unsure?: boolean; platformAt?: string };
 
 /** 对过一次钟管多久；问平台时间最多等多久（排在后面的话都等着它）。 */
 const CLOCK_FRESH_MS = 60_000;
@@ -274,7 +274,7 @@ export class ChannelHub {
       this.asked.delete(provider);
       await this.askClock(provider);
     }
-    if (!this.clocks.has(provider)) return { ...envelope, unsure: true };
+    if (!this.clocks.has(provider)) return { ...envelope, unsure: true, platformAt: sentAt };
     return { ...envelope, sentAt: new Date(Math.min(this.sentMs(provider, sentAt), this.deps.now().getTime())).toISOString() };
   }
 

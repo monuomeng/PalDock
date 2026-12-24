@@ -46,7 +46,7 @@ const ANY_PARTIAL = new RegExp(`${UPGRADE_PARTIAL.source}|^(manual|before-rebuil
  * 主库抄完从头查一遍：抄是整页照抄，坏页也照抄，不查就会以为有好备份。没通过就按「库坏了」停下。
  *
  * 次序有讲究：
- * - 产物先于主库：产物只增不改，先复制保证库里引用的文件都在备份中；
+ * - 主库先于产物：产物只增不改，库里引用的文件那时都已经写好，后复制一定都在，最多多出几个没人引用的。反过来，复制完产物才写的那个，库里有引用、备份里没有文件；
  * - 主库先于记忆：备份期间记忆写成了，主库那份里还排着队，恢复后按同一个 op_id 重放，不会丢。反过来主库说写好了、记忆里却没有。
  * 不在范围内：worktree、执行器原生会话、撤回留底、凭据（见 docs/ops/backup-and-uninstall.md）。
  */
@@ -58,10 +58,10 @@ export async function backupDataRoot(db: Database, { dataRoot, now, program, des
   mkdirSync(partial, { recursive: true });
   let result: Omit<BackupResult, 'path' | 'named'>;
   try {
-    const artifacts = join(dataRoot, 'artifacts');
-    if (existsSync(artifacts)) cpSync(artifacts, join(partial, 'artifacts'), { recursive: true });
     await backup(db.raw, join(partial, 'paldock.db'));
     assertSound(join(partial, 'paldock.db'));
+    const artifacts = join(dataRoot, 'artifacts');
+    if (existsSync(artifacts)) cpSync(artifacts, join(partial, 'artifacts'), { recursive: true });
     const memory = await backupMemory(join(dataRoot, 'memory'), join(partial, 'memory'));
     const settings = desktopSettings !== undefined && existsSync(desktopSettings);
     if (settings) copyFileSync(desktopSettings, join(partial, 'desktop-settings.json'));

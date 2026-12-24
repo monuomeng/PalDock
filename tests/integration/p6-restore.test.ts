@@ -12,6 +12,7 @@ import type { Card, ChannelAdapter, ChannelAddress, ChannelSink, CommandArgsOf, 
 import { clearPersonalData, exportPersonalData, restoreNotice, voidAfterRestore } from '@paldock/application';
 import { LocalService, type ServiceOptions } from '@paldock/local-service';
 import { IpcClient, createIpcPath, createToken } from '@paldock/platform';
+import { INDEX_PAUSE } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { beforeRestore } from '../../packages/application/src/restore-cutoff.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -52,8 +53,17 @@ class FakeFeishu implements ChannelAdapter {
   async edit(_address: ChannelAddress, _ref: string, card: Card) {
     this.cards.push(card);
   }
-  say(text: string) {
-    this.sink!.inbound({ eventId: randomUUID(), address: { provider: 'feishu', account: this.account, tenant: 't1', chatId: 'oc_w', threadKey: '', kind: 'dm' }, sender: { externalId: 'ou_w', displayName: 'w' }, body: { kind: 'text', text, mentionsBot: false } });
+  private from() {
+    return { address: { provider: 'feishu' as const, account: this.account, tenant: 't1', chatId: 'oc_w', threadKey: '', kind: 'dm' as const }, sender: { externalId: 'ou_w', displayName: 'w' } };
+  }
+  say(text: string, eventId: string = randomUUID(), sentAt = new Date().toISOString()) {
+    this.sink!.inbound({ eventId, ...this.from(), sentAt, body: { kind: 'text', text, mentionsBot: false } });
+  }
+  click(token: string) {
+    this.sink!.inbound({ eventId: randomUUID(), ...this.from(), body: { kind: 'action', token } });
+  }
+  async clock() {
+    return Date.now();
   }
 }
 
@@ -164,6 +174,9 @@ interface Seeded {
   weekly: string;
   asking: string;
   approved: string;
+  /** 手机卡片上没过期的「新建任务」；等他确认的合并和暂存区两张 Git 卡片。 */
+  button: string;
+  gitOps: string[];
 }
 
 /** 备份那一刻的样子：每一种会自己往下走的都欠着一件。时间是 26 小时前。 */
@@ -222,11 +235,22 @@ async function seed(): Promise<Seeded> {
     s.runs.decideApproval(approved.approval.id, approved.approval.version, 'approved', 'desktop');
     const asking = ask('等他批的');
 
+    // 手机上还能点的按钮、任务里的授权例外、等他确认的 Git 卡片（暂存区那张连着项目的暂停）
+    const button = s.channels.createAction({ conversationId: dm.id, kind: 'create_task', targetId: 'prop_1', payload: JSON.stringify({ workspaceId: ws.id, goal: '旧卡片上的新任务' }), ttlMs: 100 * HOUR }).token;
+    s.grants.addException(plan.taskId, { op: 'start_process', fingerprint: 'fp', label: '启动 x', decidedBy: 'you' });
+    const other = s.tasks.ensureWorkspace('另一个项目', join(root, 'other'));
+    s.tasks.setPaused(other.id, `${INDEX_PAUSE}（a.txt），先暂停，请在对话里的暂存区卡片上选「保留」或「恢复」`);
+    const head = git('rev-parse', 'HEAD');
+    const gitOps = [
+      s.git.proposeOp({ workspaceId: ws.id, sessionId: session.sessionId, runId: null, request: { kind: 'merge', source: 'feat', target: 'main', sourceSha: head, targetSha: head, commits: [], totalCommits: 1, fastForward: true } }).record.id,
+      s.git.proposeOp({ workspaceId: other.id, sessionId: null, runId: null, request: { kind: 'index', branch: 'main', head, before: head, after: head, paths: ['a.txt'] } as never }).record.id,
+    ];
+
     // 免打扰早过点了，还压着一条
     s.focus.track({ matterKey: 'x:1', class: 'result', workspaceId: ws.id, taskId: null, sessionId: null, title: '压着的事' });
     s.focus.markHeld('x:1');
     s.focus.set({ mode: 'silent', until: new Date(past + HOUR).toISOString(), exceptions: [] });
-    return { taskId: plan.taskId, sessionId: session.sessionId, todo: todo.id, weekly: weekly.id, asking: asking.process, approved: approved.process };
+    return { taskId: plan.taskId, sessionId: session.sessionId, todo: todo.id, weekly: weekly.id, asking: asking.process, approved: approved.process, button, gitOps };
   }, () => new Date(past + tick++));
 }
 
@@ -272,7 +296,13 @@ describe('从备份恢复以后', () => {
     expect(text).toContain('6 步计划里的活停下来等你选');
     expect(text).toContain('1 份计划取消了自动开始');
     expect(text).toContain('1 个批准过的进程没有启动，要用时再让助手提一次：「批过的」。');
-    expect(text).toContain('下面 1 张审批是备份时等你批的');
+    expect(text).toContain('1 张等你批的审批、2 张等你确认的 Git 卡片作废了，要的话让助手重新提。');
+    expect(text).toContain('1 条「这个任务里都允许」撤掉了');
+    expect(text).toContain('手机上以前那些卡片的按钮都失效了');
+    // 手机上点旧卡片：只说失效了
+    feishu.click(ids.button);
+    await until(() => titles().includes('这个按钮已失效'), '旧按钮失效');
+    expect(runtime.prompts).toEqual([]);
     expect(text).toContain('项目仓库和分支没有动');
     const held = { running: 'blocked', queued: 'blocked', done: 'succeeded', ready: 'blocked', later: 'blocked', review: 'review/human', gate: 'review/human', merge: 'review/human' };
     await quit();
@@ -282,7 +312,12 @@ describe('从备份恢复以后', () => {
       expect(s.todos.triggersOf(ids.todo)[0]!.nextFireAt).toBeNull();
       expect(Date.parse(s.todos.triggersOf(ids.weekly)[0]!.nextFireAt!)).toBeGreaterThan(Date.now());
       expect(s.processes.get(ids.approved)!.status).toBe('denied');
-      expect(s.processes.get(ids.asking)!.status).toBe('asking');
+      expect(s.processes.get(ids.asking)!.status).toBe('denied');
+      expect(s.runs.getApproval(s.processes.get(ids.asking)!.approvalId!)!.status).toBe('cancelled');
+      expect(s.tasks.listTasks(50).map((t) => t.task.title).join()).not.toContain('旧卡片上的新任务');
+      expect(s.grants.exceptions(ids.taskId)).toEqual([]);
+      expect(ids.gitOps.map((id) => s.git.getOp(id)!.status)).toEqual(['stale', 'stale']);
+      expect(s.tasks.listWorkspaces().find((w) => w.name === '另一个项目')!.pausedReason).toContain('到「项目」页点继续');
       expect(s.focus.current()).toBeUndefined();
       expect(s.focus.held()).toEqual([]);
       expect(s.coordinator.recentMessages(ids.sessionId, 5).at(-1)!.body).toBe('从备份恢复后，最后这句话没有接着处理，需要的话再说一次。');
@@ -367,7 +402,7 @@ describe('从备份恢复以后', () => {
 
   it.each([
     { swapped: false, name: '没换过：审批过期照常叫醒助手' },
-    { swapped: true, name: '换过：恢复前提的审批之后过期，记成没有启动，不叫醒助手、不开一轮' },
+    { swapped: true, name: '换过：恢复前提的审批已经作废，之后不再过期，不叫醒助手、不开一轮' },
   ])('$name', async ({ swapped }) => {
     await bindFeishu();
     const ids = await seed();
@@ -390,7 +425,7 @@ describe('从备份恢复以后', () => {
         reader.close();
       }
     };
-    await until(() => look(`SELECT 1 FROM approvals WHERE status = 'expired'`), '审批过期');
+    if (!swapped) await until(() => look(`SELECT 1 FROM approvals WHERE status = 'expired'`), '审批过期');
     const woken = () => look(`SELECT 1 FROM wakes WHERE summary LIKE '%过期（自动拒绝）%'`);
     if (swapped) {
       await pause(1000);
@@ -398,6 +433,45 @@ describe('从备份恢复以后', () => {
       expect(woken()).toBeUndefined();
     } else await until(woken, '照常叫醒');
     expect(look(`SELECT status FROM hosted_processes WHERE id = ?`, ids.asking)).toEqual({ status: 'denied' });
+  });
+
+  it('备份以后在手机上说过、做过的话，恢复后又投来一次：不照做，电脑上看得到，点了才交；恢复以后说的照常', async () => {
+    await bindFeishu();
+    copyFileSync(db(), backup());
+    await start();
+    const saidAt = new Date().toISOString();
+    feishu.say('把登录页改了', 'om_1', saidAt);
+    await until(() => runtime.prompts.length === 1, '当时照常做');
+    await quit();
+
+    putBack();
+    await start();
+    await until(() => feishu.sink, '飞书连上');
+    feishu.say('把登录页改了', 'om_1', saidAt);
+    await until(() => titles().includes('这句没有照做'), '拦下来');
+    await pause(500);
+    expect(runtime.prompts).toEqual([]);
+    const held = await call('restore.held', {});
+    expect(held).toMatchObject([{ provider: 'feishu', text: '把登录页改了' }]);
+
+    // 重启以后还在；再恢复一次，没点的那句算进「没接着处理的话」
+    await quit();
+    copyFileSync(db(), join(root, 'again.db'));
+    await start();
+    expect(await call('restore.held', {})).toEqual(held);
+    await call('restore.settleHeld', { token: held[0]!.token, forward: true });
+    await until(() => runtime.prompts.some((p) => p.includes('把登录页改了')), '点了才交');
+    expect(await call('restore.held', {})).toEqual([]);
+    await quit();
+
+    for (const f of ['paldock.db-wal', 'paldock.db-shm']) rmSync(join(dataRoot, f), { force: true });
+    copyFileSync(join(root, 'again.db'), db());
+    await start();
+    expect(await call('restore.held', {})).toEqual([]);
+    expect((await call('restore.notice', {}))!.lines.join('\n')).toContain('1 句没处理完的话没有接着处理');
+    await pause(2100);
+    feishu.say('看看日志');
+    await until(() => runtime.prompts.some((p) => p.includes('看看日志')), '恢复以后说的照常');
   });
 
   it('从界面选一份恢复：一样都不自动做，卡片写从哪一份恢复的；换下来的留着，还能恢复回来；换到一半断过的先换回来', async () => {
@@ -516,6 +590,9 @@ describe('作废这一步（不起服务）', () => {
       `UPDATE deliveries SET held = 0 WHERE held = 1`,
       `UPDATE deliveries SET held_by = NULL WHERE held_by IS NOT NULL`,
       `UPDATE plans SET auto_confirm_at = NULL WHERE status = 'proposed' AND auto_confirm_at IS NOT NULL`,
+      `UPDATE channel_actions SET status = 'void' WHERE status = 'pending' RETURNING target_id`,
+      `UPDATE grant_exceptions SET revoked_at = 'x' WHERE revoked_at IS NULL`,
+      `SELECT token FROM channel_actions WHERE status = 'pending' AND target_id >= 'held:' AND target_id < 'held:' || char(0x10ffff) AND expires_at > 'x' ORDER BY created_at, rowid`,
       `SELECT created_at FROM deliveries WHERE matter_key >= 'restore:' AND matter_key < 'restore;'`,
     ]) expect(plan(sql), sql).not.toMatch(/SCAN (?!.*USING (COVERING )?INDEX)/);
   });

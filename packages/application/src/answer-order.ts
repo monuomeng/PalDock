@@ -57,7 +57,7 @@ export function answerOrder(
 /** 不能用来答这个问题的原因：记在问题上，也交给协调助手看。 */
 export const NOT_AN_ANSWER: Record<Exclude<AnswerVerdict, 'after'>, string> = {
   before: '这条消息早于问题，不能当作对问题的回答',
-  other: '这条消息引用的是别的卡片，不能当作对这个问题的回答',
+  other: '这条消息说的是别的事（引用了别的卡片，或者是以前的话重新交来的），不能当作对这个问题的回答',
   unsure: '分不清这条消息是问题之前还是之后发的，不能当作对问题的回答；请用户再说一次，或者点卡片上的按钮',
 };
 

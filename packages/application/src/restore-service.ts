@@ -1,10 +1,13 @@
 import { OPEN_TODO_STATUSES, type PersistentEvent, type RestoreNotice, type RestoreRecord, type RestoreSummary, type StorePort } from '@paldock/contracts';
-import { dueFire, graphStep, whenText } from '@paldock/domain';
+import { dueFire, graphStep, INDEX_PAUSE, isIndexPause, whenText } from '@paldock/domain';
 import { REPLAY_LOOKBACK } from './coordinator.js';
 import { settleTask } from './transitions.js';
 
 /** 步骤停下来等他选的原因。 */
 export const RESTORED = '数据换成了另一份（从备份恢复），没有自动接着做';
+/** 旧审批、旧 Git 卡片作废的原因。 */
+const ASK_AGAIN = '数据换过，这张作废了；要的话让助手重新提';
+const ASK_AGAIN_INDEX = '数据换过，那张卡片作废了：请先看一下暂存区，再到「项目」页点继续';
 /** 卡片上最多点几条的名。 */
 const NAMED = 5;
 const KEPT_IDS = 50;
@@ -22,7 +25,9 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
   const queues = store.restores.voidQueues(RESTORED);
   const steps = handOverSteps(store) + blocked.filter((s) => store.tasks.getSubtask(s.id)?.planId).length;
   const todoIds = stopReminders(store, now);
-  const processIds = settleProcesses(store);
+  const { notStarted, notAsked } = settleProcesses(store);
+  const gitOps = dropGitCards(store);
+  for (const q of store.questions.allOpen()) store.questions.close(q.id, q.version, 'void', ASK_AGAIN, q.items.map((i) => i.ref));
   dropMentions(store);
   store.briefs.dropOpen();
   const focus = store.focus.current();
@@ -35,21 +40,20 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
     todoIds: todoIds.slice(0, KEPT_IDS),
     reminders: todoIds.length,
     cards: queues.cards,
-    messages: messages.length + queues.inbound,
+    messages: messages.length + queues.inbound + queues.held,
     steps,
     plans: queues.plans,
-    processIds: processIds.slice(0, KEPT_IDS),
-    processes: processIds.length,
-    approvals: waitingApprovals(store),
+    processIds: notStarted.slice(0, KEPT_IDS),
+    processes: notStarted.length,
+    approvals: notAsked,
+    gitOps,
+    buttons: queues.buttons,
+    exceptions: queues.exceptions,
     inspections: queues.inspections,
   });
   store.restores.skipEvents(REPLAY_LOOKBACK);
   return record;
 }
-
-/** 等着启动常驻进程、长任务的审批：换过以后还能批的只有这一种（别的跟着执行器断了）。 */
-const waitingApprovals = (store: StorePort): number =>
-  store.processes.active().filter((p) => p.status === 'asking' && p.approvalId && store.runs.getApproval(p.approvalId)?.status === 'pending').length;
 
 /** 已经过期的审批当场记过期：留给定时器去记，会叫醒协调助手。 */
 function expireApprovals(store: StorePort): void {
@@ -112,15 +116,39 @@ function stopReminders(store: StorePort, now: Date): string[] {
   });
 }
 
-/** 批准了、还没启动的常驻进程和长任务：不启动，记成没启动；返回是哪几个。 */
-function settleProcesses(store: StorePort): string[] {
-  return store.processes.active().flatMap((p) => {
-    if (p.status !== 'asking' || !p.approvalId || store.runs.getApproval(p.approvalId)?.status !== 'approved') return [];
-    const reason = '数据换成了另一份（从备份恢复），没有启动；要用时再让助手提一次';
+/**
+ * 还没启动的常驻进程和长任务：批准过的不启动，等他批的作废，都记成没启动。返回批准过的是哪几个、作废了几张审批
+ * （到这里还能批的只有这一种，别的跟着执行器断了）。
+ */
+function settleProcesses(store: StorePort): { notStarted: string[]; notAsked: number } {
+  const notStarted: string[] = [];
+  let notAsked = 0;
+  const reason = '数据换成了另一份（从备份恢复），没有启动；要用时再让助手提一次';
+  for (const p of store.processes.active()) {
+    const approval = p.status === 'asking' && p.approvalId ? store.runs.getApproval(p.approvalId) : undefined;
+    if (approval?.status !== 'approved' && approval?.status !== 'pending') continue;
     store.processes.update(p.id, p.version, 'denied', { outcome: 'unmet', outcomeText: reason, endedAt: new Date().toISOString() });
-    store.runs.settleApproval(p.approvalId, 'failed', reason);
-    return [p.id];
-  });
+    if (approval.status === 'approved') {
+      store.runs.settleApproval(approval.id, 'failed', reason);
+      notStarted.push(p.id);
+    } else {
+      store.runs.decideApproval(approval.id, approval.version, 'cancelled', 'policy');
+      notAsked++;
+    }
+  }
+  return { notStarted, notAsked };
+}
+
+/** 等他确认的 Git 卡片作废（批过、做到一半的由恢复程序记失败）；暂存区那张连着项目的暂停，换成在「项目」页继续的说法。返回几张。 */
+function dropGitCards(store: StorePort): number {
+  const cards = store.tasks.listWorkspaces().flatMap((w) => store.git.openOps(w.id)).filter((op) => !op.confirmedAt);
+  for (const op of cards) {
+    store.git.finishOp(op.id, op.version, 'stale', ASK_AGAIN);
+    if (op.request.kind === 'index' && isIndexPause(store.tasks.getWorkspace(op.workspaceId)?.pausedReason)) {
+      store.tasks.setPaused(op.workspaceId, `${INDEX_PAUSE}，${ASK_AGAIN_INDEX}`);
+    }
+  }
+  return cards.length;
 }
 
 /** 排着、正在交的 @：不再交（交出去要开一轮）。没交到的不用再判是不是改要求；可能交到了的记不清楚。 */
@@ -160,6 +188,7 @@ function named(titles: (string | undefined)[], total: number): string {
 
 function noticeLines(store: StorePort, s: RestoreSummary, at: Date): string[] {
   const dropped = [s.cards && `${s.cards} 张没发出的卡片作废了`, s.messages && `${s.messages} 句没处理完的话没有接着处理`].filter(Boolean).join('；');
+  const voided = [s.approvals && `${s.approvals} 张等你批的审批`, s.gitOps && `${s.gitOps} 张等你确认的 Git 卡片`].filter(Boolean).join('、');
   return [
     `${s.from ? `数据是从 ${whenText(new Date(s.from), at)} 的备份恢复的` : '这份数据和上次用的不是同一份'}${s.lastRecordAt ? `，最后一条记录在 ${whenText(new Date(s.lastRecordAt), at)}` : ''}。`,
     s.reminders && `有 ${s.reminders} 条提醒的时间已过，没有补发${named(s.todoIds.map((id) => store.todos.get(id)?.title), s.reminders)}。`,
@@ -167,7 +196,9 @@ function noticeLines(store: StorePort, s: RestoreSummary, at: Date): string[] {
     s.steps && `${s.steps} 步计划里的活停下来等你选，没有自动接着做。续做会接着执行器那边现在的会话，那边可能比这份数据新。`,
     s.plans && `${s.plans} 份计划取消了自动开始，等你确认。`,
     s.processes && `${s.processes} 个批准过的进程没有启动，要用时再让助手提一次${named(s.processIds.map((id) => store.processes.get(id)?.name), s.processes)}。`,
-    s.approvals && `下面 ${s.approvals} 张审批是备份时等你批的，批之前看一眼还要不要。`,
+    voided && `${voided}作废了，要的话让助手重新提。`,
+    s.exceptions && `${s.exceptions} 条「这个任务里都允许」撤掉了，再用到时会重新问你。`,
+    s.buttons && '手机上以前那些卡片的按钮都失效了。',
     s.inspections && '巡检重新打底，这之前的变化不再报。',
     '项目仓库和分支没有动，个别任务的状态可能和代码对不上。',
   ].filter((line): line is string => !!line);

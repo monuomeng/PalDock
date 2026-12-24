@@ -2,6 +2,7 @@ import type { ApprovalConversation } from '../approval-conversation.js';
 import { randomBytes } from 'node:crypto';
 import {
   CodedError,
+  HELD_TARGET,
   noticeRef,
   type NoticeRecord,
   type Card,
@@ -30,6 +31,7 @@ import {
   confirmCreateCard,
   confirmDoneCard,
   focusCard,
+  heldCard,
   helpCard,
   sessionsCard,
   notice,
@@ -48,6 +50,7 @@ import {
 } from './cards.js';
 import type { InboundOutcome } from './channel-hub.js';
 import type { InboundContext, InboundHandler } from './inbound-processor.js';
+import { HELD_TTL_MS, heldMessages, heldOf, heldPayload, saidBeforeRestore } from './held.js';
 import { personalWhere, type ReceiptService } from './receipts.js';
 import { decisionOf } from '../node-decisions.js';
 import { nodeTitle } from '../task-graph-scheduler.js';
@@ -87,10 +90,18 @@ const refOf = (arg: string) => arg.replace(/^#/, '').toLowerCase().split('/').at
 /** 群里只能看状态和建任务；继续、结束、取消、审批只在单聊（计划 P2-08、P2-10）。 */
 // 回执提醒的「继续等」群里也能点；「叫停」只在单聊
 const GROUP_ACTIONS = new Set<ChannelActionRecord['kind']>(['create_task', 'dismiss', 'switch_session', 'forward_to_coordinator', 'reply_question', 'receipt_wait']);
+/** 带着参数就直接改东西的命令；别的只是看，或者还要再点一下。 */
+const DIRECT_COMMANDS = new Set(['use', 'continue', 'dnd', 'switch']);
 const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done', 'dnd', 'stop']);
 
 /** 「正在回复」按人记：会话 + 绑定的账号。 */
 const replyKey = (ctx: InboundContext) => `${ctx.conversation.id}|${ctx.account.id}`;
+
+/** 回话和交给协调助手只用得着这些。 */
+type Chat = Pick<InboundContext, 'conversation' | 'eventId' | 'sentAt'>;
+
+/** 整句只说了叫停，没带别的话。 */
+const onlyStops = (text: string) => isStopIntent(text) && text.split(/[，,。.;；!！\n]+/).filter((part) => part.trim() !== '').length === 1;
 
 /** 一张确认卡片的编号：卡片上各按钮的共同目标，也是更新这张卡片的主题。 */
 const newProposalId = () => `prop_${randomBytes(9).toString('base64url')}`;
@@ -126,7 +137,7 @@ export class RemoteCommands implements InboundHandler {
     return this.deps.store.channels;
   }
 
-  private say(ctx: InboundContext, card: Card, subject?: string): InboundOutcome {
+  private say(ctx: Chat, card: Card, subject?: string): InboundOutcome {
     const late = lateNote(ctx.sentAt === undefined ? undefined : new Date(ctx.sentAt), this.deps.now());
     this.deps.reply(ctx.conversation, late ? { ...card, lines: [...card.lines, `（${late}）`] } : card, subject);
     return 'done';
@@ -149,6 +160,7 @@ export class RemoteCommands implements InboundHandler {
     }
     // 图片、文件等非文字消息由适配器转成空文本
     if (trimmed.length === 0) return this.say(ctx, notice('暂时只支持文字消息'));
+    if (!onlyStops(trimmed) && saidBeforeRestore(this.deps.store, ctx, this.deps.now())) return this.hold(ctx, trimmed);
     const rework = this.pendingRework(ctx, order);
     if (rework && /^取消(回复)?[。.!！]?$/.test(trimmed)) {
       this.reworking.delete(replyKey(ctx));
@@ -183,6 +195,39 @@ export class RemoteCommands implements InboundHandler {
     }
     if (current && (current.actions.review || current.actions.continueFrom)) return this.instruct(ctx, current, trimmed);
     return this.toCoordinator(ctx, coordinator, trimmed, order);
+  }
+
+  /** 恢复数据以前发的，不知道做过没有：不照做，留着等他点（手机的卡片、「待我处理」是同一件）。 */
+  private hold(ctx: InboundContext, text: string): InboundOutcome {
+    const target = HELD_TARGET + ctx.eventId;
+    const { token } = this.channels.createAction({ conversationId: ctx.conversation.id, kind: 'forward_to_coordinator', targetId: target, payload: heldPayload({ text, sentAt: ctx.sentAt ?? null }), ttlMs: HELD_TTL_MS });
+    this.heldChanged();
+    return this.say(ctx, heldCard(text, token), target);
+  }
+
+  /** 在电脑上处理拦下的一句：再交给协调助手，或者不用了。 */
+  settleHeld(token: string, forward: boolean): void {
+    const held = this.channels.pendingActions(HELD_TARGET).find((a) => a.token === token);
+    const conversation = held && this.channels.getConversation(held.conversationId);
+    const action = conversation && this.channels.useAction(token, conversation.id);
+    if (!action) throw new CodedError('conflict', '这句已经处理过了');
+    if (forward) return this.releaseHeld(conversation, action);
+    this.deps.reply(conversation, notice('这句不做了', clip(heldOf(action)!.text, 300)), action.targetId);
+    this.heldChanged();
+  }
+
+  /** 他点了才交。话是旧的：「明天」这类按当时算，也不能拿来答现在的问题。 */
+  private releaseHeld(conversation: ConversationRecord, action: ChannelActionRecord): void {
+    const { text, sentAt } = heldOf(action)!;
+    const coordinator = this.deps.coordinator;
+    if (!coordinator) throw new CodedError('unavailable', '协调助手未启用');
+    this.deps.reply(conversation, notice('再交给协调助手了', clip(text, 300)), action.targetId);
+    this.heldChanged();
+    this.toCoordinator({ conversation, eventId: `held:${action.token}`, ...(sentAt ? { sentAt } : {}) }, coordinator, text, () => 'other');
+  }
+
+  private heldChanged(): void {
+    this.deps.publish([this.deps.store.restores.heldChanged(heldMessages(this.deps.store).length)]);
   }
 
   /** 这个人在这个聊天里点了「换个做法」、还没发新做法的那一步。 */
@@ -227,7 +272,7 @@ export class RemoteCommands implements InboundHandler {
   }
 
   /** 普通消息交给协调助手（不认问题编号：明确回复在 text() 里先分出去了）。 */
-  private toCoordinator(ctx: InboundContext, coordinator: CoordinatorService, text: string, order: AnswerOrder = () => 'after'): InboundOutcome {
+  private toCoordinator(ctx: Chat, coordinator: CoordinatorService, text: string, order: AnswerOrder): InboundOutcome {
     // 单聊没有默认项目：交给个人空间的协调助手（AU-16），回执上写明在个人空间答复；群里照旧要先设项目，不把私人空间接到群里
     const fallback = ctx.conversation.kind === 'group' ? undefined : personalSpaceOf(this.deps.store);
     const workspace = this.defaultWorkspace(ctx.conversation) ?? fallback;
@@ -296,6 +341,9 @@ export class RemoteCommands implements InboundHandler {
     const name = head.slice(1).toLowerCase();
     const arg = rest.join(' ').trim();
     const group = ctx.conversation.kind === 'group';
+    if (arg && DIRECT_COMMANDS.has(name) && saidBeforeRestore(this.deps.store, ctx, this.deps.now())) {
+      return this.say(ctx, warning('这个命令没有照做', `${clip(text, 200)} 是恢复数据以前发的，不知道当时做过没有。还要的话再发一次。`));
+    }
     if (group && DM_ONLY_COMMANDS.has(name)) return this.say(ctx, warning('群里不能做这个操作', '继续、结束、取消任务请到单聊或电脑上操作。'));
     switch (name) {
       case 'start':
@@ -388,7 +436,7 @@ export class RemoteCommands implements InboundHandler {
   }
 
   /** 没有可用项目时的回复：单聊列出项目；群里不列（只说怎么设）。 */
-  private noProjectCard(ctx: InboundContext): Card {
+  private noProjectCard(ctx: Chat): Card {
     if (ctx.conversation.kind === 'group') return notice('这个群还没有设项目', '发送 /use <项目名> 设置，或在电脑上设置。');
     return projectsCard(this.projects(), null);
   }
@@ -671,10 +719,11 @@ export class RemoteCommands implements InboundHandler {
         this.say(ctx, taskHistoryCard(this.select(ctx, action.payload!), this.deps.now()));
         return;
       case 'forward_to_coordinator': {
-        // 没送达的那句话原样交给协调助手（普通消息的路子），不用重新输入
+        if (heldOf(action)) return this.releaseHeld(ctx.conversation, action);
+        // 没送达的那句话原样交给协调助手（普通消息的路子），不用重新输入；它本来答的是别的问题
         const coordinator = this.deps.coordinator;
         if (!coordinator) throw new CodedError('unavailable', '协调助手未启用');
-        this.toCoordinator(ctx, coordinator, action.payload ?? '');
+        this.toCoordinator(ctx, coordinator, action.payload ?? '', () => 'other');
         return;
       }
       case 'receipt_stop':

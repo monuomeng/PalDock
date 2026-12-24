@@ -233,8 +233,8 @@ describe('过后才收到的话按发的时候算', () => {
     const quote = (text: string, eventId: string, replyTo: string) => day.phone.say(text, eventId, { ...sent(Date.now() - HALF), body: { kind: 'text', text, mentionsBot: false, replyTo } });
     quote('可以', 'other', 'om_other');
     ai!.rounds[0]!.done();
-    expect((await turn(2)).request.prompt).toContain('引用的是别的卡片');
-    await expect(decideWith(2, q)).rejects.toThrow('引用的是别的卡片');
+    expect((await turn(2)).request.prompt).toContain('引用了别的卡片');
+    await expect(decideWith(2, q)).rejects.toThrow('引用了别的卡片');
     ai!.rounds[1]!.done();
     quote('可以', 'same', ref);
     await turn(3);

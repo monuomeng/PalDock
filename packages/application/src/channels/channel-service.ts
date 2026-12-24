@@ -9,6 +9,7 @@ import {
   type ChannelSettingsRecord,
   type ConversationRecord,
   type EphemeralEvent,
+  type HeldMessage,
   type PairingRecord,
   type PersistentEvent,
   type StorePort,
@@ -27,6 +28,7 @@ import { InboundProcessor } from './inbound-processor.js';
 import { ChannelNotifier } from './notifier.js';
 import type { ReceiptSupervisor } from '../receipt-input.js';
 import { ReceiptService } from './receipts.js';
+import { heldMessages } from './held.js';
 import { RemoteCommands } from './remote-commands.js';
 
 /** 渠道凭据：飞书 user = App ID、secret = App Secret；Telegram user 固定为 bot、secret = Bot Token。 */
@@ -105,6 +107,7 @@ export interface ChannelConfigInput {
 export class ChannelService {
   private readonly hub: ChannelHub;
   private readonly notifier: ChannelNotifier;
+  private readonly commands: RemoteCommands;
   private readonly limits: P2Limits;
   private readonly now: () => Date;
   private readonly appIds = new Map<ChannelProvider, string>();
@@ -126,7 +129,7 @@ export class ChannelService {
       deps.supervisor && coordinator
         ? new ReceiptService({ store: deps.store, supervisor: deps.supervisor, stopRound: (wakeId) => coordinator.stopRound(wakeId), send, now: this.now, actionTtlMs: this.limits.confirmActionTtlMs })
         : undefined;
-    const commands = new RemoteCommands({
+    this.commands = new RemoteCommands({
       ...common,
       tasks: deps.tasks,
       ...(deps.coordinator ? { coordinator: deps.coordinator } : {}),
@@ -139,7 +142,7 @@ export class ChannelService {
       ...(this.receipts ? { receipts: this.receipts } : {}),
       reply: send,
     });
-    const processor = new InboundProcessor({ ...common, handler: commands, reply: send });
+    const processor = new InboundProcessor({ ...common, handler: this.commands, reply: send });
     this.hub = new ChannelHub({
       ...common,
       publishEphemeral: deps.publishEphemeral,
@@ -198,6 +201,15 @@ export class ChannelService {
     const changed = presence.locked !== this.presence.locked || presence.idle !== this.presence.idle;
     this.presence = presence;
     if (changed) this.escalate();
+  }
+
+  /** 恢复数据以前发、又投来一次的话：没有照做的，和在电脑上处理其中一句。 */
+  held(): HeldMessage[] {
+    return heldMessages(this.deps.store);
+  }
+
+  settleHeld(token: string, forward: boolean): void {
+    this.commands.settleHeld(token, forward);
   }
 
   escalate(): void {

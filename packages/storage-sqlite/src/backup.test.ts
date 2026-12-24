@@ -46,6 +46,22 @@ const atoms = (file: string) => {
 };
 
 describe('手动备份', () => {
+  it('备份途中新写的产物：备份的库里引用了的，文件一定也在（先抄库、后抄产物）', async () => {
+    const checks = join(data, 'artifacts', 'checks');
+    store.db.raw.exec('CREATE TABLE pad (x BLOB); CREATE TABLE refs (name TEXT)');
+    for (let i = 0; i < 200; i++) store.db.run('INSERT INTO pad VALUES (randomblob(100000))');
+    const going = store.backup();
+    // 先写文件再写引用，和产品里一样
+    writeFileSync(join(checks, 'late.txt'), 'late');
+    store.db.run(`INSERT INTO refs VALUES ('late.txt')`);
+    const { path } = await going;
+    const copy = new DatabaseSync(join(path, 'paldock.db'), { readOnly: true });
+    const refs = copy.prepare('SELECT name FROM refs').all() as { name: string }[];
+    copy.close();
+    expect(refs).toHaveLength(1);
+    expect(refs.every((r) => existsSync(join(path, 'artifacts', 'checks', r.name)))).toBe(true);
+  });
+
   it('主库、证据文件、每个项目的记忆、桌面设置都在，清单对得上；原来的一个字不动', async () => {
     writeFileSync(join(data, 'artifacts', 'checks', 'a.txt'), 'ok');
     writeFileSync(settings(), '{"lifecycle":"exit"}');

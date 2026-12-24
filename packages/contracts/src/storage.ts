@@ -569,6 +569,8 @@ export interface ChannelStorePort {
   /** 这个会话里的按钮，用过的、作废的也给（只拿来说清楚为什么点了没用）。 */
   action(token: string, conversationId: string): ChannelActionRecord | undefined;
   voidActions(targetId: string): number;
+  /** 目标以 prefix 开头、还能点的按钮，先建的在前。 */
+  pendingActions(prefix: string): (ChannelActionRecord & { createdAt: string })[];
   listSettings(): ChannelSettingsRecord[];
   updateSettings(provider: ChannelProvider, expectedVersion: number, enabled: boolean, proxyUrl: string | null): Change<ChannelSettingsRecord>;
   getCursor(provider: ChannelProvider, account: string): string | undefined;

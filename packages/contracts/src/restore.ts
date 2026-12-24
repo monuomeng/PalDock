@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ChannelProvider } from './channels.js';
 import type { PersistentEvent } from './events.js';
 
 /** 从备份恢复以后作废了什么（P6-02）：只存编号和条数，标题在看的时候现查（清掉个人数据以后就查不到了）。 */
@@ -21,8 +22,13 @@ export const RestoreSummary = z.object({
   /** 批准了、没有启动的常驻进程和长任务。 */
   processIds: z.array(z.string().min(1)).max(50),
   processes: z.number().int().nonnegative(),
-  /** 备份时在等他批、现在还能批的审批。 */
+  /** 备份时在等他批的审批、Git 卡片：都作废，要的话让助手重新提。 */
   approvals: z.number().int().nonnegative(),
+  gitOps: z.number().int().nonnegative(),
+  /** 手机上没过期的按钮。 */
+  buttons: z.number().int().nonnegative(),
+  /** 撤掉的「本任务内同范围」授权。 */
+  exceptions: z.number().int().nonnegative(),
   /** 重新打底的巡检。 */
   inspections: z.number().int().nonnegative(),
 });
@@ -53,9 +59,25 @@ export interface RestoreNotice {
   lines: string[];
 }
 
+/** 拦下的话在渠道按钮里的目标：前缀加平台事件 ID。 */
+export const HELD_TARGET = 'held:';
+
+/** 恢复数据以前发的话，平台又投来一次：没有照做，等他点。手机的卡片和「待我处理」里是同一件。 */
+export interface HeldMessage {
+  token: string;
+  provider: ChannelProvider;
+  text: string;
+  /** 他什么时候发的；说不准的给收到的时刻。 */
+  at: string;
+}
+
 /** 库里一次作废掉的几种队列（各多少条）。 */
 export interface VoidedQueues {
   cards: number;
+  buttons: number;
+  exceptions: number;
+  /** 上次恢复以后拦下、还没点的话。 */
+  held: number;
   inbound: number;
   plans: number;
   inspections: number;
@@ -63,7 +85,7 @@ export interface VoidedQueues {
 }
 
 export interface RestoreStorePort {
-  /** 等着自动往下走的几张队列一次作废（发件、收件、唤醒、回执、压着的通知、计划倒计时、巡检的底子）。在作废的那个事务里调用。 */
+  /** 等着自动往下走的几张队列一次作废（发件、收件、唤醒、回执、压着的通知、计划倒计时、巡检的底子、手机上的按钮、任务里的授权例外）。在作废的那个事务里调用。 */
   voidQueues(reason: string): VoidedQueues;
   /** 从 since 起新添了多少，和现在在跑几个任务。 */
   lossSince(since: string): RestoreLoss;
@@ -78,4 +100,6 @@ export interface RestoreStorePort {
   /** 最近一次恢复的时刻；没恢复过为 null。 */
   lastAt(): string | null;
   acknowledge(seq: number): PersistentEvent[];
+  /** 拦下的话变了，还有几句等他点。 */
+  heldChanged(waiting: number): PersistentEvent;
 }

@@ -1,4 +1,4 @@
-import { CodedError, type PersistentEvent, type RestoreLoss, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues } from '@paldock/contracts';
+import { CodedError, HELD_TARGET, type PersistentEvent, type RestoreLoss, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
@@ -22,6 +22,9 @@ const SQL = {
   heldBy: `UPDATE deliveries SET held_by = NULL WHERE held_by IS NOT NULL`,
   // 走 plans_auto_confirm
   plans: `UPDATE plans SET auto_confirm_at = NULL, version = version + 1 WHERE status = 'proposed' AND auto_confirm_at IS NOT NULL RETURNING id`,
+  // 走 channel_actions_pending_by_target；过期的一起收掉，不算数
+  buttons: `UPDATE channel_actions SET status = 'void' WHERE status = 'pending' RETURNING target_id AS targetId, expires_at > ? AS live`,
+  exceptions: `UPDATE grant_exceptions SET revoked_at = ? WHERE revoked_at IS NULL`,
   // 和刚打开巡检时一样：下一轮只记现状
   inspections: `UPDATE inspection_sources SET baseline_at = NULL, baselined_branches = '[]', issues_since = NULL, issues_etag = NULL`,
   enabledInspections: `SELECT count(*) AS n FROM inspection_sources WHERE enabled = 1`,
@@ -64,7 +67,12 @@ export class RestoreRepository implements RestoreStorePort {
       this.db.run(SQL.held);
       this.db.run(SQL.heldBy);
       this.db.run(SQL.inspections);
+      const buttons = this.db.all<{ targetId: string; live: number }>(SQL.buttons, at).filter((b) => b.live);
+      const held = buttons.filter((b) => b.targetId.startsWith(HELD_TARGET)).length;
       return {
+        buttons: buttons.length - held,
+        held,
+        exceptions: this.db.run(SQL.exceptions, at),
         cards: this.db.run(SQL.outbox, reason),
         inbound: this.db.run(SQL.inbox),
         plans: plans.length,
@@ -105,6 +113,10 @@ export class RestoreRepository implements RestoreStorePort {
   lastAt(): string | null {
     if (this.last === undefined) this.last = this.db.all<{ at: string }>(SQL.list)[0]?.at ?? null;
     return this.last;
+  }
+
+  heldChanged(waiting: number): PersistentEvent {
+    return this.events.append(DATA, { type: 'data.held_changed', payload: { waiting } });
   }
 
   acknowledge(seq: number): PersistentEvent[] {

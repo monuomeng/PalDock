@@ -79,6 +79,9 @@ export const unsureTitle = ({ subject, card }: { subject: string | null; card: C
 export const undeliveredCard = (title: string, why: string, text: string, token: string): Card =>
   card(title, 'warning', [why, `你的原话：「${clip(text, 300)}」`], [button('把这句话发给协调助手', token)]);
 
+export const heldCard = (text: string, token: string): Card =>
+  card('这句没有照做', 'warning', ['这是恢复数据以前发的，不知道当时做过没有。', `你的原话：「${clip(text, 300)}」`], [button('再交给协调助手', token)]);
+
 export function pairingCard(code: string): Card {
   return card('请在电脑上确认绑定', 'warning', [
     '这个账号还没有绑定到 PalDock。',

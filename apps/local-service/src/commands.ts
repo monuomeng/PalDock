@@ -32,6 +32,8 @@ export function createHandlers(
     'recovery.report': () => recovery.report(),
     'restore.notice': () => restoreNotice(store),
     'restore.acknowledge': ({ seq }) => acknowledgeRestore(store, publish, seq),
+    'restore.held': () => channels.held(),
+    'restore.settleHeld': ({ token, forward }) => channels.settleHeld(token, forward),
     'task.create': ({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }) =>
       tasks.createTask({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }),
     'task.list': ({ limit, workspaceId }) => tasks.listTasks(limit, workspaceId),

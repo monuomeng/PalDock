@@ -1145,6 +1145,34 @@ await page.evaluate(() => {
   window.__previewEvent({ type: 'data.restore_seen', aggregateId: 'data', payload: { seq: 7 } });
 });
 await page.waitForFunction(() => !document.querySelector('[data-e2e="restore-card"]') && !document.querySelector('[data-e2e="attention-count"]').hasAttribute('data-dot'));
+// 恢复数据以前发的话又投来（P6-02）：原话、哪来的、两个按钮；长的不撑宽；点了带着那一句的编号和选的哪个
+await page.evaluate(() => {
+  const f = window.paldock.__f;
+  f['restore.held'] = [
+    { token: 't1', provider: 'feishu', text: '把登录页改了', at: '2026-12-23T05:00:00.000Z' },
+    { token: 't2', provider: 'telegram', text: 'https://example.com/'.concat('verylong'.repeat(60)), at: '2026-12-23T05:10:00.000Z' },
+  ];
+  const real = window.paldock.request;
+  window.__held = [];
+  window.paldock.request = (name, args) => (name === 'restore.settleHeld' && window.__held.push(args), real(name, args));
+  window.__previewEvent({ type: 'data.held_changed', aggregateId: 'data', payload: { waiting: 2 } });
+});
+await page.waitForSelector('[data-e2e="held-card"]');
+await page.waitForFunction(() => document.querySelector('[data-e2e="attention-count"]').hasAttribute('data-dot'));
+const heldSeen = { ...(await badgeOf()), ...(await page.evaluate(() => ({ items: [...document.querySelectorAll('[data-e2e="held-item"]')].map((x) => x.textContent), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }))) };
+await page.click('[data-e2e="held-item"]:nth-of-type(1) [data-e2e="held-forward"]');
+await page.click('[data-e2e="held-item"]:nth-of-type(2) [data-e2e="held-drop"]');
+const heldSettled = await page.evaluate(() => {
+  window.paldock.__f['restore.held'] = [];
+  window.__previewEvent({ type: 'data.held_changed', aggregateId: 'data', payload: { waiting: 0 } });
+  return window.__held;
+});
+await page.waitForFunction(() => !document.querySelector('[data-e2e="held-card"]') && !document.querySelector('[data-e2e="attention-count"]').hasAttribute('data-dot'));
+check(
+  '恢复数据以前发的话：原话和来处都在、长的不撑宽、图标栏一个小点；再交和不用了各带对的那一句；处理完就收',
+  heldSeen.items.length === 2 && heldSeen.items[0].includes('「把登录页改了」 · 飞书') && heldSeen.items[1].includes('Telegram') && heldSeen.overflow <= 0 && heldSeen.dot && heldSeen.label === '有恢复数据以前发的话等你看' && JSON.stringify(heldSettled) === JSON.stringify([{ token: 't1', forward: true }, { token: 't2', forward: false }]),
+  JSON.stringify({ heldSeen, heldSettled }),
+);
 await page.evaluate(() => {
   const f = window.paldock.__f;
   f['attention.list'] = f.__att0;
@@ -2459,7 +2487,7 @@ for (const width of [1280, 1024]) {
   await sp.click(`${editorOf} [data-e2e="settings-save"]`);
   await sp.waitForSelector(`${editorOf} [data-e2e="settings-saved"]`, { timeout: 5000 });
   // 只看改东西的命令（读的那些按名字排除）
-  const saved = await sp.evaluate((sel) => ({ calls: window.__calls.filter(([n]) => !/\.(list|get|overview|grants|settings|preview|models|stats|status|report|notice|config|pairings|accounts|groups)$/.test(n)), line: document.querySelector(`${sel} [data-e2e="settings-saved"]`).textContent }), editorOf);
+  const saved = await sp.evaluate((sel) => ({ calls: window.__calls.filter(([n]) => !/\.(list|get|overview|grants|settings|preview|models|stats|status|report|notice|held|config|pairings|accounts|groups)$/.test(n)), line: document.querySelector(`${sel} [data-e2e="settings-saved"]`).textContent }), editorOf);
   const grantCall = saved.calls.find(([n]) => n === 'project.setGrant')?.[1];
   const levelCall = saved.calls.find(([n]) => n === 'workspace.setRemoteApprovalLevel')?.[1];
   check(

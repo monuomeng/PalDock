@@ -21,6 +21,8 @@ export interface InboundContext {
   sentAt?: string;
   /** 没和平台对过钟：说不清他是什么时候发的。 */
   unsure?: boolean;
+  /** 没对过钟时平台自己写的发送时刻：两边差多少不知道，只能粗看。 */
+  platformAt?: string;
   /** 这条消息的平台编号（Telegram）。 */
   messageId?: string;
 }
@@ -83,8 +85,8 @@ export class InboundProcessor {
       if (body.kind === 'text' && !body.mentionsBot) return reject('not_mentioned');
     }
     if (waitMs > 0) return { waitMs };
-    const { eventId, sentAt, unsure, messageId } = envelope;
-    const ctx: InboundContext = { eventId, account, conversation, ...(sentAt ? { sentAt } : {}), ...(unsure ? { unsure } : {}), ...(messageId ? { messageId } : {}) };
+    const { eventId, sentAt, unsure, platformAt, messageId } = envelope;
+    const ctx: InboundContext = { eventId, account, conversation, ...(sentAt ? { sentAt } : {}), ...(unsure ? { unsure } : {}), ...(platformAt ? { platformAt } : {}), ...(messageId ? { messageId } : {}) };
     return body.kind === 'action' ? this.deps.handler.action(ctx, body.token) : this.deps.handler.text(ctx, body.text, body.replyTo);
   }
 

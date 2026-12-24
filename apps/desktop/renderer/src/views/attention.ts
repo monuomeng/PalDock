@@ -1,7 +1,7 @@
-import type { ApprovalRecord, AttentionItem, RecoveryItem, RecoveryKind, RestoreNotice, WorkspaceRecord } from '@paldock/contracts';
+import type { ApprovalRecord, AttentionItem, HeldMessage, RecoveryItem, RecoveryKind, RestoreNotice, WorkspaceRecord } from '@paldock/contracts';
 import { call } from '../api.js';
 import { h } from '../dom.js';
-import { ATTENTION_LABEL, time } from '../format.js';
+import { ATTENTION_LABEL, CHANNEL_NAME, time } from '../format.js';
 import { attentionLink, chatLink, navigate, taskLink } from '../router.js';
 import { revealAndFlash } from '../scroll-anchor.js';
 import { approvalGroupView, approvalView, type Act } from './approval-card.js';
@@ -29,11 +29,12 @@ function badges({ wait, stuck, notices }: DirCounts): HTMLElement {
  * focus = unconfirmed：从顶上「有执行器断线」那条点进来，滚到第一条执行状态待确认并闪一下。
  */
 export async function attentionView(route: { workspaceId: string | undefined; filter?: string | undefined; focus?: string | undefined }, refresh: () => void): Promise<HTMLElement> {
-  const [items, recovered, workspaces, restored] = await Promise.all([
+  const [items, recovered, workspaces, restored, held] = await Promise.all([
     call('attention.list', {}),
     call('recovery.report', {}).catch(() => [] as RecoveryItem[]),
     call('workspace.list', {}),
     call('restore.notice', {}).catch(() => null),
+    call('restore.held', {}).catch(() => [] as HeldMessage[]),
   ]);
   const error = h('p', { class: 'error', role: 'alert' });
   // 处理完由事件重绘（审批决定后条目消失）；失败时把原因留在页面上
@@ -81,6 +82,7 @@ export async function attentionView(route: { workspaceId: string | undefined; fi
       inProject.length > 0 ? h('nav', { class: 'chips att-filters', 'aria-label': '按类别筛选' }, chip(null, '全部', inProject.length), ...filters.map(([f, n]) => chip(f, FILTER_LABEL[f], n))) : null,
       error,
       restored ? restoreCard(restored, act) : null,
+      held.length > 0 ? heldPanel(held, act) : null,
       recovered.length > 0 ? recoveryPanel(recovered) : null,
       inProject.length === 0 ? emptyState(selected) : list,
     ),
@@ -104,6 +106,30 @@ function restoreCard(notice: RestoreNotice, act: Act): HTMLElement {
     h('p', {}, h('strong', {}, '数据换成了另一份'), h('span', { class: 'hint' }, ` · ${time(notice.at)}`)),
     h('ul', {}, ...notice.lines.map((line) => h('li', {}, line))),
     h('div', { class: 'actions' }, h('button', { type: 'button', 'data-e2e': 'restore-ack', onclick: act(() => call('restore.acknowledge', { seq: notice.seq })) }, '知道了')),
+  );
+}
+
+/** 恢复数据以前从手机发的话，平台又投来一次：不知道做过没有，没有照做。手机的卡片上是同一个按钮，点了哪边都算。 */
+function heldPanel(held: readonly HeldMessage[], act: Act): HTMLElement {
+  const settle = (token: string, forward: boolean) => act(() => call('restore.settleHeld', { token, forward }));
+  return h(
+    'section',
+    { class: 'panel review', 'data-e2e': 'held-card', 'aria-label': '恢复数据以前发的话' },
+    h('p', {}, h('strong', {}, `${held.length} 句恢复数据以前从手机发的话，没有照做`)),
+    h('p', { class: 'hint' }, '平台又投来了一次，不知道当时做过没有。还要做的，再交给协调助手。'),
+    ...held.map((m) =>
+      h(
+        'div',
+        { class: 'held', 'data-e2e': 'held-item' },
+        h('p', {}, `「${m.text}」`, h('span', { class: 'hint' }, ` · ${CHANNEL_NAME[m.provider]} · ${time(m.at)}`)),
+        h(
+          'div',
+          { class: 'actions' },
+          h('button', { type: 'button', 'data-e2e': 'held-forward', onclick: settle(m.token, true) }, '再交给协调助手'),
+          h('button', { type: 'button', 'data-e2e': 'held-drop', onclick: settle(m.token, false) }, '不用了'),
+        ),
+      ),
+    ),
   );
 }
 

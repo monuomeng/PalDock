@@ -133,6 +133,10 @@ const SQL = {
   selectAction: `SELECT ${COLUMNS.action()} FROM channel_actions WHERE token = ? AND conversation_id = ?`,
   // 走 channel_actions_pending_by_target
   voidActions: `UPDATE channel_actions SET status = 'void' WHERE target_id = ? AND status = 'pending'`,
+  // 走 channel_actions_pending_by_target
+  pendingActions: `
+    SELECT ${COLUMNS.action()}, created_at AS createdAt FROM channel_actions
+     WHERE status = 'pending' AND target_id >= ?1 AND target_id < ?1 || char(0x10ffff) AND expires_at > ?2 ORDER BY created_at, rowid`,
   selectSettings: `SELECT ${COLUMNS.settings()} FROM channel_settings ORDER BY provider`,
   updateSettings: `
     UPDATE channel_settings SET enabled = ?, proxy_url = ?, version = version + 1, updated_at = ?
@@ -355,6 +359,10 @@ export class ChannelRepository implements ChannelStorePort {
 
   voidActions(targetId: string): number {
     return this.db.run(SQL.voidActions, targetId);
+  }
+
+  pendingActions(prefix: string): (ChannelActionRecord & { createdAt: string })[] {
+    return this.db.all<ChannelActionRecord & { createdAt: string }>(SQL.pendingActions, prefix, this.clock.iso());
   }
 
   listSettings(): ChannelSettingsRecord[] {
