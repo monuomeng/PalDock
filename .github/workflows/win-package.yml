@@ -88,6 +88,18 @@ jobs:
           }
           Get-Content win-out/login-items.txt
 
+      # 把系统关机时发给窗口的消息发给打包版，看来不来得及关好数据库（P6-03）；不真的关机
+      - name: 打包版收到关机消息
+        if: always()
+        env:
+          PALDOCK_APP_EXECUTABLE: ${{ github.workspace }}\release\desktop\win-unpacked\PalDock.exe
+        run: node scripts/p6/session-end-check.mjs 2>&1 | tee win-out/session-end.log
+
+      # 500 MB 和 2 GB 的库从头检查要多久（P6-03）：只量不判
+      - name: 大数据库检查用时
+        if: always()
+        run: node scripts/p6/startup-check.mjs --big 2>&1 | tee win-out/startup-check.log
+
       # 打包版里的 Node 也认得到改时区（P6-05）；会改整台机器的时区，改完改回去
       - name: 打包版改时区
         if: always()
