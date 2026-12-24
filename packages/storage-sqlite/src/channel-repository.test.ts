@@ -299,6 +299,8 @@ describe('outbox', () => {
       ['delivery:todo:a:1', 'failed', ['', 0, 0]],
       ['delivery:todo:ab:1', 'pending', whole],
     ]);
+    // 抹过的不再数
+    expect(store.outbox.forget([])).toBe(0);
     expect(store.outbox.messageRef(conversation.id, 'delivery:call:sent')).toBe('om_1');
     expect(store.outbox.unsure(60_000).map((u) => u.card.title)).toEqual([card.title]);
     expect(store.db.all(`SELECT token, payload FROM channel_actions ORDER BY rowid`)).toEqual([{ token: used, payload: null }, { token: waiting, payload: '还能点的' }]);

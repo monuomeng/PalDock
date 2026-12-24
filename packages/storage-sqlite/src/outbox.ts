@@ -68,7 +68,8 @@ const SQL = {
   // 有结果的卡片只抹正文：行、主题、状态还要用来防重、改原来那张。不确定到没到的留标题，设置里列着。整表扫，只在清除和删对话时做
   blankCards: `
     UPDATE outbox SET payload = json_object('title', iif(status = 'unknown', json_extract(payload, '$.title'), ''), 'tone', 'info', 'lines', json('[]'), 'buttons', json('[]'))
-     WHERE status IN ('sent', 'failed', 'unknown') AND payload <> '{"title":"","tone":"info","lines":[],"buttons":[]}'`,
+     WHERE status IN ('sent', 'failed', 'unknown')
+       AND (json_array_length(payload, '$.lines') > 0 OR json_array_length(payload, '$.buttons') > 0 OR (status <> 'unknown' AND json_extract(payload, '$.title') <> ''))`,
   // 用过、作废、过期的按钮：「把这句话发给协调助手」带着原话
   blankButtons: `UPDATE channel_actions SET payload = NULL WHERE payload IS NOT NULL AND (status <> 'pending' OR expires_at <= ?)`,
   // 扫 pending 的部分索引

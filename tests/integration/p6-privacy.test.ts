@@ -96,7 +96,11 @@ describe('删掉那个对话以后', () => {
     const sessionId = personal();
     day.store.coordinator.renameMainSession(sessionId, '去柒柒肆玖', 'auto');
     expect(where('玖壹伍陆')).toEqual(['messages.body', 'outbox.payload']);
+    // 全文索引的影子表翻不出来，走产品的搜索
+    const search = (query: string) => (run('messages.search', { query, limit: 20 }) as unknown[]).length;
+    expect([search('柒柒肆玖'), search('玖壹伍陆')]).toEqual([1, 1]);
     run('chat.delete', { sessionId });
+    expect([search('柒柒肆玖'), search('玖壹伍陆')]).toEqual([0, 0]);
     expect([where('柒柒肆玖'), where('玖壹伍陆')]).toEqual([[], []]);
   });
 });
