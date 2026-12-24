@@ -13,7 +13,7 @@ import type { ProcessList } from '@paldock/platform';
 import type { Card, HostedPatch, HostedProcessRecord, HostedStatus, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
 import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
 
@@ -891,6 +891,29 @@ describe('AU-14 重启后按身份核实（构造的进程表）', { timeout: 60
     expect(said().map((m) => m.body)).toEqual([
       '电脑重启或关机后，这些托管的进程不在了，PalDock 不会自动重新启动（要用时让助手再启动）：\n- 「演示网页」（任务「网页」启动的）\n- 「演示网页」（任务「网页」启动的）',
     ]);
+  });
+
+  it('长任务跑到一半电脑睡了 9 小时：睡着的不算运行时间，不停它；醒着满了最长运行时间才停', async () => {
+    await setup();
+    const job = seeded('running', {}, 'job');
+    table = { ok: true, processes: [WRAPPER, CHILD] };
+    hosted.stop();
+    let awake = Date.now();
+    hosted = new HostedProcessService({ store, publish: (b) => events.push(...b), log: (m) => logs.push(m), dataRoot: join(root, 'data'), ops, limits: LIMITS, bootTime: () => 0, awakeNow: () => awake });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      hosted.start();
+      await new Promise((r) => setTimeout(r, 300));
+      vi.setSystemTime(Date.now() + 9 * 3_600_000);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(store.processes.get(job.id)!.status).toBe('running');
+      awake += 601 * LIMITS.minuteMs;
+      await until(() => store.processes.get(job.id)!, (p) => p.status === 'stopped', '到时限停掉');
+      expect(store.processes.get(job.id)!.stopReason).toBe('timeout');
+    } finally {
+      vi.useRealTimers();
+    }
+    hosted.stop();
   });
 
   it('长任务只剩命令、包装没了：仍在跑；之后命令也不在了，记不到退出码，不算完成', async () => {

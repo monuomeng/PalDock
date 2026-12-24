@@ -72,6 +72,10 @@ export const notice = (title: string, ...lines: string[]) => card(title, 'info',
 export const warning = (title: string, ...lines: string[]) => card(title, 'warning', lines);
 
 /** 明确回复了一个问题但没送达（2026-12-01 Willem 定）：说明原因、保留原话，按钮把这句话原样发给协调助手。 */
+/** 到点提醒的卡片标题都一样，列给他看时带上是哪一条；别的只写标题（外部文字不带出来）。 */
+export const unsureTitle = ({ subject, card }: { subject: string | null; card: Card }): string =>
+  subject?.startsWith('delivery:todo:') && card.lines[0] ? `${card.title}：${card.lines[0].slice(0, 60)}` : card.title;
+
 export const undeliveredCard = (title: string, why: string, text: string, token: string): Card =>
   card(title, 'warning', [why, `你的原话：「${clip(text, 300)}」`], [button('把这句话发给协调助手', token)]);
 

@@ -105,7 +105,7 @@ describe('适配器', () => {
         h.state('connected');
       },
       close: () => calls.push('close'),
-      sendCard: async (chatId) => (calls.push(`send:${chatId}`), 'om_9'),
+      sendCard: async (chatId) => (calls.push(`send:${chatId}`), { id: 'om_9', at: 1_766_000_000_000 }),
       patchCard: async (id) => void calls.push(`patch:${id}`),
       botOpenId: async () => 'ou_bot',
       userName: async (id) => (calls.push(`name:${id}`), userName(id)),

@@ -14,6 +14,7 @@ import {
   type SubtaskRecord,
 } from '@paldock/contracts';
 import { headline, isSimplePlan, runMachine, taskMachine, taskRef } from '@paldock/domain';
+import { awakeTimeout, type AwakeTimer } from '@paldock/platform';
 import { memberOfDispatch, REVIEWER_ROLE } from './members.js';
 import { kickoffAnswerPrompt, kickoffBriefText, kickoffPrompt, kickoffWorkBlock } from './prompts.js';
 import { basisOf, MAX_REQUIREMENT } from './requirements.js';
@@ -57,7 +58,7 @@ export interface KickoffDeps {
  * 开工会那一轮挂在这个角色的第一个节点上，用的是之后干活的那个角色会话：开工时续用它，读过的代码和问答都还在。
  */
 export class KickoffService {
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly timers = new Map<string, AwakeTimer>();
   private readonly batch: MicroBatch<PersistentEvent>;
   /** 释放挂起的节点放到下一个微任务：开工会那一轮的 Run 在事件发出时还占着节点。 */
   private readonly release: MicroBatch<string>;
@@ -113,7 +114,7 @@ export class KickoffService {
 
   stop(): void {
     this.stopping = true;
-    for (const timer of this.timers.values()) clearTimeout(timer);
+    for (const timer of this.timers.values()) timer.stop();
     this.timers.clear();
   }
 
@@ -173,8 +174,8 @@ export class KickoffService {
 
   private arm(kickoffId: string, role: string, subtaskId: string): void {
     const key = `${kickoffId}:${role}`;
-    clearTimeout(this.timers.get(key));
-    const timer = setTimeout(() => {
+    this.timers.get(key)?.stop();
+    const timer = awakeTimeout(() => {
       this.timers.delete(key);
       const member = this.store.kickoffs.members(kickoffId).find((m) => m.role === role);
       if (!member || done(member.status)) return;
@@ -183,13 +184,12 @@ export class KickoffService {
       this.deps.supervisor.cancel(subtaskId);
       this.settle(kickoffId);
     }, this.deps.roundTimeoutMs ?? ROUND_TIMEOUT_MS);
-    timer.unref?.();
     this.timers.set(key, timer);
   }
 
   private disarm(kickoffId: string, role: string): void {
     const key = `${kickoffId}:${role}`;
-    clearTimeout(this.timers.get(key));
+    this.timers.get(key)?.stop();
     this.timers.delete(key);
   }
 

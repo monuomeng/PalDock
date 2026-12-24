@@ -28,6 +28,8 @@ export interface TgEntity {
 
 export interface TgMessage {
   message_id: number;
+  /** 发送时刻，秒。 */
+  date?: number;
   from?: TgUser;
   chat: TgChat;
   text?: string;
@@ -98,6 +100,7 @@ export function parseUpdate(update: TgUpdate, bot: BotIdentity): Parsed | undefi
         ...textOf(message, bot),
         ...(message.reply_to_message?.message_id ? { replyTo: String(message.reply_to_message.message_id) } : {}),
       },
+      ...(message.date ? { sentAt: new Date(message.date * 1000).toISOString() } : {}),
     };
   }
   if (query?.message && query.data) {

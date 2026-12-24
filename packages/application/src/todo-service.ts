@@ -15,11 +15,13 @@ import {
   orderTodos,
   parseLocalMinute,
   parseTodoCommand,
+  passedText,
   recurrenceProblem,
   recurrenceText,
   rezoned,
   saysPastTime,
   whenText,
+  withLate,
   LATE_MS,
   momentText,
   type Capture,
@@ -53,6 +55,14 @@ export interface TodoDeps {
 
 type Handled = { handled: false } | { handled: true; note: string };
 const NOT_HANDLED: Handled = { handled: false };
+const PASSED: Handled = { handled: true, note: '宿主没照做：说的时间已经过了' };
+
+/** 要记的这件事，说的时刻已经过去了：返回那个时刻的说法。 */
+function goneBy(c: Capture, now: Date): string | null {
+  const at = c.kind === 'remind' ? c.at : c.dueAt;
+  if (at) return at <= now ? whenText(at, now) : null;
+  return c.plannedOn && c.plannedOn < localDate(now) ? dayText(c.plannedOn, now) : null;
+}
 
 /** 到点记录、汇总记录留多久（监督 12-18 定）。 */
 const FIRE_KEEP_MS = 30 * 86_400_000;
@@ -103,7 +113,7 @@ export class TodoService {
    * by：desktop / feishu / telegram。记在说话的对话所在的地方（个人空间或项目）；群里的「提醒我」记成个人提醒，
    * 明说到时通知大家的记成群所属项目的群提醒。群里不认改已有待办的说法。
    */
-  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number): Handled {
+  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number, said?: Date): Handled {
     if (source !== null || taskId !== null) return NOT_HANDLED;
     const session = this.store.coordinator.getMainSession(sessionId);
     const personal = personalSpaceOf(this.store);
@@ -113,17 +123,25 @@ export class TodoService {
     const group = conversation?.kind === 'group';
     // 对话接着群、这句是你在桌面上说的：群里没看到这句，回执只留在桌面（监督审 f35801d E1）；接着单聊的照旧转过去
     const deskOnly = by === 'desktop' && this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
-    const say = (text: string) => this.reply(sessionId, text, deskOnly);
     const now = this.now();
+    const say = (text: string) => this.reply(sessionId, withLate(text, said, now), deskOnly);
+    // 过后才收到的话：「今天」「10 分钟后」按他发的时候算；算出来已经过去的不建，说清楚
+    const asOf = said ?? now;
+    const passed = (at: string) => this.reply(sessionId, passedText(text, asOf, at, now), deskOnly);
     if (!group) {
-      const command = parseTodoCommand(text, now);
+      const command = parseTodoCommand(text, asOf);
       if (command === 'ambiguous') return NOT_HANDLED;
       // 改已有待办的说法要对得上至少一条（或是「今天先做什么」）；对不上的照新待办认（「提醒我明天把报告做完」）
-      const handled = command ? this.command(say, here.id === personal.id ? null : here, text, command, now) : NOT_HANDLED;
+      const handled = command ? this.command(say, passed, here.id === personal.id ? null : here, text, command, now, asOf) : NOT_HANDLED;
       if (handled.handled) return handled;
     }
-    const capture = captureTodo(text, now, { group });
+    const capture = captureTodo(text, asOf, { group });
     if (capture === null || capture === 'ambiguous') return NOT_HANDLED;
+    const gone = said && goneBy(capture, now);
+    if (gone) {
+      passed(gone);
+      return PASSED;
+    }
     const personalInGroup = group && !(capture.kind === 'remind' && capture.notify === 'group');
     const workspace = personalInGroup ? personal : here;
     const from: TodoSource = by === 'feishu' || by === 'telegram' ? by : 'desk';
@@ -170,7 +188,7 @@ export class TodoService {
    * 对已有待办的固定说法。project：项目对话里只对这个项目的；个人空间里对全部（null）。
    * 说的词对不上返回没处理（调用方再看是不是一条新的）；对上多条宿主列出来，不改。
    */
-  private command(say: (text: string) => void, project: WorkspaceRecord | null, text: string, command: TodoCommand, now: Date): Handled {
+  private command(say: (text: string) => void, passed: (at: string) => void, project: WorkspaceRecord | null, text: string, command: TodoCommand, now: Date, asOf: Date): Handled {
     const open = project === null ? this.store.todos.allOpen() : this.store.todos.openOf(project.id);
     if (command.op === 'today') {
       // 项目里今天这一份是空的：「今天先做什么」多半是问项目的活，交项目的协调助手
@@ -180,7 +198,12 @@ export class TodoService {
       return { handled: true, note: '宿主列出了今天的次序' };
     }
     // 「今天先做文档」只在个人空间和单聊认；项目对话、群里多半是指挥团队（监督复审 53f9df3 第 2 条）
-    if (command.op === 'first') return project ? NOT_HANDLED : this.first(say, open, command.query, now);
+    if (command.op === 'first') {
+      if (project || matchFirst(open, command.query).length === 0) return NOT_HANDLED;
+      if (localDate(asOf) === localDate(now)) return this.first(say, open, command.query, now);
+      passed(dayText(localDate(asOf), now));
+      return PASSED;
+    }
     // 项目对话里「完成周报」可能是让团队去做：只认说了已经做完的（带「了」或「已」）
     if (project && command.op === 'done' && !/[了已]/.test(text)) return NOT_HANDLED;
     const found = matchAll(open, command.query);
@@ -190,13 +213,18 @@ export class TodoService {
       return { handled: true, note: '宿主列出了对上的几条，没改' };
     }
     const todo = found[0]!;
+    const gone = command.op === 'snooze' && command.at <= now ? whenText(command.at, now) : command.op === 'postpone' && command.to !== null && command.to < localDate(now) ? dayText(command.to, now) : null;
+    if (gone) {
+      passed(gone);
+      return PASSED;
+    }
     // 带周期提醒的「做完了」多半说的是今天这一次：不标完成、不停提醒（监督复审 3d3b85e 第 A 条）
     const recurring = command.op === 'done' ? this.liveRecurring(todo.id) : undefined;
     if (recurring) {
       // 在等你确认的：你说做完了就是这次确认了，回到待办（和待办页的「确认完成」一样，监督复审 0bddd95 第 2 条）
       const confirmed = todo.status === 'waiting_confirm';
       if (confirmed) this.update(todo, { status: 'todo' });
-      say(this.doneToday(todo, recurring, now, confirmed));
+      say(this.doneToday(todo, recurring, now, confirmed, asOf));
       this.store.audit.append('host', 'todo.done_occurrence', todo.id, 'ok');
       return { handled: true, note: '宿主按周期提醒的这一次处理了，没标完成' };
     }
@@ -347,11 +375,12 @@ export class TodoService {
   }
 
   /** 周期提醒的「做完了」：今天这次还没响就跳过今天这次；回执说下次几点照常提醒。 */
-  private doneToday(todo: TodoRecord, trigger: TodoTriggerRecord, now: Date, confirmed = false): string {
+  private doneToday(todo: TodoRecord, trigger: TodoTriggerRecord, now: Date, confirmed = false, asOf = now): string {
     const next = new Date(trigger.nextFireAt!);
     const tail = '要整个停掉就说一声。';
     const head = confirmed ? `好，「${todo.title}」这次确认了，回到待办；` : `好，「${todo.title}」`;
-    if (localDate(next) !== localDate(now)) {
+    // 昨晚说的「做完了」今早才收到：说的是昨天那次，今天的照常响
+    if (localDate(next) !== localDate(asOf)) {
       return confirmed ? `${head}下次 ${whenText(next, now)} 照常提醒。${tail}` : `「${todo.title}」是${recurrenceText(trigger.rule!)} 的周期提醒，下次 ${whenText(next, now)} 照常提醒。${tail}`;
     }
     const after = nextFire(trigger.rule!, next, trigger.activeFrom, trigger.activeTo);

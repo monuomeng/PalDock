@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { CheckCommand, CheckStatus } from '@paldock/contracts';
-import { childEnv, killProcessTree, resolveExecutable } from '@paldock/platform';
+import { awakeTimeout, childEnv, killProcessTree, resolveExecutable } from '@paldock/platform';
 
 /**
  * 受控运行用户填写的检查命令（例如 `pnpm test`）。它由服务直接启动、不经执行器沙箱，所以：
@@ -101,13 +101,13 @@ export function runCheck(command: CheckCommand, options: CheckOptions): Promise<
       stopped ??= status;
       void killProcessTree(child);
     };
-    const timer = setTimeout(() => stop('timed_out'), options.timeoutMs);
+    const timer = awakeTimeout(() => stop('timed_out'), options.timeoutMs);
     const onAbort = () => stop('cancelled');
     options.signal?.addEventListener('abort', onAbort, { once: true });
     if (options.signal?.aborted) onAbort();
 
     const done = (status: CheckOutcome['status'], exitCode: number | null, extra = '') => {
-      clearTimeout(timer);
+      timer.stop();
       options.signal?.removeEventListener('abort', onAbort);
       const output = Buffer.concat(chunks).toString('utf8') + extra;
       resolve({ status, exitCode, durationMs: Date.now() - startedAt, output, truncated });

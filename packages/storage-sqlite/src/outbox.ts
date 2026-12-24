@@ -1,4 +1,4 @@
-import type { Card, ChannelProvider, OutboxItem, OutboxPort } from '@paldock/contracts';
+import type { Card, ChannelProvider, OutboxItem, OutboxPort, UnsureItem } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import { COLUMNS } from './columns.js';
 import type { Database } from './database.js';
@@ -50,6 +50,15 @@ const SQL = {
   expire: `UPDATE outbox SET status = 'failed', last_error = '${EXPIRED}' WHERE status = 'pending' AND created_at < ? RETURNING ${COLUMNS.outbox()}`,
   // 等着的不多：扫 pending 的部分索引
   waiting: `SELECT DISTINCT subject FROM outbox WHERE status = 'pending' AND subject >= ? AND subject < ? ORDER BY id`,
+  // 没有按状态的索引（不加迁移）：只扫最近的 5000 行
+  unsure: `
+    SELECT id, channel AS provider, subject, payload, created_at AS createdAt FROM outbox AS o
+     WHERE id > (SELECT COALESCE(MAX(id), 0) - 5000 FROM outbox) AND status = 'unknown' AND created_at >= ?
+       AND (subject IS NULL
+            OR (subject NOT LIKE 'receipt%'
+                AND NOT EXISTS (SELECT 1 FROM channel_messages WHERE conversation_id = o.target AND subject = o.subject)
+                AND NOT EXISTS (SELECT 1 FROM outbox AS later WHERE later.target = o.target AND later.subject = o.subject AND later.id > o.id)))
+     ORDER BY id`,
   // 一次状态变化拿走：正在发的、发到了的、结果不明的（哪怕只有一个单聊是）都不动
   takeBack: `
     UPDATE outbox SET status = 'failed', last_error = '${TAKEN_BACK}'
@@ -112,6 +121,10 @@ export class Outbox implements OutboxPort {
   takeBack(subject: string): OutboxItem | undefined {
     const [row] = this.db.all<OutboxRow>(SQL.takeBack, subject);
     return row && toItem(row);
+  }
+
+  unsure(withinMs: number): UnsureItem[] {
+    return this.db.all<Omit<UnsureItem, 'card'> & { payload: string }>(SQL.unsure, this.clock.isoAfter(-withinMs)).map(({ payload, ...rest }) => ({ ...rest, card: JSON.parse(payload) as Card }));
   }
 
   messageRef(conversationId: string, subject: string): string | undefined {

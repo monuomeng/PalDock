@@ -1,6 +1,7 @@
 import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusState, FocusView, MatterClass, OutboxPort, PersistentEvent, PreferenceRecord, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
 import { activeHold, activeQuietRules, approvalView, dailyCap, effectiveFocus, PROACTIVITY, startOfLocalDay, focusActive, holdSummaryAt, interruptsLeft, LATE_MS, momentText, lastEndedWindow, MAX_FOCUS_MS, mayInterrupt, quietRuleProblem, quietRulesText, skipEntries, taskRef, type DesktopPresence } from '@paldock/domain';
+import { beforeRestore } from './restore-cutoff.js';
 import { staleUserActions } from './user-actions.js';
 import { awaitsUser, judgingReason } from './requirement-change.js';
 
@@ -34,7 +35,9 @@ export interface DeliveryDeps {
    */
   toWatchPhone?(build: (conversationId: string) => Card, subject: string): boolean;
   /** 往手机上发、还排着没发出去的（P6-05）：看有哪些主题，把确定没发出去的一条拿回来。缺省时不撤回。 */
-  unsent?: Pick<OutboxPort, 'waiting' | 'takeBack'>;
+  unsent?: Pick<OutboxPort, 'waiting' | 'takeBack' | 'unsure'>;
+  /** 发给手机的这个主题还值得说吗（做完了、处理掉了就不说）；缺省都值得。 */
+  wanted?: (subject: string) => boolean;
   now?: () => Date;
   /** 检查免打扰是否到点的间隔（缺省 30 秒）。 */
   tickMs?: number;
@@ -97,6 +100,10 @@ const STOPPED_HOLD_KEEP_MS = 24 * 3_600_000;
 const SUBJECT = 'delivery:';
 /** 没发出去可以改在电脑上说的：到点提醒、错过的提醒、巡检、免打扰结束的摘要。 */
 const TAKEN_BACK_KEYS = ['todo:', 'todo-missed:', CALL_KEY, INSPECT_KEY, 'focus-summary:'];
+/** 「不确定手机上收到没有」说过了的记号；一次最多列几条；多久以前的不再说。 */
+const UNSURE_KEY = 'unsure:';
+const UNSURE_SHOWN = 3;
+const UNSURE_KEEP_MS = 7 * 24 * 3_600_000;
 const isReminder = (d: DeliveryRecord) => d.matterKey.startsWith('todo:') || d.matterKey.startsWith('todo-missed:');
 
 const viewKey = (v: FocusView) => JSON.stringify([v.active, v.mode, v.until, v.rules]);
@@ -149,6 +156,7 @@ export class DeliveryService {
   tick(): void {
     for (const [what, work] of [
       ['take back', () => this.takeBack()],
+      ['unsure', () => this.tellUnsure()],
       ['release', () => this.releaseDue()],
       ['remind', () => this.remindStale()],
       ['prune', () => this.prune()],
@@ -168,6 +176,7 @@ export class DeliveryService {
     this.reported = true;
     try {
       this.takeBack();
+      this.tellUnsure();
     } catch (error) {
       this.deps.log(`delivery take back failed: ${(error as Error).message}`);
     }
@@ -182,8 +191,7 @@ export class DeliveryService {
   private takeBack(): void {
     const { unsent } = this.deps;
     if (!unsent) return;
-    const presence = this.deps.presence();
-    const here = this.reported && presence.uiRunning && !presence.locked && !presence.idle;
+    const here = this.here();
     for (const key of TAKEN_BACK_KEYS.flatMap((prefix) => unsent.waiting(`${SUBJECT}${prefix}`)).map((s) => s.slice(SUBJECT.length))) {
       const record = this.store.focus.delivery(key);
       const hold = record !== undefined && this.heldNow(record);
@@ -205,6 +213,38 @@ export class DeliveryService {
         this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: key, title: item.card.title, body: `${body}${late}`, why: record?.why ?? null, sessionId: record?.sessionId ?? null, taskId: record?.taskId ?? null, sensitive: false });
       });
     }
+  }
+
+  /**
+   * 发给手机、不确定到了没有的提醒：人在电脑前时说一次，几条合成一句，不重发（P6-05）。
+   * 说过没有记在投递记录里（UNSURE_KEY + outbox 编号），重启也不重说；只有提醒这样，别的在设置的渠道那一块里列着。
+   */
+  private tellUnsure(): void {
+    const { unsent } = this.deps;
+    if (!unsent || !this.here()) return;
+    const fresh = unsent.unsure(UNSURE_KEEP_MS).filter(({ id, subject, createdAt }) => {
+      if (!subject?.startsWith(`${SUBJECT}todo`) || beforeRestore(this.store, createdAt) || this.store.focus.delivery(`${UNSURE_KEY}${id}`)) return false;
+      const record = this.store.focus.delivery(subject.slice(SUBJECT.length));
+      return record !== undefined && !record.acknowledgedAt && !record.resolvedAt && !this.heldNow(record) && (this.deps.wanted?.(subject) ?? true);
+    });
+    if (fresh.length === 0) return;
+    const now = this.now();
+    const what = fresh.map(({ createdAt, card, subject }) => `${momentText(new Date(createdAt), now)} ${subject!.startsWith(`${SUBJECT}todo:`) ? clip(card.lines[0] ?? card.title, 40) : card.title}`);
+    this.store.transaction(() => {
+      for (const { id } of fresh) {
+        this.store.focus.track({ matterKey: `${UNSURE_KEY}${id}`, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: '不确定手机上收到没有的提醒' });
+        this.store.focus.recordInterrupt(`${UNSURE_KEY}${id}`, 'desktop', null);
+        this.store.focus.resolve(`${UNSURE_KEY}${id}`);
+      }
+    });
+    const rest = what.length > UNSURE_SHOWN ? `；还有 ${what.length - UNSURE_SHOWN} 条` : '';
+    this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: `${UNSURE_KEY}${fresh.at(-1)!.id}`, title: '不确定手机上收到没有', body: `有 ${what.length} 条提醒不确定手机上收到没有：${what.slice(0, UNSURE_SHOWN).join('；')}${rest}`, why: null, sessionId: null, taskId: null, sensitive: false });
+  }
+
+  /** 人就在电脑前（桌面报过才算）。 */
+  private here(): boolean {
+    const presence = this.deps.presence();
+    return this.reported && presence.uiRunning && !presence.locked && !presence.idle;
   }
 
   /** 这条提醒、巡检此刻有没有免打扰（手动的、通知时段、先别催）管着，和投递时同一个判断。 */

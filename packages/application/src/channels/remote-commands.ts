@@ -13,7 +13,7 @@ import {
   type TaskRecord,
   type WorkspaceRecord,
 } from '@paldock/contracts';
-import { canApproveRemotely, canConfirmPlanRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, parseFocusDuration, taskIdPrefix, type P2Limits } from '@paldock/domain';
+import { canApproveRemotely, canConfirmPlanRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, lateNote, momentText, parseFocusDuration, passedText, taskIdPrefix, type P2Limits } from '@paldock/domain';
 import type { DeliveryService } from '../delivery.js';
 import type { HostedProcessService } from '../hosted-processes.js';
 import type { CoordinatorService } from '../coordinator.js';
@@ -123,7 +123,8 @@ export class RemoteCommands implements InboundHandler {
   }
 
   private say(ctx: InboundContext, card: Card, subject?: string): InboundOutcome {
-    this.deps.reply(ctx.conversation, card, subject);
+    const late = lateNote(ctx.sentAt === undefined ? undefined : new Date(ctx.sentAt), this.deps.now());
+    this.deps.reply(ctx.conversation, late ? { ...card, lines: [...card.lines, `（${late}）`] } : card, subject);
     return 'done';
   }
 
@@ -209,7 +210,7 @@ export class RemoteCommands implements InboundHandler {
 
   /** 明确回复编号问题：送达就说交给了谁；没送达 / 问题已经结束时原文留在卡片上，按钮把这句话原样发给协调助手，不用重新输入。 */
   private answer(ctx: InboundContext, coordinator: CoordinatorService, question: { noticeId: number; text: string }): InboundOutcome {
-    const result = coordinator.replyToQuestion(question.noticeId, question.text, ctx.conversation.provider, ctx.eventId);
+    const result = coordinator.replyToQuestion(question.noticeId, question.text, ctx.conversation.provider, ctx.eventId, ctx.sentAt);
     if (result.status === 'delivered') {
       const who = this.deps.store.coordinator.getNotice(question.noticeId)?.askNativeId ? '提问的助手' : '协调助手';
       return this.say(ctx, notice(`已把你的回复交给${who}（${noticeRef(question.noticeId)}）`, '它看完会在这里回复你。'));
@@ -228,7 +229,7 @@ export class RemoteCommands implements InboundHandler {
     if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const sessionId = coordinator.externalSession(ctx.conversation, workspace.id);
     const summary = text;
-    const received = coordinator.receiveExternal(sessionId, text, ctx.conversation.provider, ctx.eventId, summary);
+    const received = coordinator.receiveExternal(sessionId, text, ctx.conversation.provider, ctx.eventId, summary, ctx.sentAt);
     // 宿主已经处理掉（叫停）：它的话会作为 PalDock 的消息转发到这里，不再回执
     if (received?.handled) return 'done';
     if (received && this.deps.receipts) {
@@ -472,7 +473,13 @@ export class RemoteCommands implements InboundHandler {
     const name = rest.join(' ').trim();
     const workspace = name ? this.projects().find((w) => w.name === name) : undefined;
     if (name && !workspace) return this.say(ctx, projectsCard(this.projects(), ctx.conversation.defaultWorkspaceId));
-    const view = delivery.set({ minutes: Math.round(parsed / 60_000), mode: 'exceptions', exceptions: workspace ? [{ kind: 'workspace', id: workspace.id }] : [] });
+    // 过后才收到的：从他发的时候算起
+    const now = this.deps.now();
+    const sent = ctx.sentAt ? new Date(ctx.sentAt) : now;
+    const until = new Date(sent.getTime() + parsed);
+    const minutes = Math.ceil((until.getTime() - now.getTime()) / 60_000);
+    if (minutes < 1) return this.say(ctx, notice('免打扰没设', passedText(`/dnd ${arg}`, sent, momentText(until, now), now)));
+    const view = delivery.set({ minutes, mode: 'exceptions', exceptions: workspace ? [{ kind: 'workspace', id: workspace.id }] : [] });
     return this.say(ctx, focusCard(view));
   }
 
@@ -595,7 +602,10 @@ export class RemoteCommands implements InboundHandler {
     const action = this.channels.useAction(token, ctx.conversation.id);
     if (!action) {
       this.deps.publish([this.channels.audit(ctx.conversation.id, ctx.conversation.provider, 'invalid_action')]);
-      this.say(ctx, notice('这个按钮已失效', '已经处理过、已过期，或者不属于这个会话。'));
+      // 同一件事到过两张卡片时常点到后一张：是审批的，说准它是处理过了
+      const late = this.channels.action(token, ctx.conversation.id);
+      const decided = (late?.kind === 'approve' || late?.kind === 'deny') && !['pending', 'expired'].includes(this.deps.store.runs.getApproval(late.targetId)?.status ?? 'expired');
+      this.say(ctx, notice('这个按钮已失效', decided ? '这个审批已经处理过了。' : '已经处理过、已过期，或者不属于这个会话。'));
       return 'rejected';
     }
     this.channels.voidActions(action.targetId);

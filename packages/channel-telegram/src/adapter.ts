@@ -32,6 +32,7 @@ export class TelegramAdapter implements ChannelAdapter {
   readonly provider = 'telegram' as const;
   private controller: AbortController | undefined;
   private loop: Promise<void> | undefined;
+  private sink: ChannelSink | undefined;
 
   constructor(
     /** bot 的数字 ID，即 Bot Token 冒号前的部分。 */
@@ -40,6 +41,7 @@ export class TelegramAdapter implements ChannelAdapter {
   ) {}
 
   async start(sink: ChannelSink): Promise<void> {
+    this.sink = sink;
     this.controller = new AbortController();
     this.loop = this.poll(sink, this.controller.signal);
   }
@@ -104,11 +106,12 @@ export class TelegramAdapter implements ChannelAdapter {
 
   async send(address: ChannelAddress, card: Card): Promise<string> {
     try {
-      const message = await this.options.api.call<{ message_id: number }>(
+      const message = await this.options.api.call<{ message_id: number; date?: number }>(
         'sendMessage',
         { chat_id: address.chatId, ...renderMessage(card) },
         { timeoutMs: this.options.sendTimeoutMs },
       );
+      if (message.date) this.sink?.clock?.(message.date * 1000);
       return String(message.message_id);
     } catch (error) {
       throw classifyTelegramError(error);

@@ -17,6 +17,8 @@ export interface InboundContext {
   eventId: string;
   account: ChannelAccountRecord;
   conversation: ConversationRecord;
+  /** 他是什么时候发的（按电脑的钟）；按钮的点击没有。 */
+  sentAt?: string;
 }
 
 /** 已绑定账号的消息交给它：确定性命令、建任务、卡片动作（RemoteCommands）。 */
@@ -47,25 +49,37 @@ export class InboundProcessor {
 
   constructor(private readonly deps: InboundProcessorDeps) {}
 
+  /** 这个会话攒得太多，这一条不收。 */
+  overflow(envelope: InboundEnvelope): void {
+    this.reject(this.identify(envelope).conversation, 'rate_limited');
+  }
+
   private get limits(): P2Limits {
     return this.deps.limits;
   }
 
-  async process(envelope: InboundEnvelope): Promise<InboundOutcome> {
+  private identify({ address, sender }: InboundEnvelope): { account: ChannelAccountRecord; conversation: ConversationRecord } {
     const { channels } = this.deps.store;
-    const { address, sender, body } = envelope;
     const account = channels.upsertAccount(address, sender.externalId, sender.displayName);
-    const conversation = channels.upsertConversation(address, account.id, address.kind === 'dm' ? sender.displayName : '');
+    return { account, conversation: channels.upsertConversation(address, account.id, address.kind === 'dm' ? sender.displayName : '') };
+  }
+
+  /** 绑定的人一分钟里发多了的不丢：返回还要等多久，等到了再来。 */
+  async process(envelope: InboundEnvelope): Promise<InboundOutcome | { waitMs: number }> {
+    const { address, body } = envelope;
+    const { account, conversation } = this.identify(envelope);
     const reject = (reason: InboundRejection) => this.reject(conversation, reason);
 
-    if (!this.withinRate(account.id)) return reject('rate_limited');
+    const waitMs = this.waitFor(account.id);
+    if (waitMs > 0 && (account.status === 'revoked' || account.status === 'unbound')) return reject('rate_limited');
     if (account.status === 'revoked') return reject('revoked');
     if (account.status === 'unbound') return address.kind === 'dm' ? this.offerPairing(account, conversation) : reject('unbound');
     if (address.kind === 'group') {
       if (!conversation.groupAllowed) return reject('group_not_allowed');
       if (body.kind === 'text' && !body.mentionsBot) return reject('not_mentioned');
     }
-    const ctx = { eventId: envelope.eventId, account, conversation };
+    if (waitMs > 0) return { waitMs };
+    const ctx: InboundContext = { eventId: envelope.eventId, account, conversation, ...(envelope.sentAt ? { sentAt: envelope.sentAt } : {}) };
     return body.kind === 'action' ? this.deps.handler.action(ctx, body.token) : this.deps.handler.text(ctx, body.text, body.replyTo);
   }
 
@@ -83,12 +97,13 @@ export class InboundProcessor {
     return this.reject(conversation, 'unbound');
   }
 
-  private withinRate(accountId: string): boolean {
+  /** 这一分钟还有名额就占一个，返回 0；没有就返回最早那个名额还有多久空出来。 */
+  private waitFor(accountId: string): number {
     const now = this.deps.now().getTime();
     const window = (this.recent.get(accountId) ?? []).filter((t) => t <= now && now - t < 60_000);
-    const ok = window.length < this.limits.inboundPerMinute;
-    if (ok) window.push(now);
+    const full = window.length >= this.limits.inboundPerMinute;
+    if (!full) window.push(now);
     this.recent.set(accountId, window);
-    return ok;
+    return full ? 60_001 - (now - window[0]!) : 0;
   }
 }

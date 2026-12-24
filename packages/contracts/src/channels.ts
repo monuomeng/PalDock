@@ -44,6 +44,8 @@ export const InboundEnvelope = z.object({
   address: ChannelAddress,
   sender: z.object({ externalId: Key.min(1), displayName: Key }),
   body: InboundBody,
+  /** 他是什么时候发的（平台给的时刻）：电脑睡着、断网时发的，过后才收到。按钮的点击不填。 */
+  sentAt: z.iso.datetime().optional(),
 });
 export type InboundEnvelope = z.infer<typeof InboundEnvelope>;
 
@@ -82,6 +84,8 @@ export interface ChannelStatus {
 export interface ChannelSink {
   inbound(envelope: InboundEnvelope): void;
   state(state: ChannelState, detail?: string): void;
+  /** 刚发出去的一条，平台记的时刻（毫秒）：平台的钟和电脑的钟差多少，靠它对。 */
+  clock?(platformMs: number): void;
 }
 
 /**
@@ -266,6 +270,8 @@ export interface ChannelOverview {
   appId: string | null;
   /** 断线恢复后的提示期内为 true：平台可能补投延迟的消息。 */
   recentlyRecovered: boolean;
+  /** 7 天内不确定送到没有的消息（新的在前）：只列出来，不重发。 */
+  unsure: { title: string; at: string }[];
 }
 
 /** 外部渠道发给协调助手的一句话对应的回执卡片（AU-15）：一次唤醒一张，原地更新。 */

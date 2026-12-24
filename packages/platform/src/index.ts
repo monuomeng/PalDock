@@ -14,3 +14,4 @@ export * from './daily-log.js';
 export * from './memory-host.js';
 export * from './durable-file.js';
 export * from './time-zone.js';
+export * from './awake.js';

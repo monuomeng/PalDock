@@ -23,7 +23,9 @@ export interface ChannelHubDeps {
   publishEphemeral(event: EphemeralEvent): void;
   log(message: string): void;
   /** 处理一条已落库的入站事件（身份、准入、路由、命令），见 InboundProcessor。 */
-  process(envelope: InboundEnvelope): Promise<InboundOutcome>;
+  process(envelope: InboundEnvelope): Promise<InboundOutcome | { waitMs: number }>;
+  /** 这个会话攒得太多，这一条不收（记审计）。 */
+  overflow(envelope: InboundEnvelope): void;
   /** 这张还没发过的卡片还要不要发（排着的时候可能已经在别处处理掉了）。 */
   wanted(item: OutboxItem): boolean;
   /** 一直没发出去、不再试了。 */
@@ -52,6 +54,10 @@ export class ChannelHub {
   private kickQueued = false;
   /** 连不上的渠道：整队停着，到 until 拿最早的一条去试；连着几次没成，间隔就越长。failures 为 0 的只是平台说在重连，还没试过。 */
   private readonly down = new Map<ChannelProvider, { failures: number; until: number }>();
+
+  /** 电脑的钟比平台的快多少（毫秒），每发成一条对一次；还没发过的不知道，按没差算。 */
+  private readonly ahead = new Map<ChannelProvider, number>();
+  private sendingSince = 0;
 
   constructor(private readonly deps: ChannelHubDeps) {}
 
@@ -86,6 +92,8 @@ export class ChannelHub {
       state: (state, detail) => {
         if (this.adapters.get(adapter.provider) === adapter) this.setState(adapter.provider, state, detail ?? null);
       },
+      // 减的是开始发的那一刻：网络慢的时候宁可把他的话算早一点，也不把问题之前说的话算成答复
+      clock: (platformMs) => this.ahead.set(adapter.provider, this.sendingSince - platformMs),
     };
     try {
       await adapter.start(sink);
@@ -201,13 +209,15 @@ export class ChannelHub {
       return;
     }
     const envelope = parsed.data;
-    const fresh = this.deps.store.inbox.accept(
-      inboxQueue(adapter.provider, adapter.account),
-      envelope.eventId,
-      conversationKey(envelope.address),
-      JSON.stringify(envelope),
-    );
-    if (fresh) this.kick();
+    const { inbox } = this.deps.store;
+    const queue = inboxQueue(adapter.provider, adapter.account);
+    const key = conversationKey(envelope.address);
+    if (!inbox.accept(queue, envelope.eventId, key, JSON.stringify(envelope))) return;
+    if (inbox.openCount(key) > this.limits.inboundWaitingMax) {
+      inbox.finish(queue, envelope.eventId, 'rejected');
+      return this.deps.overflow(envelope);
+    }
+    this.kick();
   }
 
   /** 单个工作器按到达顺序处理，天然满足同一会话串行；处理出错的事件记为 rejected，不无限重试。 */
@@ -218,13 +228,27 @@ export class ChannelHub {
       if (!item) return;
       let outcome: InboundOutcome = 'rejected';
       try {
-        outcome = await this.deps.process(InboundEnvelope.parse(JSON.parse(item.payload)));
+        const envelope = this.onPcClock(InboundEnvelope.parse(JSON.parse(item.payload)));
+        const result = await this.deps.process(envelope);
+        if (typeof result === 'object') {
+          if (this.stopped) return;
+          this.deps.store.inbox.defer(item.queue, item.eventId, Math.min(result.waitMs, this.limits.inboxLeaseMs));
+          continue;
+        }
+        outcome = result;
       } catch (error) {
         this.deps.log(`inbound ${item.queue} failed: ${errorText(error)}`);
       }
       if (this.stopped) return; // 数据库可能已关闭；租约过期后下次启动重做
       this.deps.store.inbox.finish(item.queue, item.eventId, outcome);
     }
+  }
+
+  /** 发送时刻换成电脑的钟，好和这边记的时刻比；不会晚于现在。 */
+  private onPcClock(envelope: InboundEnvelope): InboundEnvelope {
+    if (!envelope.sentAt) return envelope;
+    const at = Date.parse(envelope.sentAt) + (this.ahead.get(envelope.address.provider) ?? 0);
+    return { ...envelope, sentAt: new Date(Math.min(at, this.deps.now().getTime())).toISOString() };
   }
 
   private async dispatchOutbox(): Promise<void> {
@@ -248,6 +272,7 @@ export class ChannelHub {
     if (!conversation) return store.outbox.markFinal(item.id, 'failed', '会话不存在');
     if (!adapter) return store.outbox.markRetry(item.id, 0, '渠道未连接', false);
     const address: ChannelAddress = conversation;
+    this.sendingSince = this.deps.now().getTime();
     try {
       const ref = item.subject ? store.outbox.messageRef(item.conversationId, item.subject) : undefined;
       if (!ref && !this.deps.wanted(item)) return store.outbox.markFinal(item.id, 'failed', '还没发出去就处理掉了');

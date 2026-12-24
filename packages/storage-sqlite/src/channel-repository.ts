@@ -130,6 +130,7 @@ const SQL = {
   useAction: `
     UPDATE channel_actions SET status = 'used' WHERE token = ? AND conversation_id = ? AND status = 'pending' AND expires_at > ?
     RETURNING ${COLUMNS.action()}`,
+  selectAction: `SELECT ${COLUMNS.action()} FROM channel_actions WHERE token = ? AND conversation_id = ?`,
   // 走 channel_actions_pending_by_target
   voidActions: `UPDATE channel_actions SET status = 'void' WHERE target_id = ? AND status = 'pending'`,
   selectSettings: `SELECT ${COLUMNS.settings()} FROM channel_settings ORDER BY provider`,
@@ -346,6 +347,10 @@ export class ChannelRepository implements ChannelStorePort {
 
   useAction(token: string, conversationId: string): ChannelActionRecord | undefined {
     return this.db.get<ChannelActionRecord>(SQL.useAction, token, conversationId, this.clock.iso());
+  }
+
+  action(token: string, conversationId: string): ChannelActionRecord | undefined {
+    return this.db.get<ChannelActionRecord>(SQL.selectAction, token, conversationId);
   }
 
   voidActions(targetId: string): number {

@@ -441,6 +441,19 @@ export const LATE_MS = 5 * 60_000;
 /** 写在一句话里的时刻：当天的只写钟点，别的日子带上日期。 */
 export const momentText = (at: Date, now: Date): string => (localDate(at) === localDate(now) ? `${pad(at.getHours())}:${pad(at.getMinutes())}` : whenText(at, now));
 
+/** 从手机来、过了一阵才收到的话，回执里和交给协调助手时都写明这一句；没晚的是空的。 */
+export const lateNote = (said: Date | undefined, now: Date): string => (said && now.getTime() - said.getTime() >= LATE_MS ? `这条是 ${momentText(said, now)} 发的，${momentText(now, now)} 才收到` : '');
+
+/** 宿主的回执末尾补上晚到的那一句。 */
+export function withLate(text: string, said: Date | undefined, now: Date): string {
+  const late = lateNote(said, now);
+  return late ? `${text}\n（${late}）` : text;
+}
+
+/** 按发的时候算，说的时间已经过去了：不建、不设，说清楚是哪句、说的是几点。 */
+export const passedText = (text: string, said: Date, at: string, now: Date): string =>
+  `「${text.trim().replace(/\s+/g, ' ').slice(0, 40)}」是 ${momentText(said, now)} 发的，${momentText(now, now)} 才收到，说的 ${at} 已经过了，没有照做。还要的话再说一个时间。`;
+
 /** 回执里的时刻：「12 月 18 日（周四）09:00」；跨年时带年份。 */
 export function whenText(at: Date, now: Date): string {
   const year = at.getFullYear() === now.getFullYear() ? '' : `${at.getFullYear()} 年 `;

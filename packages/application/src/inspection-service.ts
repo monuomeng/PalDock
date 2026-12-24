@@ -39,7 +39,7 @@ import { waitAtMost } from './util.js';
  * - 命中只记下并交给 onHits（一次一批，X9）；不建任务、不建待办（X10）。卡片、飞书和界面等他看过图再接。
  * - 查失败第一次和恢复各说一次；读不到停了、令牌读不到或不能用也各说一次（onTrouble）。
  */
-export type TroubleKind = 'failing' | 'recovered' | 'stopped' | 'token';
+export type TroubleKind = 'failing' | 'recovered' | 'stopped' | 'token' | 'offline';
 
 export interface InspectionDeps {
   store: StorePort;
@@ -54,7 +54,7 @@ export interface InspectionDeps {
   onHits?(workspaceId: string, hits: InspectionHitRecord[]): void;
   /**
    * 要说一次的事：failing 查失败（连着失败不再说）、recovered 之后第一次查成、stopped 读不到巡检停了、
-   * token 令牌读不到或不能用（停到他换令牌）。
+   * token 令牌读不到或不能用（停到他换令牌）；offline 连不上 GitHub（一次断网只说一次，不管有几个项目，通了也不另说）。
    */
   onTrouble?(workspaceId: string, what: TroubleKind, reason: string): void;
   /** 这个项目的巡检状态、设置或命中变了（页面据此重画；只带项目号）。 */
@@ -69,6 +69,8 @@ export interface InspectionDeps {
 const SINCE_OVERLAP_MS = 60_000;
 const HOUR_MS = 3_600_000;
 const STOP_MS = 10_000;
+/** 连不上多久才说一句。 */
+const OFFLINE_SAY_MS = 10 * 60_000;
 const BRANCH = /^[A-Za-z0-9._/-]{1,100}$/;
 
 const NOT_FOUND_TEXT = '读不到：仓库是私有的，或者地址不对。要接私有仓库，就在 GitHub 上建一个只读令牌，只给这个仓库（Issues 只读、Pull requests 只读、Actions 只读）。';
@@ -102,7 +104,7 @@ const ISSUES_CUT = `更新超过 ${ISSUE_PAGES * 100} 条，没看全`;
 /** note：这一轮有一部分没看全，说给他听的整句（没有为空串）。 */
 type Round = { ok: true; note: string; hits: InspectionHitRecord[]; counts: { issues: number; prs: number; failed: number } } | { ok: false; text: string };
 /** 这种没读到要算一次故障（限次数、次数用完不算；令牌另说）。 */
-const isTrouble = (r: ReadFail) => r.kind === 'failed' || r.kind === 'not_found';
+const isTrouble = (r: ReadFail) => (r.kind === 'failed' && !r.offline) || r.kind === 'not_found';
 type Auth = { token: string | null } | { missing: true };
 
 async function originOf(rootPath: string): Promise<string | null> {
@@ -163,6 +165,8 @@ export class InspectionService {
   private queue: Promise<unknown> = Promise.resolve();
   private ticking = false;
   private stopping = false;
+  /** 连不上 GitHub：从什么时候起，说过没有。连上一次就清掉；重启后重新算。 */
+  private offline: { since: number; said: boolean } | undefined;
 
   constructor(private readonly deps: InspectionDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -517,6 +521,7 @@ export class InspectionService {
       }
     }
 
+    if (!actionsFail || !('offline' in actionsFail)) this.offline = undefined;
     const wasFailing = src.failingSince;
     const saved = this.store.transaction(() => {
       // 收尾前重读：这一轮跑着的时候他改了设置、点了关，不能被这一轮盖掉（Z1、Z2）
@@ -576,12 +581,23 @@ export class InspectionService {
       this.deps.onTrouble?.(ws, 'stopped', STOPPED_TEXT);
     }
     if (r.kind === 'unauthorized' && src.lastResult !== 'unauthorized') this.deps.onTrouble?.(ws, 'token', UNAUTHORIZED_TEXT);
-    if (r.kind === 'failed' && !src.failingSince) {
+    if (r.kind === 'failed' && r.offline) this.offlineOnce(ws, r.reason);
+    else this.offline = undefined;
+    if (isTrouble(r) && r.kind === 'failed' && !src.failingSince) {
       patch.failingSince = at;
       this.deps.onTrouble?.(ws, 'failing', r.reason);
     }
     this.store.inspection.saveSource(ws, src, patch);
     return { ok: false, text: r.kind === 'not_found' ? STOPPED_TEXT : this.failText(r) };
+  }
+
+  /** 过了一阵还连不上才说：刚睡醒、网一时没接上的那一次不值得说。 */
+  private offlineOnce(workspaceId: string, reason: string): void {
+    const now = this.now().getTime();
+    this.offline ??= { since: now, said: false };
+    if (this.offline.said || now - this.offline.since < OFFLINE_SAY_MS) return;
+    this.offline.said = true;
+    this.deps.onTrouble?.(workspaceId, 'offline', reason);
   }
 
   /** 只有 Actions 没读到：令牌不能用、限了次数照旧停着；读不到、别的失败不停巡检，记下从什么时候起。 */

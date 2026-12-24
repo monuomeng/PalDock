@@ -15,6 +15,7 @@ import {
   type TurnCheck,
 } from '@paldock/contracts';
 import { runMachine, taskMachine, taskRef, textHead } from '@paldock/domain';
+import { awakeTimeout, type AwakeTimer } from '@paldock/platform';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { capText, FRAME_CAPS } from './frame-caps.js';
 import { landingSession, originSession } from './landing-session.js';
@@ -103,7 +104,7 @@ export class MentionService {
   /** 开工时带上 @ 的 Run 怎么开的：续用原来的会话、新开带上交接（角色会话池）、新开（说明行用；只在内存里，重启后由 recoverSending 收尾）。 */
   private readonly started = new Map<string, 'resumed' | 'handoff' | 'fresh'>();
   /** 答复轮的计时（按 Run）：到时停掉，不让它一直占着这一步。 */
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly timers = new Map<string, AwakeTimer>();
   /** 到时被停掉的答复轮（结束时说明行写超时）。 */
   private readonly expired = new Set<string>();
 
@@ -574,7 +575,7 @@ export class MentionService {
     if (!run) return;
     const stopped = !!this.store.tasks.getTask(this.store.tasks.getSubtask(run.subtaskId)?.taskId ?? '')?.stopRequestedAt;
     const timedOut = this.expired.delete(runId);
-    clearTimeout(this.timers.get(runId));
+    this.timers.get(runId)?.stop();
     this.timers.delete(runId);
     for (const m of this.store.mentions.ofRun(runId)) {
       if (AT_START.has(m.via) && m.status === 'sending') this.settle(m.id, stopped ? { status: 'undelivered', reason: STOPPED } : { status: 'unknown', reason: NOT_STARTED_RUN });
@@ -591,13 +592,12 @@ export class MentionService {
 
   /** 答复轮开起来后计时：到时还在跑就停掉（只停这一轮，不动节点）。 */
   private arm(run: RunRecord): void {
-    const timer = setTimeout(() => {
+    const timer = awakeTimeout(() => {
       this.timers.delete(run.id);
       if (this.deps.supervisor.liveRunOf(run.subtaskId)?.runId !== run.id) return;
       this.expired.add(run.id);
       this.deps.supervisor.cancel(run.subtaskId);
     }, this.deps.replyTimeoutMs ?? REPLY_TIMEOUT_MS);
-    timer.unref?.();
     this.timers.set(run.id, timer);
   }
 

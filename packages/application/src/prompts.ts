@@ -141,7 +141,7 @@ export function mergeRedoPrompt(goal: string, conflicts: readonly string[], deta
 export interface WakeContext {
   project: { name: string; rootPath: string };
   /** 本次唤醒：你的消息或一行任务事件摘要。 */
-  wake: { trigger: 'user_message' | 'task_event'; summary: string; /** 「交给助手看看」开的那一次（按唤醒判，不看摘要文字）。 */ handOver?: boolean };
+  wake: { trigger: 'user_message' | 'task_event'; summary: string; /** 「交给助手看看」开的那一次（按唤醒判，不看摘要文字）。 */ handOver?: boolean; /** 他早就发了、过后才收到：什么时候发的、什么时候收到的。 */ late?: string };
   /** 交接之后他第一次说话的那一轮：交接那一轮对他说过的话（domain 的 handOverSaidText），放在他的话前面。 */
   handOverSaid?: string;
   /** 本项目任务板（每行一个任务）；续用会话时和上次发的一样就是 null，不再重发。 */
@@ -276,7 +276,7 @@ export function wakePrompt(ctx: WakeContext, budget = 24_000): string {
   const layers: string[] = [];
   if (ctx.now) layers.push(`现在：${ctx.now}`);
   if (ctx.handOverSaid) layers.push(ctx.handOverSaid);
-  layers.push(ctx.wake.trigger === 'user_message' ? `用户说：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n${ctx.wake.handOver ? HANDOVER_NEXT : EVENT_NEXT}`);
+  layers.push(ctx.wake.trigger === 'user_message' ? `用户说${ctx.wake.late ? `（${ctx.wake.late}；话里的「今天」「多久以后」按发的时候算）` : ''}：\n${ctx.wake.summary}` : `任务事件（不是用户的消息）：\n${ctx.wake.summary}\n${ctx.wake.handOver ? HANDOVER_NEXT : EVENT_NEXT}`);
   if (ctx.preferences) layers.push(ctx.preferences);
   if (ctx.memory) layers.push(ctx.memory);
   if (ctx.askSummary) layers.push('这次结束前请调用 write_summary，写这个会话到目前为止的滚动摘要：目标、已定的事、进行中的任务、待用户决定的问题。');

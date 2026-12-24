@@ -58,11 +58,11 @@ export function createLarkTransport(appId: string, appSecret: string, timeoutMs:
       ws = undefined;
     },
     async sendCard(chatId, content) {
-      const data = await call<{ message_id: string }>('POST', '/open-apis/im/v1/messages', { receive_id: chatId, msg_type: 'interactive', content }, {
+      const data = await call<{ message_id: string; create_time?: string }>('POST', '/open-apis/im/v1/messages', { receive_id: chatId, msg_type: 'interactive', content }, {
         receive_id_type: 'chat_id',
       });
       if (!data?.message_id) throw new ChannelDeliveryError('unknown', '飞书没有返回消息 ID');
-      return data.message_id;
+      return { id: data.message_id, ...(Number(data.create_time) > 0 ? { at: Number(data.create_time) } : {}) };
     },
     async patchCard(messageId, content) {
       await call('PATCH', `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`, { content });

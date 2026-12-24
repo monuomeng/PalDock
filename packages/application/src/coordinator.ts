@@ -68,7 +68,7 @@ function readonlyCommandText(detail: string): string {
 }
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
 import { MEMORY_WAIT_MS, type MemoryService } from './memory-service.js';
-import { receiptInput } from './receipt-input.js';
+import { lateWake, receiptInput } from './receipt-input.js';
 import { CARRIED_NOTE, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 
@@ -105,7 +105,8 @@ export interface CoordinatorDeps {
   /** by：这句话从哪来（desktop / feishu / telegram / 外部客户端名），叫停时记作停止来源。 */
   /** taskId：任务群里说的话，只认停止这一个任务（AU-02 b 段）。 */
   /** messageId：这句话存成的消息（P5 待办记下原话出处用）。 */
-  intercept?: (sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number) => { handled: false } | { handled: true; note: string };
+  /** said：从手机来的话是什么时候发的（过后才收到时，话里的「今天」「10 分钟后」按它算）。 */
+  intercept?: (sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number, said?: Date) => { handled: false } | { handled: true; note: string };
   /** 对话里正在问用户的问题（0.3.8）：唤醒时附上，用户的话可能是在回答它。 */
   questionContext?: (sessionId: string, triggerMessageId: number | null) => string | undefined;
   /** 开工会（AU-13）：作答那次唤醒展开全部问题；你答了开工会那张编号问题时交给它。延后取（开工会依赖调度器）。 */
@@ -404,13 +405,14 @@ export class CoordinatorService {
     source: string | null = null,
     taskId: string | null = null,
     pick?: Parameters<typeof bindReply>[4],
+    sentAt: string | null = null,
   ): { messageId: number; wakeId: number; handled: boolean } | undefined {
     this.session(sessionId);
     // 同一幂等键重发：这句已经进过对话，什么都不写（先于绑卡片：卡片已被第一次关掉，再绑会报「已经处理过」）
     if (this.store.coordinator.wakeByKey(dedupeKey)) return void this.schedule(sessionId);
     // 这句是计划里某一步在等的卡片的回复（指明了，或对话里只有这一张在等）：交回那一步，不唤醒协调助手。
     // 打字说「停止」之类的不算回复，照常交给宿主叫停
-    const card = taskId || (!pick && isStopIntent(text)) ? undefined : cardFor(this.store, sessionId, pick);
+    const card = taskId || (!pick && isStopIntent(text)) ? undefined : cardFor(this.store, sessionId, pick, sentAt);
     if (card?.source === 'node') {
       const actions = this.deps.userActions?.();
       if (!actions) throw new CodedError('internal', '「需要你做」卡片的功能没启动');
@@ -421,12 +423,12 @@ export class CoordinatorService {
     const added = this.store.transaction(() => {
       if (this.store.coordinator.wakeByKey(dedupeKey)) return undefined;
       // 对话里有在等你的「需要你做」卡片（E1）：唤醒带上卡片原文，只有一张或你指明了哪张时这句就是它的回复；任务群里说的话不算
-      const bound = taskId ? undefined : bindReply(this.store, sessionId, text, summary, pick);
+      const bound = taskId ? undefined : bindReply(this.store, sessionId, text, summary, pick, sentAt);
       // 对话里有交给你决定的步骤（AU-00 卡片，3.7）：唤醒里也带上卡片原文
       const said = bound?.summary ?? summary;
       const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary: taskId ? said : withDecisions(this.store, sessionId, said) });
       if (!wake) return undefined;
-      const message = this.store.messages.append(sessionId, 'user', text, null, channel, source, null, taskId);
+      const message = this.store.messages.append(sessionId, 'user', text, null, channel, source, null, taskId, sentAt);
       this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
       const closed = bound?.close?.(message.record.id) ?? [];
       return { ids: { messageId: message.record.id, wakeId: wake.record.id }, events: [...message.events, ...wake.events, ...closed] };
@@ -439,7 +441,7 @@ export class CoordinatorService {
       // 普通输入一律交给协调助手（2026-12-01 Willem 定）：即使对话里正好有一个待答问题，也不再自动当成答复；
       // 要答问题得明确回复（桌面「回复这个问题」、渠道引用问题或用 Q 编号开头），走 replyToQuestion
       // 任务群里说的话（taskId）：任务是确定的，只认「停止」并只停这一个；「确认」这类按对话找计划的口令不拦
-      const handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop', taskId, added.ids.messageId);
+      const handled = this.deps.intercept?.(sessionId, text, source, channel ?? source ?? 'desktop', taskId, added.ids.messageId, sentAt === null ? undefined : new Date(sentAt));
       if (handled?.handled) this.deps.publish(this.store.coordinator.setWake(added.ids.wakeId, 'done', { note: handled.note }).events);
       this.schedule(sessionId);
       return { ...added.ids, handled: handled?.handled ?? false };
@@ -486,8 +488,8 @@ export class CoordinatorService {
    * 返回宿主是否已经处理掉这句话（例如「结束这个任务」，处理掉的就不必再回执）和这次唤醒的编号（回执卡片跟着它更新，AU-15）；
    * 同一入站事件重复送来时返回 undefined。
    */
-  receiveExternal(sessionId: string, text: string, channel: ChannelProvider, eventKey: string, summary = text): { handled: boolean; wakeId: number } | undefined {
-    const added = this.ingest(sessionId, text, `ext:${eventKey}`, summary, channel);
+  receiveExternal(sessionId: string, text: string, channel: ChannelProvider, eventKey: string, summary = text, sentAt: string | null = null): { handled: boolean; wakeId: number } | undefined {
+    const added = this.ingest(sessionId, text, `ext:${eventKey}`, summary, channel, null, null, undefined, sentAt);
     return added && { handled: added.handled, wakeId: added.wakeId };
   }
 
@@ -572,6 +574,7 @@ export class CoordinatorService {
     text: string,
     channel: ChannelProvider | null,
     eventKey: string,
+    sentAt: string | null = null,
   ): { status: 'delivered'; noticeId: number } | { status: 'undelivered'; noticeId: number; text: string; sessionId: string } | { status: 'closed'; noticeId: number; text: string } {
     const notice = this.store.coordinator.getNotice(noticeId);
     if (!notice || notice.kind !== 'question') return { status: 'closed', noticeId, text };
@@ -582,12 +585,12 @@ export class CoordinatorService {
       return { status: 'closed', noticeId, text };
     }
     if (!notice.askNativeId) {
-      this.answerCoordinatorQuestion(notice, text, channel, eventKey);
+      this.answerCoordinatorQuestion(notice, text, channel, eventKey, sentAt);
       return { status: 'delivered', noticeId };
     }
     const events = this.store.transaction(() => {
       // 专业助手问的问题挂在它那次执行上：答复确定是针对那个任务的，记到任务上（任务群里看得到）
-      const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel, null, null, this.taskOfRun(notice.runId));
+      const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel, null, null, this.taskOfRun(notice.runId), sentAt);
       const answered = this.store.coordinator.answerNotice(notice.id, message.record.id, channel);
       return [...message.events, ...(answered?.events ?? [])];
     });
@@ -601,13 +604,13 @@ export class CoordinatorService {
   }
 
   /** 协调助手问你的编号问题：记在提问的那个主会话里，问题标为已答（不再外发），唤醒提问的协调助手。 */
-  private answerCoordinatorQuestion(notice: NoticeRecord, text: string, channel: ChannelProvider | null, eventKey: string): void {
+  private answerCoordinatorQuestion(notice: NoticeRecord, text: string, channel: ChannelProvider | null, eventKey: string, sentAt: string | null): void {
     const where = channel ? `在${CHANNEL_NAME[channel]}` : '在桌面上';
     const events = this.store.transaction(() => {
       const summary = `用户${where}回复了你的问题 ${noticeRef(notice.id)}（${questionForModel(this.store, notice)}）：\n${text}`;
       const wake = this.store.coordinator.addWake({ sessionId: notice.sessionId, trigger: 'user_message', dedupeKey: `ext:${eventKey}`, summary });
       if (!wake) return [];
-      const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel);
+      const message = this.store.messages.append(notice.sessionId, 'user', `回复 ${noticeRef(notice.id)}：${text}`, null, channel, null, null, null, sentAt);
       this.store.coordinator.setWakeMessage(wake.record.id, message.record.id);
       const answered = this.store.coordinator.answerNotice(notice.id, message.record.id, channel);
       return [...message.events, ...(answered?.events ?? []), ...wake.events];
@@ -1048,7 +1051,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const said = handOverSaid(store, handOvers, randomBytes(6).toString('hex'));
     const prompt = wakePrompt({
       project,
-      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}) },
+      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}), ...(wake.trigger === 'user_message' ? { late: lateWake(store, wake) } : {}) },
       board: boardChanged ? board : null,
       ...(said ? { handOverSaid: said } : {}),
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake, ownWords, handOvers) }),

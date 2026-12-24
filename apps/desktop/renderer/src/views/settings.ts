@@ -185,7 +185,10 @@ function diagBlock(diag: ServiceDiagnostics | null, status: CommandResultOf<'ser
 const aboutSection = (status: CommandResultOf<'service.status'>) =>
   block({ id: 'about', class: 'about' }, '关于', h('span', { 'data-e2e': 'about-version' }, `PalDock ${status.version} · 数据库第 ${status.dbVersion} 版`));
 
-function channelForm({ settings, status, appId, recentlyRecovered }: ChannelOverview, act: Act): HTMLElement {
+/** 展开着看「不确定是否送达」的渠道：页面重画后照旧展开。 */
+const unsureOpen = new Set<ChannelOverview['settings']['provider']>();
+
+function channelForm({ settings, status, appId, recentlyRecovered, unsure }: ChannelOverview, act: Act): HTMLElement {
   const { provider } = settings;
   const id = (name: string) => `${provider}-${name}`;
   const feishu = provider === 'feishu';
@@ -200,6 +203,15 @@ function channelForm({ settings, status, appId, recentlyRecovered }: ChannelOver
     ),
     status.detail ? h('p', { class: status.state === 'error' ? 'error' : 'hint' }, status.detail) : null,
     recentlyRecovered ? h('p', { class: 'warning' }, '渠道刚恢复，外部消息可能延迟到达。') : null,
+    unsure.length > 0
+      ? h(
+          'details',
+          { class: 'unsure', open: unsureOpen.has(provider), ontoggle: (e: Event) => void unsureOpen[(e.target as HTMLDetailsElement).open ? 'add' : 'delete'](provider) },
+          h('summary', { class: 'hint' }, `有 ${unsure.length} 条不确定是否送达`),
+          h('p', { class: 'hint' }, '发出去以后没等到平台的回话：可能到了，也可能没到。没有重发，免得你收到两遍。只列 7 天内的。'),
+          h('ul', {}, ...unsure.map((u) => h('li', {}, `${time(u.at)} ${u.title}`))),
+        )
+      : null,
     h('label', {}, h('input', { type: 'checkbox', id: id('enabled'), 'data-keep': id('enabled'), checked: settings.enabled }), ' 启用'),
     ...(feishu
       ? [

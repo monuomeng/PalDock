@@ -79,6 +79,9 @@ const remindSubject = (actionId: string) => `action-24h:${actionId}`;
 /** 交给你决定的一步：按交给你的那次交付记（退回重做后又交给你是新的一张）。 */
 const decisionSubject = (subtaskId: string, runId: string) => `decide:${subtaskId}@${runId}`;
 
+/** 同一件事可能已经到过一张卡片：先说明白，免得他当成两件。 */
+const secondCard = (card: Card, again: boolean): Card => (again ? { ...card, lines: ['上一张可能没送到，这是同一件事。', ...card.lines] } : card);
+
 /** 主题拆成种类和后面的编号。 */
 const split = (subject: string): [kind: string, id: string] => {
   const at = subject.indexOf(':');
@@ -437,8 +440,9 @@ export class ChannelNotifier {
         const marked = group.map((c) => ({ c, event: this.channels.markEscalated(c.approval.id, providers) })).filter((m) => m.event);
         if (marked.length === 0) return; // 期间已被处理或已升级
         for (const conversation of targets) {
-          if (marked.length === 1) this.sendApproval(conversation, marked[0]!.c, nowMs);
-          else this.deps.send(conversation, approvalGroupCard(marked.map((m) => m.c)), groupSubject(marked[0]!.c.approval.groupId!));
+          const again = marked.some((m) => this.maybeAsked(conversation, m.c.approval.questionId));
+          if (marked.length === 1) this.sendApproval(conversation, marked[0]!.c, nowMs, again);
+          else this.deps.send(conversation, secondCard(approvalGroupCard(marked.map((m) => m.c)), again), groupSubject(marked[0]!.c.approval.groupId!));
         }
         this.deps.publish(marked.map((m) => m.event!));
       });
@@ -474,7 +478,12 @@ export class ChannelNotifier {
     }
   }
 
-  private sendApproval(conversation: ConversationRecord, c: EscalationCandidate, nowMs: number): void {
+  /** 问他的那张卡片在这个聊天里结果不明：他可能已经看到过一张了。 */
+  private maybeAsked(conversation: ConversationRecord, questionId: string | null): boolean {
+    return questionId !== null && this.deps.store.outbox.subjectStatus(conversation.id, questionSubject(questionId)) === 'unknown';
+  }
+
+  private sendApproval(conversation: ConversationRecord, c: EscalationCandidate, nowMs: number, again: boolean): void {
     const { approval } = c;
     const remote = canApproveRemotely(c.remoteApprovalLevel, approval);
     const ttlMs = Math.max(0, Date.parse(approval.expiresAt) - nowMs);
@@ -494,7 +503,7 @@ export class ChannelNotifier {
         : approval.sensitive || approval.grantOp === 'read_sensitive'
           ? '涉及敏感路径（凭据、密钥之类），这里看不到对象，只能拒绝；请到电脑上看清楚再批。'
           : `这个项目的远程审批等级是 ${c.remoteApprovalLevel}，${approval.riskLevel === 'high' ? '高风险（含权限扩展、敏感路径的读取）' : '这类'}审批在这里只能拒绝；请到电脑上批，或把项目的远程审批等级调到 ${approval.riskLevel === 'high' ? 'L2' : 'L1 或 L2'}。`;
-    this.deps.send(conversation, approvalCard(c, buttons, why), approvalSubject(approval.id));
+    this.deps.send(conversation, secondCard(approvalCard(c, buttons, why), again), approvalSubject(approval.id));
   }
 
   // ---- 协调助手在对话里问你的问题（0.3.8） ----

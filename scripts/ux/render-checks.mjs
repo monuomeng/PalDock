@@ -1679,6 +1679,18 @@ await goShown('#/settings?tier=advanced');
 const classic = await page.evaluate(() => ({ title: document.getElementById('settings-title')?.textContent, nav: document.querySelector('[data-e2e="settings-nav"][aria-current]')?.textContent, channels: [...document.querySelectorAll('.set-main h3')].some((x) => x.textContent === '外部渠道') }));
 await page.setViewportSize({ width: 1440, height: 900 });
 check('系统提示词页 1100 宽不横向滚动；常用设置在左边分页的第一项，原来的内容都在（高级档）', promptsNarrow <= 0 && classic.title === '常用设置' && classic.nav === '常用设置' && classic.channels, JSON.stringify({ promptsNarrow, classic }));
+// 不确定是否送达的（P6-05）：渠道那一块里一行，点开列标题和时间，页面重画后照旧展开；没有的渠道不出这一行，也没有重发的按钮
+await page.evaluate(() => {
+  const channel = (provider, unsure) => ({ settings: { provider, enabled: true, proxyUrl: null, version: 1 }, status: { provider, state: 'connected', detail: null, since: '2026-12-24T01:00:00.000Z', recoveredAt: null }, appId: null, recentlyRecovered: false, unsure });
+  window.paldock.__f['channel.overview'] = [channel('feishu', [{ title: '到点提醒：吃药', at: '2026-12-24T01:30:00.000Z' }, { title: '协调助手在等你决定', at: '2026-12-23T09:12:00.000Z' }]), channel('telegram', [])];
+});
+await goShown('#/settings?tier=advanced&r=unsure');
+const unsureRows = await page.evaluate(() => [...document.querySelectorAll('.channel')].map((x) => x.querySelector('.unsure summary')?.textContent ?? null));
+await page.click('.unsure summary');
+await goShown('#/settings?tier=advanced&r=unsure2');
+const unsureOpen = await page.evaluate(() => ({ open: document.querySelector('.unsure').open, rows: [...document.querySelectorAll('.unsure li')].map((x) => x.textContent), buttons: document.querySelectorAll('.unsure button').length }));
+check('渠道那一块：「有 N 条不确定是否送达」点开列标题和时间，重画后还展开，没有重发按钮；没有的渠道不出', unsureRows.join() === '有 2 条不确定是否送达,' && unsureOpen.open && unsureOpen.rows.length === 2 && unsureOpen.rows[0].includes('到点提醒：吃药') && unsureOpen.buttons === 0, JSON.stringify({ unsureRows, unsureOpen }));
+await page.evaluate(() => void (window.paldock.__f['channel.overview'] = []));
 
 // ---- AU-13 开工会：任务群里的开工会卡、任务状态、任务列表、待我处理、项目页开关 ----
 await page.setViewportSize({ width: 1280, height: 800 });

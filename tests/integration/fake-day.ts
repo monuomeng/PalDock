@@ -6,8 +6,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChannelDeliveryError, type Card, type ChannelAdapter, type ChannelAddress, type ChannelSink, type EphemeralEvent } from '@paldock/contracts';
-import type { DeliveryService, TodoService } from '@paldock/application';
+import { ChannelDeliveryError, type RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type Card, type ChannelAdapter, type ChannelAddress, type ChannelSink, type EphemeralEvent } from '@paldock/contracts';
+import type { DeliveryService, McpGateway, TodoService } from '@paldock/application';
 import { LocalService, type ServiceOptions } from '@paldock/local-service';
 import { createIpcPath, createToken, useTimeZone } from '@paldock/platform';
 import type { Store } from '@paldock/storage-sqlite';
@@ -23,6 +23,8 @@ interface Inside {
   todos: TodoService;
   briefs: { queue: Promise<void> };
   channels: { listPairings(): { code: string }[]; decidePairing(code: string, approve: boolean): void };
+  mcp: McpGateway;
+  inspection: { enable(workspaceId: string): Promise<{ text: string }> };
   coordinator: { sessions(workspaceId: string): { session: { sessionId: string } }[] };
   handlers: Record<string, (args: unknown) => unknown>;
   broadcastEphemeral(event: EphemeralEvent): void;
@@ -32,6 +34,8 @@ export interface Seen {
   where: 'desktop' | 'phone';
   title: string;
   body: string;
+  /** 手机卡片上的按钮（电脑上的没有）。 */
+  buttons?: Card['buttons'];
   /** 他看到的钟点：「18 日 09:30」。 */
   at: string;
 }
@@ -95,6 +99,31 @@ export class FakePhone implements ChannelAdapter {
   }
 }
 
+/** 模拟的执行器：每一轮等用例说完（done）才结束；auto 时马上答一句。 */
+export class FakeAssistant implements RuntimeAdapter {
+  readonly name = 'claude';
+  readonly rounds: { request: RunStartRequest; done(text?: string): void }[] = [];
+  auto = false;
+  async discover() {
+    const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
+    return { runtime: this.name, available: true, capabilities };
+  }
+  async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
+    const done = (text = '好的') => {
+      onEvent({ type: 'output_delta', text });
+      onEvent({ type: 'completed', finalMessage: text });
+    };
+    this.rounds.push({ request, done });
+    onEvent({ type: 'thread', threadId: `thr_${request.runId}` });
+    onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
+    if (this.auto) setImmediate(() => done());
+    return { respondApproval: () => {}, cancel: async () => onEvent({ type: 'interrupted' }), dispose: async () => {} };
+  }
+  async checkTurn() {
+    return { status: 'not_found' as const };
+  }
+}
+
 const breathe = async (n = 1) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
 };
@@ -119,7 +148,7 @@ export async function fakeDay(start: [number, number] = [18, 50], options: Parti
     return `${now.getDate()} 日 ${two(now.getHours())}:${two(now.getMinutes())}`;
   };
   const note = (where: Seen['where'], title: string, body: string) => void seen.push({ where, title, body, at: clock() });
-  const phone = new FakePhone((card) => note('phone', card.title, card.lines.join('\n')));
+  const phone = new FakePhone((card) => void seen.push({ where: 'phone', title: card.title, body: card.lines.join('\n'), buttons: card.buttons, at: clock() }));
   let s!: Inside & LocalService;
   let live = false;
   const open = async () => {

@@ -53,6 +53,8 @@ import {
   STAGE_TEXT,
   stageText,
   tellWhat,
+  passedText,
+  withLate,
   type CommitLine,
   type Evidence,
   type LocalDate,
@@ -106,7 +108,7 @@ const LOCAL_CALL_WHY = '你说过检查再失败就叫你。';
 const LOCAL_RECOVERED_WHY = '上次没过叫过你。';
 /** 项目页上加 GitHub 那几类规则、巡检没开时（说话那条路是 INSPECTION_OFF_TEXT）。 */
 const PAGE_INSPECTION_OFF = '这个项目的巡检还没打开，先在上面打开。';
-const TROUBLE_TEXT: Record<TroubleKind, string> = { failing: '这次没查成', recovered: '巡检恢复了', stopped: '巡检停了', token: '巡检的令牌用不了' };
+const TROUBLE_TEXT: Record<TroubleKind, string> = { failing: '这次没查成', recovered: '巡检恢复了', stopped: '巡检停了', token: '巡检的令牌用不了', offline: '' };
 /** 一条命中投到哪一档（监督答复一）：Actions 失败和带了要叫你标签的叫你，恢复了走同一条路，别的告诉你。 */
 const tierOf = (hit: InspectionHitRecord): 'call' | 'recovered' | 'tell' => (hit.kind === 'check_recovered' ? 'recovered' : hit.kind === 'check_failed' || hit.urgent ? 'call' : 'tell');
 /** 命中在投递里的事项键（「知道了」要按它把投递也点上）。 */
@@ -470,7 +472,10 @@ export class StewardService {
     const w = this.projectOf(workspaceId);
     const delivery = this.deps.delivery?.();
     if (!w || !delivery) return;
-    const key = `${INSPECT_KEY}trouble:${workspaceId}:${kind}:${this.now().toISOString()}`;
+    const at = this.now().toISOString();
+    // 网断了不是哪个项目的事：不点项目名
+    if (kind === 'offline') return void delivery.watch({ key: `${INSPECT_KEY}offline:${at}`, tier: 'trouble', workspaceId, what: '连不上 GitHub，巡检先等着', body: `${reason}多半是网络断了，通了自己接着查。` });
+    const key = `${INSPECT_KEY}trouble:${workspaceId}:${kind}:${at}`;
     // 标题已经说了「巡检停了」，正文不再重复
     const body = reason.replace(/^巡检停了：/, '') || SEE_PAGE;
     delivery.watch({ key, tier: 'trouble', workspaceId, what: `「${w.name}」${TROUBLE_TEXT[kind]}`, body });
@@ -550,14 +555,14 @@ export class StewardService {
    * 另外认 README 一日验收的三句：「不用盯〈项目〉了」「（刚才）〈项目〉的上线日期记错了，是〈日子〉」「〈项目〉先暂缓」（直说办不成；
    * 名字对上待办的在待办那边先认了）。项目名一字不差且唯一，否则交协调助手。
    */
-  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number): Handled {
+  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number, said?: Date): Handled {
     if (source !== null || taskId !== null) return NOT_HANDLED;
     const session = this.store.coordinator.getMainSession(sessionId);
     const here = session && this.store.tasks.getWorkspace(session.workspaceId);
     if (!here) return NOT_HANDLED;
     // 对话接着群、这句是在桌面上说的：回执只留在桌面（和待办拦截一样）
     const deskOnly = by === 'desktop' && this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
-    const other = this.interceptOther(sessionId, text, deskOnly);
+    const other = this.interceptOther(sessionId, text, deskOnly, said);
     if (other) return other;
     const parsed = parseWatchSentence(text);
     if (parsed === 'other') return NOT_HANDLED;
@@ -566,24 +571,30 @@ export class StewardService {
       // 整条不是一句、没点到已有项目名的（后面多半还有别的事）：整条交给协调助手，宿主不回（第二次独立审查 B1）
       if (!this.namedProject(watchSentenceProject(text) ?? undefined)) return NOT_HANDLED;
       // 宿主这句就是回答：协调助手没有存关注规则的工具，再开一轮只会让它说「好的」（监督 12-23）
-      this.reply(sessionId, WATCH_NOT_SAVED, deskOnly);
+      this.reply(sessionId, withLate(WATCH_NOT_SAVED, said, this.now()), deskOnly);
       return { handled: true, note: '宿主回了关注规则没存' };
     }
     const from: WatchRuleSource = by === 'feishu' || by === 'telegram' ? by : 'desk';
     const result = this.addRule(target.id, parsed.kind, parsed.label, from, messageId);
-    this.reply(sessionId, result.text, deskOnly);
+    this.reply(sessionId, withLate(result.text, said, this.now()), deskOnly);
     return { handled: true, note: result.ok ? '宿主记下了关注规则' : '宿主回了关注规则没存的原因' };
   }
 
   /** 「不用盯〈项目〉了」「〈项目〉的上线日期记错了，是〈日子〉」；不是这两句、项目对不上返回 null。 */
-  private interceptOther(sessionId: string, text: string, deskOnly: boolean): Handled | null {
+  private interceptOther(sessionId: string, text: string, deskOnly: boolean, sent?: Date): Handled | null {
+    const now = this.now();
     const unwatch = parseUnwatch(text);
-    const fix = unwatch ? null : parseMilestoneFix(text, this.now());
+    const fix = unwatch ? null : parseMilestoneFix(text, sent ?? now);
     const pause = unwatch || fix ? null : parseProjectPause(text);
     const target = this.namedProject((unwatch ?? fix ?? pause)?.project);
     if (!target) return null;
+    // 过后才收到的「是明天」：按他发的那天算，已经过去的不改（写明年月日的，过去的也照他说的记）
+    if (sent && fix?.on && fix.on < localDate(now) && parseMilestoneFix(text, now)?.on !== fix.on) {
+      this.reply(sessionId, passedText(text, sent, dayText(fix.on, now), now), deskOnly);
+      return { handled: true, note: '宿主没改里程碑：说的日子已经过了' };
+    }
     const answer = unwatch ? this.unwatchAll(target) : fix ? this.fixMilestone(target, fix.on, fix.said, fix.passed) : pauseText(target.name);
-    this.reply(sessionId, answer, deskOnly);
+    this.reply(sessionId, withLate(answer, sent, now), deskOnly);
     return { handled: true, note: unwatch ? '宿主撤了关注规则' : fix ? '宿主回了改里程碑日子的结果' : '宿主说了项目没有暂缓这个状态' };
   }
 

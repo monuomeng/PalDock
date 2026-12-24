@@ -1,5 +1,5 @@
 import { CodedError, noticeRef, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
-import { approvalRef, taskIdPrefix, taskMachine, taskRef } from '@paldock/domain';
+import { approvalRef, lateNote, taskIdPrefix, taskMachine, taskRef } from '@paldock/domain';
 import { titleForModel } from './handover.js';
 import { isSolo } from './project-policy.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -83,10 +83,10 @@ export class StopService {
    * source 是外部 MCP 客户端的名称（桌面和飞书 / Telegram 为 null）：外部客户端只能停这个会话自己提出的任务，
    * 不退到整个项目（绑定单会话的令牌不能停止其他会话的任务）。
    */
-  intercept(sessionId: string, text: string, source: string | null, by = 'conversation'): Handled {
+  intercept(sessionId: string, text: string, source: string | null, by = 'conversation', said?: Date): Handled {
     const trimmed = text.trim();
     const choice = this.choices.get(sessionId);
-    if (choice && this.now() - choice.at <= CHOICE_TTL_MS) {
+    if (choice && this.now() - choice.at <= CHOICE_TTL_MS && !(said && choice.at > said.getTime())) {
       const picked = this.pick(choice.taskIds, trimmed);
       if (picked === 'nevermind') {
         this.choices.delete(sessionId);
@@ -100,7 +100,14 @@ export class StopService {
       }
     }
     if (!isStopIntent(trimmed)) return { handled: false };
-    const candidates = this.candidates(sessionId, trimmed, source !== null);
+    const late = lateNote(said, new Date(this.now()));
+    const all = this.candidates(sessionId, trimmed, source !== null);
+    // 过后才收到的「停止」：说的是那时候在做的，之后才开始的不停
+    const candidates = late ? all.filter((t) => Date.parse(t.createdAt) <= said!.getTime()) : all;
+    if (late && all.length > 0 && candidates.length === 0) {
+      this.say(sessionId, `${late}，那以后才开始的${all.map((t) => `「${titleForModel(this.deps.store, t)}」`).join('、')}没有停。要停就再说一次。`);
+      return { handled: true, note: '宿主：这句早于现有的任务，没停' };
+    }
     if (candidates.length === 1) {
       this.stop(sessionId, [candidates[0]!.id], by);
       return { handled: true, note: '宿主：结束任务' };
@@ -113,7 +120,7 @@ export class StopService {
     }
     // 单人模式：这个对话里正在干活的就是协调助手自己这一轮
     const session = this.deps.store.coordinator.getMainSession(sessionId);
-    if (session && isSolo(this.deps.store, session.workspaceId) && this.deps.supervisor.isActive(session.subtaskId)) {
+    if (session && isSolo(this.deps.store, session.workspaceId) && this.deps.supervisor.isActive(session.subtaskId) && !this.roundSince(sessionId, said)) {
       this.deps.supervisor.cancel(session.subtaskId);
       this.say(sessionId, '正在停止这一轮：正在中断执行，还在等的审批一并撤销。');
       return { handled: true, note: '宿主：中断单人模式这一轮' };
@@ -121,10 +128,11 @@ export class StopService {
     // 没有可停的任务（2026-11-27 实测：协调助手先问了函数名、还没提计划时说「结束这个任务」）：宿主直接说清楚，
     // 并收掉这个对话里协调助手还没答的问题，不再交给协调助手。外部客户端只能停自己提出的任务，照旧交给协调助手判断
     if (source === null) {
-      const closed = this.deps.store.coordinator.closeOpenQuestions(sessionId);
+      // 晚到的不收问题：在等的可能是他说完以后才问的
+      const closed = late ? { ids: [], events: [] } : this.deps.store.coordinator.closeOpenQuestions(sessionId);
       this.deps.publish(closed.events);
       const refs = closed.ids.map((id) => noticeRef(id)).join('、');
-      this.say(sessionId, `这个对话里还没有开始的任务，没有要停的。${refs ? `协调助手还没等到答复的问题（${refs}）也一并收掉了。` : ''}`);
+      this.say(sessionId, `这个对话里还没有开始的任务，没有要停的。${refs ? `协调助手还没等到答复的问题（${refs}）也一并收掉了。` : ''}${late ? `（${late}）` : ''}`);
       return { handled: true, note: '宿主：没有可停的任务' };
     }
     return { handled: false };
@@ -348,6 +356,12 @@ export class StopService {
    * 能结束的任务：话里写了编号就按编号；否则是这个对话提出的、还没结束的任务，正在跑或在等的优先；
    * 对话没提出过任务时，退到这个项目里所有没结束的任务（对话任务除外）；外部客户端（ownOnly）不退。
    */
+  /** 正在跑的这一轮是他说完以后才开始的。 */
+  private roundSince(sessionId: string, said: Date | undefined): boolean {
+    const wake = said && this.deps.store.coordinator.runningWake(sessionId);
+    return !!wake && Date.parse(wake.createdAt) > said.getTime();
+  }
+
   private candidates(sessionId: string, text: string, ownOnly: boolean): TaskRecord[] {
     const { store } = this.deps;
     const session = store.coordinator.getMainSession(sessionId);

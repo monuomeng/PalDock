@@ -107,6 +107,7 @@ export interface McpGatewayDeps {
   memory?: () => MemoryService | undefined;
   /** 这次 Run 到现在只用过 PalDock 工具吗（监管器按执行器报的工具判）；缺省时判不了，按用过算。 */
   onlyPaldockTools?: (runId: string) => boolean;
+  /** 只用来算令牌过没过期、等了多久：宿主给的是醒着的钟，睡一夜醒来那一轮的令牌还能用。 */
   now?: () => number;
 }
 

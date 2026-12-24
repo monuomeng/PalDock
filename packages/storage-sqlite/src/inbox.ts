@@ -36,11 +36,19 @@ const SQL = {
   // 墓碑：清空正文，保留主键以拒绝迟到的重复事件
   finish: `
     UPDATE inbox SET status = ?, payload = NULL, lease_until = NULL
-     WHERE queue = ? AND event_id = ? AND status = 'processing'`,
+     WHERE queue = ? AND event_id = ? AND status IN ('pending', 'processing')`,
+  // 还是「在处理」：会话占用检查照样挡住它后面的，到时候和过期的租约一样重新领
+  defer: `UPDATE inbox SET lease_until = ? WHERE queue = ? AND event_id = ? AND status = 'processing'`,
+  openCount: `
+    SELECT count(*) AS n FROM inbox INDEXED BY inbox_open
+     WHERE status IN ('pending', 'processing') AND conversation_key = ?`,
 } as const;
 
 /** 入站先落库再处理；以（队列, 平台事件 ID）为主键去重，重启后依然有效。 */
 export class Inbox implements InboxPort {
+  /** 上一条记下的收到时刻：一批里同一毫秒到的挨个加一，领的时候才不会乱了次序。 */
+  private last = 0;
+
   constructor(
     private readonly db: Database,
     private readonly clock: Clock,
@@ -48,7 +56,7 @@ export class Inbox implements InboxPort {
 
   /** 返回 false 表示重复事件，调用方直接丢弃。 */
   accept(queue: string, eventId: string, conversationKey: string, payload: string): boolean {
-    return this.db.get(SQL.accept, queue, eventId, conversationKey, payload, this.clock.iso()) !== undefined;
+    return this.db.get(SQL.accept, queue, eventId, conversationKey, payload, new Date(this.stamp()).toISOString()) !== undefined;
   }
 
   claim(leaseMs: number): InboxItem | undefined {
@@ -59,5 +67,20 @@ export class Inbox implements InboxPort {
 
   finish(queue: string, eventId: string, outcome: 'done' | 'rejected'): boolean {
     return this.db.run(SQL.finish, outcome, queue, eventId) === 1;
+  }
+
+  defer(queue: string, eventId: string, delayMs: number): void {
+    this.db.run(SQL.defer, this.clock.isoAfter(delayMs), queue, eventId);
+  }
+
+  openCount(conversationKey: string): number {
+    return this.db.get<{ n: number }>(SQL.openCount, conversationKey)!.n;
+  }
+
+  private stamp(): number {
+    const now = Date.parse(this.clock.iso());
+    // 差得远的是时钟往回调过，照现在的记
+    this.last = now <= this.last && this.last - now < 1_000 ? this.last + 1 : now;
+    return this.last;
   }
 }

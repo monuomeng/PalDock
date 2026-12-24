@@ -21,7 +21,7 @@ import type { StewardService } from '../steward-service.js';
 import type { PlanService } from '../plan-service.js';
 import type { StopService } from '../stop-service.js';
 import type { TaskService } from '../task-service.js';
-import { pairedCard } from './cards.js';
+import { pairedCard, unsureTitle } from './cards.js';
 import { ChannelHub } from './channel-hub.js';
 import { InboundProcessor } from './inbound-processor.js';
 import { ChannelNotifier } from './notifier.js';
@@ -145,6 +145,7 @@ export class ChannelService {
       publishEphemeral: deps.publishEphemeral,
       log: deps.log,
       process: (envelope) => processor.process(envelope),
+      overflow: (envelope) => processor.overflow(envelope),
       wanted: (item) => item.subject === null || this.notifier.wanted(item.subject),
       gaveUp: (item) => item.subject !== null && deps.gaveUp?.(item.subject),
     });
@@ -245,6 +246,11 @@ export class ChannelService {
     return true;
   }
 
+  /** 这个主题说的事还等着告诉他吗（处理掉了就不用再说）。 */
+  wanted(subject: string): boolean {
+    return this.notifier.wanted(subject);
+  }
+
   /** 写 outbox 并唤醒投递（唤醒推迟到当前事务之后）。 */
   private send(conversation: ConversationRecord, card: Card, subject?: string): void {
     this.deps.store.outbox.enqueue(conversation.provider, conversation.id, card, subject ?? null);
@@ -253,6 +259,7 @@ export class ChannelService {
 
   overview(): ChannelOverview[] {
     const nowMs = this.now().getTime();
+    const unsure = this.deps.store.outbox.unsure(this.limits.outboxUnsureMs).reverse();
     return this.deps.store.channels.listSettings().map((settings) => {
       const status = this.hub.status(settings.provider) ?? {
         provider: settings.provider,
@@ -262,7 +269,7 @@ export class ChannelService {
         recoveredAt: null,
       };
       const recentlyRecovered = status.recoveredAt !== null && nowMs - Date.parse(status.recoveredAt) < this.limits.recoveryNoticeMs;
-      return { settings, status, appId: this.appIds.get(settings.provider) ?? null, recentlyRecovered };
+      return { settings, status, appId: this.appIds.get(settings.provider) ?? null, recentlyRecovered, unsure: unsure.filter((u) => u.provider === settings.provider).map((u) => ({ title: unsureTitle(u), at: u.createdAt })) };
     });
   }
 

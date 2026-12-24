@@ -72,8 +72,9 @@ export class MessageStore {
     source: string | null = null,
     speaker: string | null = role === 'system' && source === 'paldock' ? 'paldock' : null,
     taskId: string | null = null,
+    sentAt: string | null = null,
   ): Change<MessageRecord> {
-    const params = [sessionId, runId, role, body, channel, this.clock.iso(), source, speaker, taskId];
+    const params = [sessionId, runId, role, body, channel, sentAt ?? this.clock.iso(), source, speaker, taskId];
     // 归档的会话收到新消息（外部聊天回到原对话、任务回报）就回到列表里（2026-11-30 会话管理）；按主键改一行
     this.db.run(`UPDATE sessions SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL`, sessionId);
     return insertWithEvent<MessageRecord>(this.db, this.events, SQL.insert, params, () => ({

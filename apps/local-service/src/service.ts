@@ -24,7 +24,7 @@ import {
   type RuntimeAdapter,
   type ServerFrame,
 } from '@paldock/contracts';
-import { acquireDataLock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, watchTimeZone, writeFrame } from '@paldock/platform';
+import { acquireDataLock, AwakeClock, listenIpc, MemoryHost, nodeRuntimeEnv, readFrames, serializeFrame, tokensEqual, watchTimeZone, writeFrame } from '@paldock/platform';
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
@@ -180,6 +180,8 @@ export class LocalService {
   private handlers!: Handlers;
   private supervisor!: RunSupervisor;
   private channels!: ChannelService;
+  /** 醒着的钟：令牌、长任务的最长运行时间按它算，电脑睡着的时间不算。 */
+  private readonly awake = new AwakeClock();
   private mcp!: McpGateway;
   private external!: ExternalMcpService;
   private endpointFile: string | undefined;
@@ -329,6 +331,7 @@ export class LocalService {
         preferences: () => service.preferences,
         memory: () => service.memory,
         onlyPaldockTools: (runId) => service.supervisor?.onlyPaldockTools(runId) ?? false,
+        now: () => service.awake.now(),
       });
       service.supervisor = new RunSupervisor({
         memory: () => service.memory,
@@ -410,22 +413,22 @@ export class LocalService {
         roundEnded: (wake) => service.requirementReview?.roundEnded(wake),
         // 宿主先处理的话：结束任务（P4-12）、文字确认计划（2026-11-27 实测）、记待办和改待办（P5）、「今天先到这」（P5-10）、「记住…」（P5-04，待办先认）；都不是就交给协调助手
         // 任务群里说的话只认停止这一个任务（AU-02 b 段）
-        intercept: (sessionId, text, source, by, taskId, messageId) => {
+        intercept: (sessionId, text, source, by, taskId, messageId, said) => {
           if (taskId) return service.stopper.interceptTask(sessionId, taskId, text, by);
-          const stop = service.stopper.intercept(sessionId, text, source, by);
+          const stop = service.stopper.intercept(sessionId, text, source, by, said);
           if (stop.handled) return stop;
-          const confirm = planConfirm.intercept(sessionId, text, source, by);
+          const confirm = planConfirm.intercept(sessionId, text, source, by, said);
           if (confirm.handled) return confirm;
-          const todo = service.todos.intercept(sessionId, text, source, by, taskId, messageId);
+          const todo = service.todos.intercept(sessionId, text, source, by, taskId, messageId, said);
           if (todo.handled) return todo;
           // 「接下来两小时别打扰」「到下午三点别打扰」「现在可以打扰我」（P5 第四片包 3）；规则加例外的那种在偏好里认
-          const focus = service.focusIntent.intercept(sessionId, text, source, by, taskId);
+          const focus = service.focusIntent.intercept(sessionId, text, source, by, taskId, said);
           if (focus.handled) return focus;
           const dayEnd = service.dayEnd.intercept(sessionId, text, source, by, taskId);
           if (dayEnd.handled) return dayEnd;
-          const preference = service.preferences.intercept(sessionId, text, source, by, taskId, messageId);
+          const preference = service.preferences.intercept(sessionId, text, source, by, taskId, messageId, said);
           // 「替我盯着…」五句（P5 第三片）接在偏好后面；没认出来的照旧交给协调助手
-          return preference.handled ? preference : service.steward.intercept(sessionId, text, source, by, taskId, messageId);
+          return preference.handled ? preference : service.steward.intercept(sessionId, text, source, by, taskId, messageId, said);
         },
         ...(options.coordinatorLimits ? { limits: options.coordinatorLimits } : {}),
       });
@@ -464,7 +467,7 @@ export class LocalService {
         log,
       });
       // 托管常驻进程（AU-14）：start_service 记一条、过审批，批了由宿主启动并核实
-      service.hosted = new HostedProcessService({ store, publish, log, dataRoot, ...(options.hostedLimits ? { limits: options.hostedLimits } : {}) });
+      service.hosted = new HostedProcessService({ store, publish, log, dataRoot, awakeNow: () => service.awake.now(), ...(options.hostedLimits ? { limits: options.hostedLimits } : {}) });
       // 宿主代存文件（save_output）：协调助手只读，内容交给宿主存
       service.outputs = new OutputService({ store, publish, log, dataRoot });
       service.userActions = new UserActionService({ store, publish, outputs: () => service.outputs, enqueue: (subtaskId, plan) => service.supervisor.enqueue(subtaskId, plan) });
@@ -512,6 +515,7 @@ export class LocalService {
         toOnePhone: (card, subject, origin) => service.channels.toOnePhone(card, subject, origin),
         toWatchPhone: (build, subject) => service.channels.toWatchPhone(build, subject),
         unsent: store.outbox,
+        wanted: (subject) => service.channels.wanted(subject),
         pruneCandidates: () => service.preferences.pruneCandidates(),
         focusChanged: () => void service.briefs?.focusChanged(),
         busy: () => service.busy,
@@ -796,6 +800,7 @@ export class LocalService {
 
   /** 正常退出：先停渠道（不再接收外部消息），再停托管进程、结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */
   async stop(): Promise<void> {
+    this.awake.stop();
     this.delivery?.stop();
     this.todos?.stop();
     this.unwatchZone?.();

@@ -1,6 +1,6 @@
 import type { MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, HoldRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { asksToForget, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { dayText, localDate, passedText, withLate, asksToForget, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
 import type { MemoryService } from './memory-service.js';
 import { clearPersonalData, exportPersonalData } from './personal-data.js';
 import { personalSpaceOf } from './personal-space.js';
@@ -99,7 +99,7 @@ export class PreferenceService {
    * 你在对话里说的一句话（已存成消息）。外部 MCP 客户端的话（source）、任务群里的话（taskId）、群里的话都不认。
    * by：desktop / feishu / telegram。
    */
-  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number): Handled {
+  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number, said?: Date): Handled {
     if (source !== null || taskId !== null) return NOT_HANDLED;
     const session = this.store.coordinator.getMainSession(sessionId);
     const here = session && session.lane === 'chat' ? this.store.tasks.getWorkspace(session.workspaceId) : undefined;
@@ -113,15 +113,21 @@ export class PreferenceService {
     const grouped = (conversation ?? this.store.channels.conversationOfMainSession(sessionId))?.kind === 'group';
     const memory = here.kind === 'project' && !grouped ? this.deps.memory?.() : undefined;
     const memoryOn = memory?.offersTools(here.id) === true;
-    const captured = all ? null : capturePreference(text, this.now(), place, memoryOn);
+    const captured = all ? null : capturePreference(text, said ?? this.now(), place, memoryOn);
     if (!all && !captured) return NOT_HANDLED;
     const capture = captured && this.withExcept(captured);
     if (captured && !capture) return NOT_HANDLED;
     // 这个对话里有等你用话回答的（审批问题、需要你做的卡片、开工会的问题）：这句多半是在回答它，不截走（监督审 f35801d E3）
     if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
     if (!capture) return this.allProjects(sessionId);
+    const say = (receipt: string) => this.reply(sessionId, withLate(receipt, said, this.now()));
+    // 过后才收到的「今天别催我」：管的是他说的那天，已经过完的不记
+    if (said && capture.validUntil && capture.validUntil <= this.now()) {
+      this.reply(sessionId, passedText(text, said, dayText(localDate(new Date(capture.validUntil.getTime() - 1)), this.now()), this.now()));
+      return { handled: true, note: '宿主没记：说的那天已经过了' };
+    }
     if (looksSecret(capture.text)) {
-      this.reply(sessionId, SECRET_RECEIPT);
+      say(SECRET_RECEIPT);
       return { handled: true, note: '宿主没记：带密码、密钥这类值的不记在偏好里' };
     }
     const channel: PreferenceChannel = by === 'feishu' || by === 'telegram' ? by : 'desk';
@@ -133,7 +139,7 @@ export class PreferenceService {
     // 同一句说两遍：同级同对象已有一样的生效偏好，不另记（监督审 e33f6b9 H2）
     const same = this.alreadyActive(input);
     if (same) {
-      this.reply(sessionId, alreadyReceipt(same));
+      say(alreadyReceipt(same));
       return { handled: true, note: '宿主没另记：一样的偏好已经生效' };
     }
     // 通知规则：同级同对象时段重叠的旧规则（hold 是旧的 hold）由这条顶掉，回执点名
@@ -141,7 +147,7 @@ export class PreferenceService {
     const record = replaced.length > 0 ? this.supersedeWith(replaced, input) : this.create(input);
     this.store.audit.append('host', replaced.length > 0 ? 'pref.update' : 'pref.add', record.id, 'ok');
     const named = replaced.length > 0 ? `原来的${replaced.map((p) => `「${p.text}」`).join('、')}不再算了，以这条为准。` : '';
-    const receipt = this.reply(sessionId, preferenceReceipt(capture, this.now(), this.store.preferences.active(), here.id) + named);
+    const receipt = say(preferenceReceipt(capture, this.now(), this.store.preferences.active(), here.id) + named);
     if (record.kind === 'personal') this.lastPersonalReceipt.set(sessionId, { messageId: receipt, prefId: record.id });
     return { handled: true, note: '宿主记下了偏好' };
   }

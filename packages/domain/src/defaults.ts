@@ -64,8 +64,9 @@ export const P2_DEFAULTS = {
   /** 配对码有效期；全部渠道同时待确认的配对上限（每个账号只有一个，沿用未过期的）。 */
   pairingTtlMs: 60 * 60 * 1000,
   maxPendingPairings: 5,
-  /** 每个渠道账号每分钟最多处理的入站消息，超出的丢弃并记审计。 */
+  /** 每个渠道账号每分钟最多处理的入站消息，超出的等到下一分钟；一个会话最多攒这么多条，再多的不收并记审计。 */
   inboundPerMinute: 10,
+  inboundWaitingMax: 100,
   /** 入站事件的处理租约；进程崩溃后超时的事件被重新领取。 */
   inboxLeaseMs: 60_000,
   /**
@@ -75,6 +76,8 @@ export const P2_DEFAULTS = {
   outboxRetryBaseMs: 2_000,
   outboxRetryMaxMs: 60_000,
   outboxMaxAttempts: 5,
+  /** 不确定送到没有的，设置页里列多久。 */
+  outboxUnsureMs: 7 * 24 * 3_600_000,
   outboxKeepMs: 12 * 60 * 60 * 1000,
   outboxSpacingMs: 300,
   /** 单次发送或更新的超时；超时记为 unknown，不重发。 */

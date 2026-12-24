@@ -70,6 +70,8 @@ export interface HostedDeps {
   limits?: Partial<HostedLimits>;
   /** 这台电脑这次开机的时间（毫秒）；测试里换掉。 */
   bootTime?: () => number;
+  /** 醒着的钟（只用来算长任务跑了多久）；缺省按墙上的钟。 */
+  awakeNow?: () => number;
 }
 
 /** start_service 的参数（见 contracts/mcp.ts）。 */
@@ -171,10 +173,14 @@ export class HostedProcessService {
   /** 正在判结论的长任务（结果检查要跑一会儿，定时查退出码时不重复判）。 */
   private readonly concluding = new Set<string>();
   private lastCheck = 0;
+  /** 在跑的长任务是醒着的钟的哪一刻启动的。 */
+  private readonly launched = new Map<string, number>();
+  private readonly awakeNow: () => number;
 
   constructor(private readonly deps: HostedDeps) {
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits };
     this.ops = deps.ops ?? realProcessOps;
+    this.awakeNow = deps.awakeNow ?? Date.now;
     this.batch = new MicroBatch((event) => this.onEvent(event), deps.log, 'hosted', (e) => String(e.seq));
   }
 
@@ -552,9 +558,19 @@ export class HostedProcessService {
     this.deps.publish([...events, ...(settled?.events ?? [])]);
   }
 
+  /** 长任务醒着跑了多久：睡着的时间不算。重启过的接不上之前睡没睡，从启动那一刻的墙上时间算起。 */
+  private ran(record: HostedProcessRecord): number {
+    const now = this.awakeNow();
+    const from = this.launched.get(record.id) ?? now - (Date.now() - Date.parse(record.launchedAt!));
+    this.launched.set(record.id, from);
+    return now - from;
+  }
+
   /** 定时看在运行的进程退出没有（包装写了退出码）；隔 aliveCheckMs 再按身份核实一次（包装不在了的写不出退出码）。 */
   private watch(): void {
-    for (const record of this.store.processes.active()) {
+    const active = this.store.processes.active();
+    for (const id of this.launched.keys()) if (!active.some((p) => p.id === id)) this.launched.delete(id);
+    for (const record of active) {
       if (record.status !== 'running' || !record.logPath) continue;
       this.warnLog(record);
       const exit = readHostedExit(record.logPath);
@@ -562,7 +578,7 @@ export class HostedProcessService {
         if (exit) this.exited(record, exit.code, `自己退出了，退出码 ${codeText(exit)}`);
       } else if (exit) this.background(this.conclude(record, exit), `conclude ${record.id}`);
       // 长任务到了最长运行时间还没结束：停掉，记未达成
-      else if (Date.now() > Date.parse(record.launchedAt!) + record.maxMinutes! * this.limits.minuteMs) this.background(this.stopProcess(record, 'timeout'), `timeout ${record.id}`);
+      else if (this.ran(record) > record.maxMinutes! * this.limits.minuteMs) this.background(this.stopProcess(record, 'timeout'), `timeout ${record.id}`);
     }
     if (Date.now() - this.lastCheck >= this.limits.aliveCheckMs) this.background(this.checkAlive(), 'alive check');
   }

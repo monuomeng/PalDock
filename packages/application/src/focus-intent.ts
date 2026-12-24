@@ -1,5 +1,5 @@
 import type { FocusView, PersistentEvent, StorePort } from '@paldock/contracts';
-import { captureFocus, focusEndReceipt, focusSetReceipt } from '@paldock/domain';
+import { captureFocus, focusEndReceipt, focusSetReceipt, momentText, passedText, withLate } from '@paldock/domain';
 import type { DeliveryService } from './delivery.js';
 import { HOST_SOURCE } from './stop-service.js';
 
@@ -30,17 +30,17 @@ export class FocusIntent {
   }
 
   /** 你在对话里说的一句话（已存成消息）。by：desktop / feishu / telegram。 */
-  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null): Handled {
+  intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, said?: Date): Handled {
     if (source !== null || taskId !== null) return NOT_HANDLED;
     // 先跑纯规则（每句话都会走到这里），认出来要接了再查地方
     const now = this.now();
-    const capture = captureFocus(text, now);
+    const capture = captureFocus(text, said ?? now);
     const delivery = capture && this.deps.delivery();
     if (!capture || !delivery || !this.ownPlace(sessionId, by)) return NOT_HANDLED;
     // 这个对话里有等你用话回答的：这句多半是在回答它，不截走（和偏好一样）
     if (this.store.attention.waitingSessions().includes(sessionId)) return NOT_HANDLED;
     if (capture.kind === 'unclear') {
-      this.reply(sessionId, capture.receipt);
+      this.reply(sessionId, withLate(capture.receipt, said, now));
       return { handled: true, note: '宿主没改免打扰：时间认不准，请用户换个说法' };
     }
     if (capture.kind === 'end') {
@@ -49,22 +49,29 @@ export class FocusIntent {
       const skipped = prior.active ? delivery.rulesInForce() : [];
       const view = prior.active ? delivery.end() : prior;
       if (prior.active) this.store.audit.append('host', 'focus.end', sessionId, 'ok');
-      this.reply(sessionId, focusEndReceipt(prior.active, view.lastSummary, view.active ? view.rules : [], skipped));
+      this.reply(sessionId, withLate(focusEndReceipt(prior.active, view.lastSummary, view.active ? view.rules : [], skipped), said, now));
       return { handled: true, note: prior.active ? '宿主结束了免打扰' : '现在没有免打扰' };
     }
     const named = capture.exceptName === null ? undefined : this.project(capture.exceptName);
     if (named === null) return NOT_HANDLED;
     const exceptions = capture.mode === 'silent' ? [] : named ? [{ kind: 'workspace' as const, id: named }] : [{ kind: 'all' as const, id: '' }];
-    const view = delivery.set({ minutes: capture.minutes, mode: capture.mode, exceptions });
+    // 过后才收到的：从他说的时候算到几点还是几点
+    const minutes = Math.ceil((capture.until.getTime() - now.getTime()) / 60_000);
+    if (said && minutes < 1) {
+      this.reply(sessionId, passedText(text, said, momentText(capture.until, now), now));
+      return { handled: true, note: '宿主没改免打扰：说的时间已经过了' };
+    }
+    const view = delivery.set({ minutes, mode: capture.mode, exceptions });
     this.store.audit.append('host', 'focus.set', sessionId, 'ok');
-    this.receipt(sessionId, view);
+    this.receipt(sessionId, view, said);
     return { handled: true, note: '宿主设好了免打扰' };
   }
 
   /** 设好以后的回执（这里认出来的，和协调助手 set_focus 设的同一套字）。 */
-  receipt(sessionId: string, view: FocusView): void {
+  receipt(sessionId: string, view: FocusView, said?: Date): void {
     if (!view.active || !view.mode || !view.until) return;
-    this.reply(sessionId, focusSetReceipt({ mode: view.mode, until: view.until, exceptions: view.exceptions }, this.now()));
+    const now = this.now();
+    this.reply(sessionId, withLate(focusSetReceipt({ mode: view.mode, until: view.until, exceptions: view.exceptions }, now), said, now));
   }
 
   /** 桌面上的对话，或单聊连着的主对话（群里不认）。 */

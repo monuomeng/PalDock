@@ -16,6 +16,8 @@ export interface MessageEvent {
     chat_id: string;
     chat_type: string;
     message_type: string;
+    /** 发送时刻，毫秒，是一串数字。 */
+    create_time?: string;
     content: string;
     mentions?: { key: string; id?: { open_id?: string }; name?: string }[];
   };
@@ -54,6 +56,8 @@ function textOf(message: NonNullable<MessageEvent['message']>): string {
   }
 }
 
+const sentAt = (ms: string | undefined) => (ms && /^\d{13}$/.test(ms) ? { sentAt: new Date(Number(ms)).toISOString() } : undefined);
+
 export function parseMessage(data: MessageEvent, ctx: ParseContext): Parsed | undefined {
   const message = data.message;
   const sender = data.sender?.sender_id?.open_id;
@@ -68,6 +72,7 @@ export function parseMessage(data: MessageEvent, ctx: ParseContext): Parsed | un
     sender: { externalId: sender },
     // 引用回复时 parent_id 是被引用消息的 ID（对得上我们发出的卡片就能认出是在回答哪个问题）
     body: { kind: 'text', text: textOf(message), mentionsBot, ...(message.parent_id ? { replyTo: message.parent_id } : {}) },
+    ...(sentAt(message.create_time) ?? {}),
   };
 }
 

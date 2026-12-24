@@ -209,7 +209,7 @@ describe('配对与准入', () => {
     expect(adapter.sent.length).toBe(sent);
   });
 
-  it('同一平台事件重复投递只处理一次；超过限速的消息丢弃并记审计', async () => {
+  it('同一平台事件重复投递只处理一次；超过限速的：绑定的人不丢、等下一分钟，没绑定的丢弃并记审计', async () => {
     await enableFeishu();
     await pair('wang');
     const before = adapter.sent.length;
@@ -220,8 +220,12 @@ describe('配对与准入', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(adapter.sent.length).toBe(before + 1);
 
+    const limited = () => events.filter((e) => e.type === 'channel.inbound_rejected' && e.payload.reason === 'rate_limited').length;
+    for (let i = 0; i < 12; i++) adapter.say('li', '在吗');
+    await waitFor(() => limited() === 2, '没绑定的超出两条');
     for (let i = 0; i < 12; i++) adapter.say('wang', '/tasks');
-    await waitFor(() => events.some((e) => e.type === 'channel.inbound_rejected' && e.payload.reason === 'rate_limited'), '限速');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(limited()).toBe(2);
   });
 
   it('未加白名单的群、群里未 @ 机器人的消息都被拒绝；加入白名单后群里可以看任务但不能取消', async () => {

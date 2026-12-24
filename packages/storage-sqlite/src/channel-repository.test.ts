@@ -196,6 +196,30 @@ describe('outbox', () => {
     expect(plan(`UPDATE outbox SET status = 'failed' WHERE status = 'pending' AND target = 'c' AND subject = 's'`)).toContain('outbox_pending_by_subject');
   });
 
+  it('结果不明的列得出来：回执、后来又发过的、已经有卡片的不算，太久以前的不算', () => {
+    const { conversation } = seedDm();
+    const lost = (subject: string | null, title: string) => {
+      store.outbox.enqueue('feishu', conversation.id, { ...card, title }, subject);
+      const item = store.outbox.claimDue()!;
+      store.outbox.markFinal(item.id, 'unknown', 'timeout');
+    };
+    const sent = (subject: string) => {
+      store.outbox.enqueue('feishu', conversation.id, card, subject);
+      store.outbox.markSent(store.outbox.claimDue()!, 'om');
+    };
+    lost(null, '太久以前');
+    advance(60_000);
+    lost(null, '没主题');
+    lost('receipt:1', '回执');
+    lost('question:1', '后来发到了');
+    sent('question:1');
+    sent('question:2');
+    lost('question:2', '更新没送到');
+    lost('delivery:todo:a', '提醒');
+    lost('delivery:todo:a', '提醒又一次');
+    expect(store.outbox.unsure(59_000).map((u) => u.card.title)).toEqual(['没主题', '提醒又一次']);
+  });
+
   it('停着的渠道先不发，别的照发；好了以后按放进来的次序都算到期', () => {
     const { conversation } = seedDm();
     const enqueue = (title: string) => store.outbox.enqueue('feishu', conversation.id, { ...card, title });

@@ -35,7 +35,8 @@ export type ReadFail =
   | { kind: 'budget'; reason: string }
   /** 401：令牌不能用。 */
   | { kind: 'unauthorized'; reason: string }
-  | { kind: 'failed'; reason: string };
+  /** offline：请求没到 GitHub（多半是这台电脑的网断了），不是这个项目有问题。 */
+  | { kind: 'failed'; reason: string; offline?: true };
 
 /** 每个请求发之前问一次；返回 false 就不发。 */
 export type Permit = () => boolean;
@@ -176,7 +177,7 @@ export class GithubReader {
     for (let hop = 0; ; hop += 1) {
       if (!permit()) return { ok: false, kind: 'budget', reason: '这一小时的次数用完了。', requests: hop, moved, rate: NO_RATE, date: null };
       const sent = await this.once(target, token, etag);
-      if (!('response' in sent)) return { ok: false, kind: 'failed', reason: sent.reason, requests: hop + 1, moved, rate: NO_RATE, date: null };
+      if (!('response' in sent)) return { ok: false, kind: 'failed', reason: sent.reason, ...(sent.offline ? { offline: true as const } : {}), requests: hop + 1, moved, rate: NO_RATE, date: null };
       const res = sent.response;
       const rate = this.rateOf(res);
       const dateMs = Date.parse(res.headers.get('date') ?? '');
@@ -202,7 +203,7 @@ export class GithubReader {
     }
   }
 
-  private async once(url: string, token: string | null, etag: string | null): Promise<{ response: Response } | { reason: string }> {
+  private async once(url: string, token: string | null, etag: string | null): Promise<{ response: Response } | { reason: string; offline?: true }> {
     if (!url.startsWith(API_HEAD)) return { reason: '只连 api.github.com。' };
     const headers: Record<string, string> = { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'PalDock' };
     if (token) headers.authorization = `Bearer ${token}`;
@@ -210,7 +211,7 @@ export class GithubReader {
     try {
       return { response: await this.fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(this.timeoutMs) }) };
     } catch (error) {
-      return { reason: this.unreachable(error) };
+      return { reason: this.unreachable(error), offline: true };
     }
   }
 

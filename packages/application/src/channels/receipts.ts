@@ -1,6 +1,6 @@
 import type { Card, ConversationRecord, ReceiptRecord, StorePort } from '@paldock/contracts';
 import { RECEIPT_LIMITS, receiptStatus, type ReceiptStatus } from '@paldock/domain';
-import { receiptInput, type ReceiptSupervisor } from '../receipt-input.js';
+import { lateWake, receiptInput, type ReceiptSupervisor } from '../receipt-input.js';
 import { button, notice, warning } from './cards.js';
 
 /**
@@ -29,10 +29,10 @@ export function personalWhere(place: Pick<ReceiptPlace, 'name' | 'hasProjects'>,
 }
 
 /** 回执卡片：标题就是那一句状态；30 秒没开始的写原因；末尾一行是在哪答复（还在处理时提一句怎么直接建任务 / 去项目里）。 */
-export function receiptCard(status: ReceiptStatus, place: ReceiptPlace | undefined): Card {
+export function receiptCard(status: ReceiptStatus, place: ReceiptPlace | undefined, late = ''): Card {
   const final = isFinal(status);
   const where = !place ? [] : [place.personal ? personalWhere(place, final) : `项目：${place.name}${final ? '' : '。直接建任务请发 /new 内容'}`];
-  const lines = [...(status.reason ? [status.reason] : []), ...where];
+  const lines = [...(status.reason ? [status.reason] : []), ...where, ...(late ? [`（${late}）`] : [])];
   return status.stage === 'failed' ? warning(status.text, ...lines) : notice(status.text, ...lines);
 }
 
@@ -84,7 +84,7 @@ export class ReceiptService {
     // 只对在跑的提醒：排队的叫停停不到它自己；有命令在跑时说是命令跑了多久没输出（4.7 第 2 条）
     if (status.stalled && status.stage === 'working' && store.receipts.markStall(wakeId)) this.stallNotice(conversation, wakeId, input.command ? status.stallText : null);
     const workspace = store.tasks.getWorkspace(store.coordinator.getMainSession(wake.sessionId)?.workspaceId ?? '');
-    const card = receiptCard(status, workspace && { name: workspace.name, personal: workspace.kind === 'personal', hasProjects: store.tasks.listWorkspaces().some((w) => w.kind === 'project') });
+    const card = receiptCard(status, workspace && { name: workspace.name, personal: workspace.kind === 'personal', hasProjects: store.tasks.listWorkspaces().some((w) => w.kind === 'project') }, lateWake(store, wake));
     const text = [card.title, ...card.lines].join('\n');
     const due = first || receipt.sentAt === null || nowMs - Date.parse(receipt.sentAt) >= RECEIPT_LIMITS.minEditMs;
     if (text !== receipt.sentText && due) {

@@ -148,9 +148,13 @@ export class UserActionService {
   }
 }
 
+/** 说这句话的时候已经在等的卡片：过后才收到的话，不是在回答它发出以后才有的卡片。 */
+const openSince = (store: StorePort, sessionId: string, sentAt: string | null) =>
+  store.userActions.openOfSession(sessionId).filter((a) => sentAt === null || a.createdAt <= sentAt);
+
 /** 这句话是哪张卡片的回复：指明了的（卡片上的按钮）那张；没指明时对话里只有一张在等（不分来源）就是它。 */
-export function cardFor(store: StorePort, sessionId: string, pick?: { actionId: string }): UserActionRecord | undefined {
-  const open = store.userActions.openOfSession(sessionId);
+export function cardFor(store: StorePort, sessionId: string, pick?: { actionId: string }, sentAt: string | null = null): UserActionRecord | undefined {
+  const open = openSince(store, sessionId, sentAt);
   const chosen = pick ? open.find((a) => a.id === pick.actionId) : open.length === 1 ? open[0] : undefined;
   if (pick && !chosen) throw new CodedError('conflict', '这张卡片已经处理过了，请刷新');
   return chosen;
@@ -167,8 +171,9 @@ export function bindReply(
   text: string,
   summary: string,
   pick?: { actionId: string; expectedVersion: number; declined: boolean },
+  sentAt: string | null = null,
 ): { summary: string; close?: (messageId: number) => PersistentEvent[] } {
-  const chosen = cardFor(store, sessionId, pick);
+  const chosen = cardFor(store, sessionId, pick, sentAt);
   if (chosen) {
     const declined = pick?.declined ?? false;
     const head = declined ? '【用户不做「需要你做」卡片上的事】' : '【这是对「需要你做」卡片的回复】';
@@ -177,7 +182,7 @@ export function bindReply(
       close: (messageId) => store.userActions.close(chosen.id, pick?.expectedVersion ?? chosen.version, declined ? 'declined' : 'answered', text, messageId).events,
     };
   }
-  const open = store.userActions.openOfSession(sessionId);
+  const open = openSince(store, sessionId, sentAt);
   if (open.length === 0) return { summary };
   const list = open.map((a) => `「${a.title}」${a.source === 'node' ? '（计划里的一步在等）' : ''}`).join('');
   const nodes = open.some((a) => a.source === 'node') ? '计划里的一步在等的卡片，他要在卡片上点「我发回来了」才交得回去，回复里提醒他一句；' : '';

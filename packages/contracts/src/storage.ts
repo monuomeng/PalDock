@@ -566,6 +566,8 @@ export interface ChannelStorePort {
   decidePairing(code: string, approve: boolean): Change<{ account: ChannelAccountRecord; conversationId: string }>;
   createAction(input: NewChannelAction): ChannelActionRecord;
   useAction(token: string, conversationId: string): ChannelActionRecord | undefined;
+  /** 这个会话里的按钮，用过的、作废的也给（只拿来说清楚为什么点了没用）。 */
+  action(token: string, conversationId: string): ChannelActionRecord | undefined;
   voidActions(targetId: string): number;
   listSettings(): ChannelSettingsRecord[];
   updateSettings(provider: ChannelProvider, expectedVersion: number, enabled: boolean, proxyUrl: string | null): Change<ChannelSettingsRecord>;
@@ -589,6 +591,9 @@ export interface OutboxItem {
   createdAt: string;
 }
 
+/** 结果不明的一条：平台可能收到了，回应没回来。 */
+export type UnsureItem = Pick<OutboxItem, 'id' | 'provider' | 'subject' | 'card' | 'createdAt'>;
+
 export interface OutboxPort {
   /** subject 非空时：同一会话里该主题已有卡片就更新它，否则发新卡片。 */
   enqueue(provider: ChannelProvider, conversationId: string, card: Card, subject?: string | null): number;
@@ -602,6 +607,11 @@ export interface OutboxPort {
   waiting(prefix: string): string[];
   /** 把这个主题确定没发出去的撤回来；正在发、发到了、结果不明的不动，返回 undefined。 */
   takeBack(subject: string): OutboxItem | undefined;
+  /**
+   * 结果不明、也没有别的迹象说明到了的（先来的在前）：withinMs 之内的，只看最近几千条。回执那种一直在更新的状态卡片不算；
+   * 同一个主题在同一个聊天里已经有发到的卡片、又发过新的，不算。
+   */
+  unsure(withinMs: number): UnsureItem[];
   messageRef(conversationId: string, subject: string): string | undefined;
   /** 这个会话里该主题的卡片已发出或在待发队列里。 */
   hasSubject(conversationId: string, subject: string): boolean;
@@ -624,6 +634,10 @@ export interface InboxPort {
   accept(queue: string, eventId: string, conversationKey: string, payload: string): boolean;
   claim(leaseMs: number): { queue: string; eventId: string; conversationKey: string; payload: string; attempts: number } | undefined;
   finish(queue: string, eventId: string, outcome: 'done' | 'rejected'): boolean;
+  /** 过一会儿再处理：占着位子，同一会话后面的都等它。 */
+  defer(queue: string, eventId: string, delayMs: number): void;
+  /** 这个会话里还没处理完的有几条。 */
+  openCount(conversationKey: string): number;
 }
 
 /** 使用者档案（AU-20）：用户自己写的，拼在每个助手说明的末尾；全局一份。 */
@@ -680,7 +694,8 @@ export interface StorePort {
   autoDecisions: AutoDecisionStorePort;
   audit: AuditPort;
   messages: {
-    append(sessionId: string, role: MessageRole, body: string, runId?: string | null, channel?: ChannelProvider | null, source?: string | null, speaker?: string | null, taskId?: string | null): Change<MessageRecord>;
+    /** sentAt：他是什么时候说的（从手机来、过后才收到的话）；没给就是现在。 */
+    append(sessionId: string, role: MessageRole, body: string, runId?: string | null, channel?: ChannelProvider | null, source?: string | null, speaker?: string | null, taskId?: string | null, sentAt?: string | null): Change<MessageRecord>;
     get(id: number): MessageRecord | undefined;
     /** 某次 Run 写下的消息（按顺序）。 */
     ofRun(runId: string): MessageRecord[];
