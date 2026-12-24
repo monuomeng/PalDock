@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, ut
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Database, MIGRATIONS, NewerDataError, UpgradeFailedError, migrate, openStore } from './index.js';
+import { Database, MIGRATIONS, NewerDataError, UpgradeFailedError, migrate, openStore, type Migration } from './index.js';
 
 const LATEST = MIGRATIONS.at(-1)!.version;
 const upTo = (version: number) => MIGRATIONS.filter((m) => m.version <= version);
@@ -78,7 +78,10 @@ describe('库比程序新', () => {
     await seeded(LATEST);
     makeNewer(true);
     const before = snapshot();
+    const touched = () => readdirSync(dir).map((name) => [name, statSync(join(dir, name)).mtimeMs]);
+    const times = touched();
     const error = await openStore(dir, now).catch((e: unknown) => e);
+    expect(touched()).toEqual(times);
     expect(error).toBeInstanceOf(NewerDataError);
     expect(error).toMatchObject({ found: LATEST + 1, supported: LATEST });
     expect((error as Error).message).toContain(`第 ${LATEST + 1} 版`);
@@ -272,6 +275,34 @@ describe('升级数据没成功', () => {
     expect(snapshot()).toEqual(before);
   });
 
+  it('盘上放不下备份：没动手就停下，说还差多少；腾出来以后照常升', async () => {
+    await seeded(66);
+    const before = snapshot();
+    const spare = 64 * 1024 * 1024;
+    const upgrade = async (left: number, migrations = MIGRATIONS as readonly Migration[]) => {
+      const db = Database.open(file);
+      try {
+        return await migrate(db, { backupDir: backups, now, migrations, free: () => left }).catch((e: unknown) => e);
+      } finally {
+        db.close();
+      }
+    };
+    const { size } = statSync(file);
+    const error = await upgrade(size + spare - 1024 * 1024);
+    expect(error).toMatchObject({ name: 'UpgradeFailedError', from: 66, step: undefined });
+    expect((error as Error).message).toMatch(/^升级数据前要先备份，盘上的地方不够：要 \d+ MB，只剩 \d+ MB，还差 1 MB。所以没有升级，数据还是第 66 版。请腾出一些地方/);
+    expect(snapshot()).toEqual(before);
+    // 已经有一份能用的备份就不用再占地方
+    await upgrade(size + spare, broken);
+    expect(await upgrade(0)).toMatchObject({ from: 66, to: LATEST });
+    expect(backupFiles()).toHaveLength(1);
+  });
+
+  it('升到一半盘满：说是磁盘满了，数据退回升级前', () => {
+    const full = Object.assign(new Error('database or disk is full'), { errcode: 13 });
+    expect(new UpgradeFailedError(66, 70, 'D:/b.db', full).message).toMatch(/停在升到第 70 版那一步。数据已经退回升级前的第 66 版，升级前的备份在 D:\/b\.db。磁盘满了，请先腾出一些地方。/);
+  });
+
   it('升到一半进程被强行结束：下次打开接着升，数据都在，用的还是那份备份', async () => {
     await seeded(66);
     const db = Database.open(file);
@@ -297,8 +328,8 @@ describe('升级数据没成功', () => {
   });
 });
 
-// 真的到过用户手里的版本：21（0.3.11）、65（0.4.0-ux.7、ux.8）、66（0.4.0-ux.9）、70（0.5.0-p5.6）
-describe.each([21, 65, 66, 70])('从第 %i 版升到最新', (from) => {
+// 真的到过用户手里的版本：21（0.3.11）、65（0.4.0-ux.7、ux.8）、66（0.4.0-ux.9）、70（0.5.0-p5.6）、72（0.5.0-p5.8）；71 只到过开发分支
+describe.each([21, 65, 66, 70, 71, 72])('从第 %i 版升到最新', (from) => {
   it('行数不少、外键和库都完好，备份能单独打开', async () => {
     await seeded(from);
     const store = await openStore(dir, now);

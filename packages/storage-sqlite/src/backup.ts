@@ -4,6 +4,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { BackupResult } from '@paldock/contracts';
 import type { Database } from './database.js';
+import { assertSpace, sizeOf } from './disk-space.js';
 import { assertSound, DataDamagedError } from './open-check.js';
 
 export interface BackupOptions {
@@ -13,6 +14,8 @@ export interface BackupOptions {
   program?: string | undefined;
   /** 桌面设置文件（在 userData，不在数据目录）；没有就不带。 */
   desktopSettings?: string | undefined;
+  /** 盘上还有多少地方（测试用）。 */
+  free?: ((dir: string) => number) | undefined;
   /** 测试用：改成正式名字的那一步。 */
   rename?: ((from: string, to: string) => Promise<void>) | undefined;
 }
@@ -42,7 +45,7 @@ const ANY_PARTIAL = new RegExp(`${UPGRADE_PARTIAL.source}|^(manual|before-rebuil
 
 /**
  * 手动备份到 <数据根>/backups/manual-<时间>/：主库、artifacts/、项目记忆、桌面设置和清单。
- * 先写到同名的 .partial，全做完再改名：看到 manual-<时间> 就是完整的一份。中途失败删掉这次写的半份。
+ * 先写到同名的 .partial，全做完再改名：看到 manual-<时间> 就是完整的一份。盘上放不下的不动手；中途失败删掉这次写的半份。
  * 主库抄完从头查一遍：抄是整页照抄，坏页也照抄，不查就会以为有好备份。没通过就按「库坏了」停下。
  *
  * 次序有讲究：
@@ -50,11 +53,12 @@ const ANY_PARTIAL = new RegExp(`${UPGRADE_PARTIAL.source}|^(manual|before-rebuil
  * - 主库先于记忆：备份期间记忆写成了，主库那份里还排着队，恢复后按同一个 op_id 重放，不会丢。反过来主库说写好了、记忆里却没有。
  * 不在范围内：worktree、执行器原生会话、撤回留底、凭据（见 docs/ops/backup-and-uninstall.md）。
  */
-export async function backupDataRoot(db: Database, { dataRoot, now, program, desktopSettings, rename = renameWhenFree }: BackupOptions): Promise<BackupResult> {
+export async function backupDataRoot(db: Database, { dataRoot, now, program, desktopSettings, free, rename = renameWhenFree }: BackupOptions): Promise<BackupResult> {
   const path = join(dataRoot, 'backups', `manual-${now.toISOString().replace(/[:.]/g, '-')}`);
   const partial = path + PARTIAL;
   if (existsSync(path)) throw new Error('这一刻已经有一份备份了，请再点一次');
   clearPartials(join(dataRoot, 'backups'), ANY_PARTIAL);
+  assertSpace(dataRoot, ['paldock.db', 'paldock.db-wal', 'artifacts', 'memory'].reduce((sum, name) => sum + sizeOf(join(dataRoot, name)), 0), free);
   mkdirSync(partial, { recursive: true });
   let result: Omit<BackupResult, 'path' | 'named'>;
   try {

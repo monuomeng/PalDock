@@ -121,6 +121,11 @@ describe('手动备份', () => {
     expect(backups()).toEqual([]);
   });
 
+  it('盘上放不下：动手之前就说还差多少，不留东西', async () => {
+    await expect(backupDataRoot(store.db, { dataRoot: data, now: NOW, free: () => 64 * 1024 * 1024 })).rejects.toThrow(/^盘上的地方不够：要 \d+ MB，只剩 64 MB，还差 \d+ MB$/);
+    expect(existsSync(join(data, 'backups'))).toBe(false);
+  });
+
   /** 把对话表的根页写坏：这条连接已经读过的不受影响，平时用着看不出来。 */
   async function spoilMessages(): Promise<void> {
     const { rootpage } = store.db.get<{ rootpage: number }>(`SELECT rootpage FROM sqlite_master WHERE name = 'messages'`)!;

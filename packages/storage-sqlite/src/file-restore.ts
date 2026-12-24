@@ -1,7 +1,8 @@
-import { closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED, UnopenedRestore } from '@paldock/contracts';
 import { MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
+import { assertSpace, sizeOf } from './disk-space.js';
 import { MIGRATIONS } from './migrations/index.js';
 import { assertSound, DataDamagedError } from './open-check.js';
 import { RepairFailedError } from './repair.js';
@@ -27,8 +28,6 @@ export class RestoreJournalError extends Error {
   }
 }
 
-/** 盘上要多留的：日志、记录和刚打开时新写的。 */
-const SPARE_BYTES = 64 * 1024 * 1024;
 
 export interface RestoreOptions {
   /** 盘上还有多少地方（测试用）。 */
@@ -45,7 +44,7 @@ export interface RestoreOptions {
  * 升级前的自动备份只有数据库，产物和记忆保持现在的样子；手动备份里没有的那几样也一样。
  * 调用方要先拿到数据根的锁，库还没打开。没做成抛 RepairFailedError。
  */
-export async function restoreBackup(dataRoot: string, { backup, stamp, broken }: DataRestore, { free = freeBytes, rename = renameWhenFree }: RestoreOptions = {}): Promise<void> {
+export async function restoreBackup(dataRoot: string, { backup, stamp, broken }: DataRestore, { free, rename = renameWhenFree }: RestoreOptions = {}): Promise<void> {
   const staging = join(dataRoot, stagingName(stamp));
   const aside = join(dataRoot, 'backups', beforeRestoreName(stamp));
   let journal: Journal;
@@ -54,9 +53,7 @@ export async function restoreBackup(dataRoot: string, { backup, stamp, broken }:
     if (existsSync(aside)) throw new Error(`${beforeRestoreName(stamp)} 已经有了，请再点一次`);
     const source = locate(dataRoot, backup);
     const parts = partsOf(source);
-    const need = parts.reduce((sum, p) => sum + sizeOf(p.from), 0) + upgradeCopy(parts[0]!.from) + SPARE_BYTES;
-    const left = free(dataRoot);
-    if (left < need) throw new Error(`盘上的地方不够：要 ${megabytes(need)}，只剩 ${megabytes(left)}`);
+    assertSpace(dataRoot, parts.reduce((sum, p) => sum + sizeOf(p.from), 0) + upgradeCopy(parts[0]!.from), free);
     mkdirSync(staging);
     for (const { from, to } of parts) {
       mkdirSync(dirname(join(staging, to)), { recursive: true });
@@ -252,14 +249,3 @@ function removeEmpty(dir: string): void {
   }
 }
 
-function sizeOf(path: string): number {
-  const stat = statSync(path);
-  return stat.isDirectory() ? readdirSync(path).reduce((sum, name) => sum + sizeOf(join(path, name)), 0) : stat.size;
-}
-
-const megabytes = (bytes: number) => `${Math.ceil(bytes / 1024 / 1024)} MB`;
-
-function freeBytes(dir: string): number {
-  const { bavail, bsize } = statfsSync(dir);
-  return bavail * bsize;
-}

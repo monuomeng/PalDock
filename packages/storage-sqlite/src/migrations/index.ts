@@ -174,6 +174,8 @@ export interface MigrateOptions {
   backupDir?: string;
   now?: () => Date;
   migrations?: readonly Migration[];
+  /** 盘上还有多少地方（测试用）。 */
+  free?: (dir: string) => number;
 }
 
 /**
@@ -181,7 +183,7 @@ export interface MigrateOptions {
  * 再在一个事务里依次执行；任何一步失败整体回滚、抛 UpgradeFailedError，备份保留供恢复，再试时不重复备份。
  */
 export async function migrate(db: Database, options: MigrateOptions = {}): Promise<MigrateResult> {
-  const { backupDir, now = () => new Date(), migrations = MIGRATIONS } = options;
+  const { backupDir, now = () => new Date(), migrations = MIGRATIONS, free } = options;
   const from = currentVersion(db);
   const pending = migrations.filter((m) => m.version > from);
   if (pending.length === 0) return { from, to: from };
@@ -189,7 +191,7 @@ export async function migrate(db: Database, options: MigrateOptions = {}): Promi
   let backupPath: string | undefined;
   let step: number | undefined;
   try {
-    if (from > 0 && backupDir) backupPath = await backupBeforeUpgrade(db, backupDir, from, now());
+    if (from > 0 && backupDir) backupPath = await backupBeforeUpgrade(db, backupDir, from, now(), free);
     db.transaction(() => {
       for (const m of pending) {
         step = m.version;

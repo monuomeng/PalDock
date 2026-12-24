@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { clearPartials, PARTIAL, renameWhenFree, UPGRADE_PARTIAL } from './backup.js';
 import type { Database } from './database.js';
+import { assertSpace, isDiskFull, NoSpaceError } from './disk-space.js';
 import { assertSound, peek } from './open-check.js';
 
 /** 库被更新的版本用过：结构不认识，不能打开，也不能迁移。 */
@@ -40,13 +41,17 @@ export class UpgradeFailedError extends Error {
 /** restored：库是刚从备份换进来的。装回旧版本接着用不对症，他要的是换回去（恢复页上有）。 */
 export function upgradeFailedText(from: number, step: number | undefined, backupPath: string | undefined, cause: unknown, restored = false): string {
   const reason = `出错的原话：${cause instanceof Error ? cause.message : String(cause)}`;
+  if (cause instanceof NoSpaceError) {
+    return `升级数据前要先备份，${cause.message}。所以没有升级，数据还是第 ${from} 版。请腾出一些地方，再重新打开 PalDock`;
+  }
   if (step === undefined) {
     return `升级数据前要先备份，备份没做成，所以没有升级，数据还是第 ${from} 版。请看看磁盘空间够不够，再重新打开 PalDock。${reason}`;
   }
-  if (from === 0) return `新建数据库没成功，停在升到第 ${step} 版那一步。重新打开 PalDock 会再试一次。${reason}`;
+  const full = isDiskFull(cause) ? '磁盘满了，请先腾出一些地方。' : '';
+  if (from === 0) return `新建数据库没成功，停在升到第 ${step} 版那一步。${full}重新打开 PalDock 会再试一次。${reason}`;
   return (
     `升级数据没成功，停在升到第 ${step} 版那一步。数据已经退回升级前的第 ${from} 版` +
-    `${backupPath ? `，升级前的备份在 ${backupPath}` : ''}。${restored ? '' : '可以先装回原来的版本接着用；'}重新打开 PalDock 会再试一次。${reason}`
+    `${backupPath ? `，升级前的备份在 ${backupPath}` : ''}。${full}${restored ? '' : '可以先装回原来的版本接着用；'}重新打开 PalDock 会再试一次。${reason}`
   );
 }
 
@@ -94,16 +99,17 @@ const databaseFile = (db: Database) => db.get<{ file: string }>(`SELECT file FRO
 const attemptFile = (file: string) => join(dirname(file), 'upgrade-attempt.json');
 
 /**
- * 升级前备份。上次没升成、库从那以后没变过，就用上次那份：
+ * 升级前备份，盘上放不下就先停下说还差多少。上次没升成、库从那以后没变过，就用上次那份：
  * 服务出错会自动重启，每试一次多一份整库备份，几次就把磁盘占满。
  */
-export async function backupBeforeUpgrade(db: Database, backupDir: string, from: number, now: Date): Promise<string> {
+export async function backupBeforeUpgrade(db: Database, backupDir: string, from: number, now: Date, free?: (dir: string) => number): Promise<string> {
   // -wal 并进主库之后，主库的大小和修改时间才说得清内容变没变
   db.raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   const file = databaseFile(db);
   const { size, mtimeMs } = statSync(file);
   // 别的程序正读着库时并不回去：后写的还在 -wal 里，主库看着没变，不能拿旧备份顶
-  const unmerged = (statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
+  const walSize = statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0;
+  const unmerged = walSize > 0;
   const last = unmerged ? undefined : readAttempt(file);
   let sha256: string | undefined;
   if (last && last.from === from && last.size === size && last.mtimeMs === mtimeMs && isGoodBackup(join(backupDir, last.backup), from)) {
@@ -112,6 +118,8 @@ export async function backupBeforeUpgrade(db: Database, backupDir: string, from:
     if (last.sha256 === sha256) return join(backupDir, last.backup);
   }
 
+  // 备份目录可能指到别的盘；还没有时看数据目录
+  assertSpace(existsSync(backupDir) ? backupDir : dirname(file), size + walSize, free);
   const name = `paldock-v${from}-${now.toISOString().replace(/[:.]/g, '-')}.db`;
   const path = join(backupDir, name);
   try {
