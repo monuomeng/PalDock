@@ -144,7 +144,7 @@ export function credentialNames(dataRoot: string): string[] {
   }
 }
 
-/** done：left 是该删没删掉的；databaseGone：数据库没了。没做：另一个 PalDock 正用着这份数据。 */
+/** done：left 是该删没删掉的；databaseGone：数据库不在了，本来就没有的也算。没做：另一个 PalDock 正用着这份数据。 */
 export type DataRemoval = { done: true; left: string[]; databaseGone: boolean } | { done: false };
 
 /**

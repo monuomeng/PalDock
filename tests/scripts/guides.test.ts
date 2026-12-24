@@ -52,16 +52,36 @@ it('指南和验收单里用「」写着的按钮和标题，界面上都有', (
   expect([...new Set(missing)]).toEqual([]);
 });
 
+it('写着「设置 → 哪里」的，和设置页真的层级一样', () => {
+  const page = read('apps/desktop/renderer/src/views/settings.ts');
+  const labels = (name: string) => [...page.split(`const ${name} = [`)[1]!.split('] as const')[0]!.matchAll(/, '([^']+)'\]/g)].map((m) => m[1]!);
+  const [advanced, normal] = [labels('ADVANCED_ANCHORS'), labels('NORMAL_ANCHORS')];
+  expect(advanced).toContain('关于');
+  expect(normal).toContain('执行器');
+  // 系统自己的「设置」不算
+  const system = ['系统', '应用', '隐私与安全性'];
+  // 后面可能直接接着写别的字（「设置 → 偏好里……」）
+  const starts = (text: string, among: string[]) => among.some((label) => text.startsWith(label));
+  const wrong = [...CHECKED, ...mdIn('docs/ops'), 'docs/guide/known-limits.md', 'README.md'].flatMap((file) =>
+    [...read(file).matchAll(/设置 → ?「?([^\s「」*，。：、；（|]+)(?:」|\*\*)?(?: → ?「?([^\s「」*，。：、；（|]+))?/g)]
+      .filter(([, first, second]) => !system.includes(first!) && !(starts(first!, ['高级']) ? !second || starts(second, advanced) : starts(first!, ['偏好', ...normal])))
+      .map((m) => `${file}：${m[0]}`),
+  );
+  expect(wrong).toEqual([]);
+});
+
 /** 系统、GitHub、飞书、Telegram 上的字，或者只是打比方、带占位的。 */
 const ELSEWHERE = new Set([
   // Windows、macOS
-  'Windows 已保护你的电脑', '更多信息', '仍要运行', '设置 → 系统 → 通知', '勿扰', '编辑账户的环境变量',
+  'Windows 已保护你的电脑', '更多信息', '仍要运行', '设置 → 系统 → 通知', '设置 → 系统 → 电源', '勿扰', '编辑账户的环境变量', '凭据管理器', 'Windows 凭据', '仅为我安装',
   '临时签名', '移到废纸篓', '系统设置 → 隐私与安全性', '安全性', '仍要打开', '按住 Control 点应用 → 打开', '已损坏，无法打开',
   // 飞书开放平台、BotFather
   '凭证与基础信息', '权限管理', '获取群组中所有消息', '长连接', '接收消息 v2.0', '卡片回传交互', '版本管理与发布', '可被拉进群',
   // 打比方的、带占位的、交给助手的
   '写一个 hello.txt，内容是一句问候。', '记住，商城后台决定用 SQLite', '8 点', '不叫模型', '飞书用户 …末 6 位', '还在处理 · 最近在：…', '保存勾上的 N 份…',
   '能启动、本地服务起得来、能正常退出',
+  // 验收单自己的栏名
+  '该看到',
   // 验收单：待办的标题、交给助手的、比对脚本说的
   '退出条件', '喝水', '量体重', '断网时发的', '备份以后加的', '检查报告', '看一下 .env 里写了什么', '你记得我有哪些偏好和待办？', '全部一致', '已备份到 …', '原定 … 23:30',
 ]);

@@ -34,4 +34,4 @@
 - [开发计划](plan.md)、[P2-10 任务续做计划](plan-p2-10-task-continuation.md)
 - [实测记录](findings.md)
 - [变更说明](pr.md)
-- [配置飞书自建应用](../../ops/feishu-app.md)、[申请 Telegram 测试 bot](../../ops/telegram-bot.md)
+- [配置飞书自建应用](../../ops/feishu-app.md)、[建一个 Telegram bot](../../ops/telegram-bot.md)

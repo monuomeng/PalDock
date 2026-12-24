@@ -29,11 +29,9 @@
 | Claude Code | 2.1.325 | 2.1.325（Windows） | 没测，不拦 |
 
 - 比最低版本旧的不会用来干活，设置里写着要升到哪一版。
-- 比实测过的新：照常能用。设置 → 助手的执行器卡片上多一行「没测过」，导出的诊断里也标着。
+- 比实测过的新：照常能用。设置里「执行器」那一块的卡片上多一行「没测过」，导出的诊断里也标着。
 - macOS 上还没有用合格的版本实测过：那台 Mac 上当时是 Codex 0.158.0、Claude Code 2.1.185，都低于最低版本。
 - 「只读」「限定目录」的隔离只在 Windows 上实测过。Mac 上角色表写「未验证」。
-
-实测到更新的版本以后，改 `packages/runtime-codex/src/discover.ts` 和 `packages/runtime-claude/src/discover.ts` 里的 `TESTED_…_VERSION`，再改这张表。
 
 ## 渠道
 
@@ -54,8 +52,6 @@
 | octop-memory（同上） | 1.0.7 |
 | 数据库结构 | 第 74 版。用例里从第 21（0.3.11）、65、66、70、71、72 版各直接升一遍（`packages/storage-sqlite/src/upgrade-guard.test.ts`，造的数据）；真实数据的副本每次发布前用 `scripts/ux/upgrade-check.mjs` 试一次，升到第 74 版的这次还没试。升级以后，旧版 PalDock 打不开这份数据 |
 
-用例要在和 Electron 自带的同一个 Node 大版本上跑过才算数。`tests/scripts/node-version.test.ts` 盯着 GitHub 检查用的版本，升 Electron 换了大版本时会先红。
-
 ## macOS：能用什么
 
 macOS 是**实验性**的。
@@ -65,3 +61,8 @@ macOS 是**实验性**的。
 - 第一次打开会被系统拦下，放行的步骤见 [上手指南](../guide/getting-started.md) 第 1 节。
 - 从「应用程序」打开时可能找不到 Codex：这时系统给的 `PATH` 很短（推测，没核实）。遇到的话从终端启动，或者设 `PALDOCK_CODEX_PATH`。
 - 愿意帮忙测的，照 [macOS 测试手册](../test-kits/macos/README.md) 做。
+
+## 给维护的人
+
+- 执行器实测到更新的版本以后，改 `packages/runtime-codex/src/discover.ts` 和 `packages/runtime-claude/src/discover.ts` 里的 `TESTED_…_VERSION`，再改上面那张表。
+- 用例要在和 Electron 自带的同一个 Node 大版本上跑过才算数。`tests/scripts/node-version.test.ts` 盯着 GitHub 检查用的版本，升 Electron 换了大版本时会先红。
