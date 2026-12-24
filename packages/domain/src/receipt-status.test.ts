@@ -75,7 +75,7 @@ describe('等待时的状态句（AU-15）', () => {
     expect(at(20 * 60_000, retry(120_000, 60 * 60_000, 'quota')).stallText).toContain('在自己重试，已经 18 分钟');
     // 两分钟没再提：不敢说还在重试；卡住时写上次什么时候试过
     expect(at(6 * 60_000, retry(120_000, 180_000)).text).toBe('还在处理 · 已用 6 分钟 · 最近在：查看文件');
-    expect(at(12 * 60_000, retry(120_000, 180_000)).stallText).toBe('11 分钟没有新动静，可能卡住了（9 分钟前连不上模型服务，执行器重试过）');
+    expect(at(12 * 60_000, retry(120_000, 180_000)).stallText).toBe('11 分钟没有新动静，9 分钟前连不上模型服务，执行器重试过');
     // 在等你的时候只写在等你
     expect(at(12 * 60_000, { ...retry(120_000, 11.5 * 60_000), waitingFor: { kind: 'approval', label: null, sinceMs: T0 + 60_000 } }).text).toBe('在等你批准 · 已等 11 分钟');
   });

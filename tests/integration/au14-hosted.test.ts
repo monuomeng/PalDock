@@ -323,6 +323,22 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     expect([running.pid!, running.childPid!].map(alive)).toEqual([true, true]);
   });
 
+  it('常驻进程的日志删不掉旧的：照旧提醒一次、说清没删成，进程照跑；接着试', async () => {
+    // 要留的字节数不对，读的那一步就抛错：和文件被占着走同一条路，各个系统上都一样
+    await setup({ logWarnBytes: 1, logKeepBytes: -1 });
+    onWork = startService({ name: '话多的', command: node('chatty.js'), purpose: '演示' });
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'));
+    const running = await one(taskId, 'running');
+    await until(() => store.processes.get(running.id)!.logWarnedAt, (v) => v !== null, '提醒');
+    await new Promise((r) => setTimeout(r, 400));
+    const told = said().filter((m) => m.body.includes('的输出日志已经'));
+    expect(told.map((m) => m.body)).toEqual([expect.stringMatching(/没删成（可能被别的程序占着），会接着试/)]);
+    expect(logs.filter((l) => l.startsWith('trim hosted log'))).toHaveLength(1);
+    expect(store.processes.get(running.id)!.status).toBe('running');
+    expect(readFileSync(running.logPath!, 'utf8')).toMatch(/^第 1 行\n/);
+  });
+
   it('启动即退出：未达成，带退出码和最后几行输出；闸门按「未达成」交给你，不看助手自报的达成', async () => {
     await setup();
     onWork = startService({ name: '坏服务', command: node('crash.js'), purpose: '演示' });

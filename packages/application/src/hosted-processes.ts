@@ -645,6 +645,7 @@ export class HostedProcessService {
 
   /**
    * 日志到了 logWarnBytes（都不停进程）：常驻进程的删掉旧的、只留最近 logKeepBytes，第一次说一声，以后到了照删不再说（P6-04）；
+   * 删不掉的照旧提醒一次、说清没删成，以后每次看到再试；
    * 长任务的整份输出要交给发起的成员看，不删，提醒你一次。
    */
   private capLog(record: HostedProcessRecord): void {
@@ -656,16 +657,18 @@ export class HostedProcessService {
       return;
     }
     if (size < this.limits.logWarnBytes) return;
-    if (record.kind === 'service' && !this.trimLog(record)) return;
+    const did = record.kind === 'job' ? 'job' : this.trimLog(record) ? 'trimmed' : 'stuck';
     if (record.logWarnedAt) return;
-    const what = record.kind === 'service'
-      ? `PalDock 删掉了旧的，只留最近 ${megabytes(this.limits.logKeepBytes)}；以后每次到 ${megabytes(this.limits.logWarnBytes)} 都这样，不再说。进程照常在跑，不需要了就停掉`
-      : '还在涨。PalDock 不会停它、也不截断日志；不需要了就停掉';
+    const what = {
+      job: '还在涨。PalDock 不会停它、也不截断日志；不需要了就停掉',
+      trimmed: `PalDock 删掉了旧的，只留最近 ${megabytes(this.limits.logKeepBytes)}；以后每次到 ${megabytes(this.limits.logWarnBytes)} 都这样，不再说。进程照常在跑，不需要了就停掉`,
+      stuck: '还在涨。PalDock 想删掉旧的，没删成（可能被别的程序占着），会接着试；不需要了就停掉',
+    }[did];
     this.say(this.sessionOf(record), `${KIND_TEXT[record.kind]}「${record.name}」的输出日志已经 ${megabytes(size)}${this.taskText(record)}，${what}。${stopHint(record.name)}。`, record.taskId, begunAt(record));
     this.store.processes.mark(record.id, { logWarnedAt: nowIso() });
   }
 
-  /** 截一次；截不动（比如被别的程序占着）的先不说，下次看到再试，日志里只记第一次。 */
+  /** 截一次；截不动（比如被别的程序占着）的下次看到再试，日志里只记第一次。 */
   private trimLog(record: HostedProcessRecord): boolean {
     try {
       return trimLog(record.logPath!, this.limits.logKeepBytes, `[PalDock 在 ${nowIso()} 删掉了更早的输出，只留最近 ${megabytes(this.limits.logKeepBytes)}]`);

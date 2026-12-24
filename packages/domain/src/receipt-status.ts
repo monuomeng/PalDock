@@ -114,10 +114,10 @@ export function workState(p: WorkProgress, nowMs: number): { text: string; stall
   return { text, stalled, stallText };
 }
 
-/** 「12 分钟没有新动静，可能卡住了」；之前请求没成过的，写上是哪种、多久以前。 */
+/** 「12 分钟没有新动静，可能卡住了」；之前请求没成过的不猜，写是哪种、多久以前（提醒那张卡的标题已经是「可能卡住了」）。 */
 function quietText(quietMs: number, retry: WorkProgress['retry'], nowMs: number): string {
-  const tried = retry ? `（${elapsedText(nowMs - retry.nextMs)}前${RETRY_WHY[retry.kind]}，执行器重试过）` : '';
-  return `${elapsedText(quietMs)}没有新动静，可能卡住了${tried}`;
+  const why = retry ? `${elapsedText(nowMs - retry.nextMs)}前${RETRY_WHY[retry.kind]}，执行器重试过` : '可能卡住了';
+  return `${elapsedText(quietMs)}没有新动静，${why}`;
 }
 
 /** 「一条命令已经跑了 12 分钟，没有输出」；跑的中途有过输出的写「最近 10 分钟没有输出」。 */

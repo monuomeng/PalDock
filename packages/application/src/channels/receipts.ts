@@ -113,7 +113,7 @@ export class ReceiptService {
     this.deps.send(
       conversation,
       {
-        ...warning('可能卡住了', `${why ? `协调助手这一轮里${why}。` : `协调助手已经 ${minutes} 分钟没有新动静。`}${dm ? '可以叫停这一轮，也可以继续等。' : '群里只能继续等。'}`),
+        ...warning('可能卡住了', `${why ? `协调助手这一轮：${why}。` : `协调助手已经 ${minutes} 分钟没有新动静。`}${dm ? '可以叫停这一轮，也可以继续等。' : '群里只能继续等。'}`),
         buttons: [...(dm ? [button('叫停', token('receipt_stop'), 'danger')] : []), button('继续等', token('receipt_wait'))],
       },
       stallSubject(wakeId),

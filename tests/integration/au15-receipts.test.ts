@@ -132,7 +132,7 @@ describe('AU-15 回执卡片', () => {
     advance(RECEIPT_LIMITS.stalledMs);
     retrying();
     receipts.tick();
-    expect(stallCards(wake.id).map((c) => c.lines[0])).toEqual(['协调助手这一轮里连不上模型服务，执行器在自己重试，已经 10 分钟。可以叫停这一轮，也可以继续等。']);
+    expect(stallCards(wake.id).map((c) => c.lines[0])).toEqual(['协调助手这一轮：连不上模型服务，执行器在自己重试，已经 10 分钟。可以叫停这一轮，也可以继续等。']);
   });
 
   it('10 分钟没有任何新动静：另发一张「可能卡住了」（只一次），叫停停下这一轮，继续等不再动', () => {
@@ -205,7 +205,7 @@ describe('AU-15 回执卡片', () => {
     advance(60_000 + RECEIPT_LIMITS.stalledMs);
     receipts.tick();
     expect(sent.at(-1)!.card.title).toBe('还在处理 · 已用 11 分钟 · 一条命令已经跑了 10 分钟，没有输出');
-    expect(stallCards(wake.id)[0]!.lines[0]).toContain('协调助手这一轮里一条命令已经跑了 10 分钟，没有输出。');
+    expect(stallCards(wake.id)[0]!.lines[0]).toContain('协调助手这一轮：一条命令已经跑了 10 分钟，没有输出。');
 
     const asking = wakeOf('b');
     receipts.open(conversation, asking.id);

@@ -62,7 +62,7 @@ export function processCard(p: HostedProcessView, act: Act, options: { compact?:
     p.logBytes !== null ? `日志 ${sizeText(p.logBytes)}` : null,
     p.launchedAt ? `启动于 ${time(p.launchedAt)}` : null,
   ].filter(Boolean);
-  const bigLog = job && p.logBytes !== null && (p.logBytes >= LOG_WARN_BYTES || !!p.logWarnedAt);
+  const bigLog = p.logBytes !== null && (p.logBytes >= LOG_WARN_BYTES || (job && !!p.logWarnedAt));
   const stop = STOPPABLE.includes(p.status)
     ? h('button', { type: 'button', class: 'danger', 'data-action': 'process-stop', onclick: act(() => call('process.stop', { processId: p.id })) }, p.status === 'stopping' && p.endedAt ? '再停一次' : '停止')
     : null;
@@ -86,8 +86,8 @@ export function processCard(p: HostedProcessView, act: Act, options: { compact?:
     p.status === 'running' && p.outcome === 'unmet' && p.outcomeText ? h('p', { class: 'process-outcome tone-warn' }, p.outcomeText) : null,
     p.wrapperGone && STOPPABLE.includes(p.status) ? h('p', { class: 'hint' }, '启动包装不在了，命令还在：之后退出时记不到退出码，输出不再采集。') : null,
     job ? h('p', { class: 'hint' }, '脚本自己调用大模型的费用 PalDock 记不到，不在用量页里。') : null,
-    !job && p.logWarnedAt ? h('p', { class: 'hint' }, `日志到过 ${sizeText(LOG_WARN_BYTES)}，旧的已经删掉，只留最近的。`) : null,
-    bigLog ? h('p', { class: 'process-outcome tone-warn' }, `日志已经 ${sizeText(p.logBytes!)}，还在涨：PalDock 不会停它、也不截断，不需要了就停掉。`) : null,
+    !job && !bigLog && p.logWarnedAt ? h('p', { class: 'hint' }, `日志到过 ${sizeText(LOG_WARN_BYTES)}，旧的已经删掉，只留最近的。`) : null,
+    bigLog ? h('p', { class: 'process-outcome tone-warn' }, `日志已经 ${sizeText(p.logBytes!)}，还在涨：${job ? 'PalDock 不会停它、也不截断' : '旧的还没删成，PalDock 会接着试'}，不需要了就停掉。`) : null,
     !options.compact && p.recentOutput
       ? h('details', { class: 'process-output', open: p.status === 'exited' && p.outcome !== 'met' }, h('summary', {}, '最近输出'), codeBlock(p.recentOutput))
       : null,
