@@ -270,7 +270,7 @@ export class LocalService {
       // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍
       const personal = ensurePersonalSpace(store, dataRoot);
       // 启动时没有任何执行器连接：未结束的 Run 一律中断，由用户在「待我处理」里选择恢复、重新开始或放弃
-      const recoveryReport = store.interruptActiveWork('服务重启');
+      const recoveryReport = store.interruptActiveWork('服务重启', 'service_restarted');
       // 重启后只保留仍有效的任务授权：已结束任务的例外补一遍撤销
       store.grants.revokeEnded();
       const interruptedRuns = recoveryReport.interruptedRuns.length;
@@ -363,6 +363,7 @@ export class LocalService {
         // 调度器在监管器之后建：用的时候再取
         fullPrompt: (subtask) => service.scheduler.promptFor(subtask),
         oldRuns,
+        appVersion: SERVICE_VERSION,
         mcp: {
           gateway: service.mcp,
           // 令牌经环境变量交给桥：只对这次 Run、这个角色的工具有效，Run 结束即作废（与服务令牌不同，从不进环境变量）
@@ -853,7 +854,7 @@ export class LocalService {
     await this.integration.idle();
     // 改要求登记后还在算的三类差异（AU-10）：等它写完再关库
     await Promise.all(this.mentions?.diffsPending ?? []);
-    this.broadcast(this.store.interruptActiveWork('应用退出').events);
+    this.broadcast(this.store.interruptActiveWork('应用退出', 'app_quit').events);
     for (const socket of this.sockets) socket.end();
     // 外部客户端不一定配合关连接：给一点时间收尾，然后强制断开
     const linger = setTimeout(() => {

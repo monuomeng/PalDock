@@ -676,6 +676,12 @@ const foldedBefore = await page.evaluate(() => ({ folded: !!document.querySelect
 if (foldedBefore.folded) await page.click('.tg-panel #run-r-single-0 > summary');
 const loaded = await page.waitForSelector('.tg-panel #run-r-single-0:not([data-folded]) [data-e2e="run-output"]', { timeout: 3000 }).then(() => true, () => false);
 await goShown('#/task/task3?run=r-single-0');
+// 以前的执行没有记版本和原因代码：写「没记下」；新的写出来（P6-14）
+const runFacts = await page.evaluate(() => {
+  const of = (id) => Object.fromEntries([...document.querySelectorAll(`.tg-panel #${id} > dl.facts dt`)].map((dt) => [dt.textContent, dt.nextElementSibling.textContent]));
+  return { old: of('run-r-single-0'), now: of('run-r-single-1') };
+});
+check('一次执行的要点：为什么开、版本、实际模型、原因代码；以前没记的写「没记下」', runFacts.old['版本'] === '没记下' && runFacts.old['原因代码'] === '没记下' && !('为什么开这一轮' in runFacts.old) && runFacts.now['为什么开这一轮'] === '协调助手按计划派的，开工' && runFacts.now['版本'] === 'Codex 0.90.0 · PalDock 0.5.0' && runFacts.now['实际模型'] === '执行器没报' && !('原因代码' in runFacts.now), JSON.stringify(runFacts));
 const direct = await page.waitForSelector('.tg-panel #run-r-single-0[open]:not([data-folded]) [data-e2e="run-output"]', { timeout: 3000 }).then(() => true, () => false);
 check('较早的一次折起：只有概要，点开载入完整记录；从关键节点点过来的直接载入', foldedBefore.folded && foldedBefore.hint && loaded && direct, JSON.stringify({ ...foldedBefore, loaded, direct }));
 

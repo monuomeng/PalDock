@@ -38,7 +38,7 @@ const WAKE_HEAD = /^开工会 (kick_[0-9a-zA-Z_-]+)/;
 
 export interface KickoffDeps {
   store: StorePort;
-  supervisor: { enqueue(subtaskId: string, plan: RunPlan): void; cancel(subtaskId: string): boolean };
+  supervisor: { enqueue(subtaskId: string, plan: RunPlan): void; cancel(subtaskId: string, as?: 'timed_out'): boolean };
   scheduler: { dispatch(subtaskId: string): void };
   /** 提出这个任务的对话（协调助手作答、问你都在这里）。 */
   sessionOfTask(taskId: string): string | undefined;
@@ -181,7 +181,7 @@ export class KickoffService {
       if (!member || done(member.status)) return;
       const minutes = Math.max(1, Math.round((this.deps.roundTimeoutMs ?? ROUND_TIMEOUT_MS) / 60_000));
       this.publish(this.store.kickoffs.setMember(kickoffId, role, 'timeout', { reason: `${minutes} 分钟没交问题，已停掉这一轮` }).events);
-      this.deps.supervisor.cancel(subtaskId);
+      this.deps.supervisor.cancel(subtaskId, 'timed_out');
       this.settle(kickoffId);
     }, this.deps.roundTimeoutMs ?? ROUND_TIMEOUT_MS);
     this.timers.set(key, timer);

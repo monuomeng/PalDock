@@ -159,7 +159,7 @@ export class RecoveryService {
       for (const subtask of subtasks) {
         for (const { run } of store.runs.runDetails(subtask.id, { messages: false })) {
           if (run.exitState !== 'pending') continue;
-          if (run.status === 'interrupted') out.push(...store.runs.transitionRun(run.id, run.version, 'cancelled', STOPPED).events);
+          if (run.status === 'interrupted') out.push(...store.runs.transitionRun(run.id, run.version, 'cancelled', STOPPED, 'stopped').events);
           const verdict = verdictAfterRestart(store.runs.getExitTree(run.id), { pid: run.pid, startedAt: run.rootStartedAt }, processes);
           out.push(...store.runs.setExitState(run.id, verdict.state, verdict.note, verdict.tracked));
           checked.push(run.id);
@@ -200,8 +200,9 @@ export class RecoveryService {
         this.deps.supervisor.adoptCompleted(run.id, check.finalMessage);
         return this.record('run', subtask.id, '补记结果', '重启后核对到这一轮已经完成，照常收集证据并验收');
       case 'failed': {
-        const reason = REASON.runFailed(run.runtime, check.kind ?? runtimeErrorKind(check.message), check.message);
-        this.deps.publish(store.runs.transitionRun(run.id, run.version, 'failed', reason).events);
+        const kind = check.kind ?? runtimeErrorKind(check.message);
+        const reason = REASON.runFailed(run.runtime, kind, check.message);
+        this.deps.publish(store.runs.transitionRun(run.id, run.version, 'failed', reason, `run_${kind}`).events);
         return this.record('run', subtask.id, '记为失败', reason);
       }
       default: {

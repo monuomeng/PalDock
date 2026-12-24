@@ -37,7 +37,9 @@ import type {
   TaskRecord,
   TurnCheck,
   OldRunLock,
+  RunEndCode,
   RunExitTree,
+  RuntimeErrorKind,
   LeftoverProcess,
 } from '@paldock/contracts';
 import {
@@ -251,6 +253,8 @@ export interface SupervisorDeps {
   fullPrompt?: (subtask: SubtaskRecord) => string;
   /** 上次没退干净的执行器锁着的目录（P6-03）：要在里面写的 Run 排队等；缺省时没有锁（测试）。 */
   oldRuns?: Pick<OldRuns, 'lockOn'>;
+  /** PalDock 的版本，记在每次 Run 的快照上（P6-14）；缺省时不记（测试）。 */
+  appVersion?: string;
 }
 
 /** 这一步正在跑的 Run（AU-09 投递时选插话方式）。 */
@@ -339,6 +343,8 @@ interface LiveRun {
   output: string;
   flushTimer: NodeJS.Timeout | undefined;
   cancelRequested: boolean;
+  /** 叫停时记下的结束原因；没给就是叫停。 */
+  stopCode?: RunEndCode;
   /** 打断并纠偏（AU-09 第 6 条）：和叫停一样停这一轮、核实退出，但不取消这一步；核实退出后续用原会话开新一轮。 */
   correcting?: true;
   /** 执行器根进程的创建时间（启动后马上采集，身份 = PID + 创建时间）。 */
@@ -786,8 +792,8 @@ export class RunSupervisor {
     return live.handle.steer(mentionId, text);
   }
 
-  /** 取消正在执行或排队的 Run；不在这里的返回 false，由调用方直接改状态。 */
-  cancel(subtaskId: string): boolean {
+  /** 取消正在执行或排队的 Run；不在这里的返回 false，由调用方直接改状态。as 是记下的结束原因。 */
+  cancel(subtaskId: string, as: 'stopped' | 'timed_out' = 'stopped'): boolean {
     const queued = this.queue.findIndex((q) => q.subtaskId === subtaskId);
     if (queued >= 0) {
       this.queue.splice(queued, 1);
@@ -796,6 +802,7 @@ export class RunSupervisor {
     const live = this.live.get(subtaskId);
     if (!live) return false;
     // 停止优先（P4-12）：先拦住之后到达的审批（onApprovalRequest 直接回 cancel），撤销待批，再中断执行器
+    if (!live.cancelRequested) live.stopCode = as;
     live.cancelRequested = true;
     // 叫停时还活着的 Run 记为「等核实退出」（P4-21）：只有核实到进程树退出才算停完，重启后也据此核实
     this.deps.store.runs.markExitPending(live.run.id);
@@ -810,7 +817,7 @@ export class RunSupervisor {
     const watchdog = setTimeout(() => {
       if (this.live.get(live.subtask.id) !== live || !live.handle || runMachine.isTerminal(live.run.status)) return;
       this.deps.log(`run ${live.run.id} 叫停后 ${this.limits.stopWatchdogMs} ms 仍未结束，直接收尾`);
-      this.finish(live, 'cancelled', 'cancelled', CANCELLED);
+      this.finishCancelled(live);
     }, this.limits.stopWatchdogMs);
     watchdog.unref();
     return true;
@@ -968,10 +975,10 @@ export class RunSupervisor {
     if (events.length > 0) this.deps.publish(events);
   }
 
-  private runTo(live: LiveRun, to: RunStatus, reason?: string): PersistentEvent[] {
+  private runTo(live: LiveRun, to: RunStatus, reason?: string, code?: RunEndCode): PersistentEvent[] {
     if (live.run.status === to) return [];
     if (live.run.status === 'starting') live.runningAtMs = Date.now();
-    const change = this.deps.store.runs.transitionRun(live.run.id, live.run.version, to, reason);
+    const change = this.deps.store.runs.transitionRun(live.run.id, live.run.version, to, reason, code);
     live.run = change.record;
     return change.events;
   }
@@ -1084,9 +1091,9 @@ export class RunSupervisor {
       live.worktree = await this.ensureWorktree(live);
       await this.watchReadonly(live);
       // 启动中叫停（P4-12 三个停止时点之一）：执行器还没起就不起了，免得起来再杀
-      if (live.cancelRequested) return this.finish(live, 'cancelled', 'cancelled', CANCELLED);
+      if (live.cancelRequested) return this.finishCancelled(live);
       // 启动中切了分支：项目已经暂停，执行器不起了
-      if (this.branchMoved(live)) return this.finishInterrupted(live, REASON.interrupted);
+      if (this.branchMoved(live)) return this.finishInterrupted(live, REASON.interrupted, 'branch_changed');
       live.handle = await this.startRuntime(runtime, live, plan);
       if (live.handle.pid) {
         store.runs.setPid(live.run.id, live.handle.pid);
@@ -1103,7 +1110,7 @@ export class RunSupervisor {
             : error.message
           : (resumed ? REASON.resumeFailed : REASON.startFailed)(live.run.runtime, errorKindOf(error), errorText(error));
       if (resumed) this.publish([store.runs.addNotice(live.run.id, 'resume_failed', reason)]);
-      return this.finishFailed(live, reason);
+      return this.finishFailed(live, reason, error instanceof ReasonError ? 'not_ready' : `${resumed ? 'resume' : 'start'}_${errorKindOf(error)}`);
     }
     for (const [nativeId, decision] of live.pendingReplies.splice(0)) live.handle.respondApproval(nativeId, decision);
     if (this.stopping) return live.handle.dispose();
@@ -1123,7 +1130,7 @@ export class RunSupervisor {
     const mcpServer = this.mcpServerFor(live.run, live.role);
     // 发出去之前存一份运行快照（AU-03）：发了什么就记什么
     const start = async (request: { prompt: string; resumeThreadId?: string; instructions?: string }, parts: SentParts) => {
-      await this.recordLaunch(live, request, parts);
+      await this.recordLaunch(live, runtime, request, parts);
       return runtime.start(
         {
           runId: live.run.id,
@@ -1195,7 +1202,7 @@ export class RunSupervisor {
    * 运行快照（AU-03）：按实际发给执行器的内容分段存。续用原生会话的那一轮角色说明没有重新下发，如实写「沿用」，不当成又发了一遍；
    * 项目背景这轮还没有内容（P5 接记忆后在这里），写「无」。存不下来只记日志，不挡开工。
    */
-  private async recordLaunch(live: LiveRun, request: { prompt: string; resumeThreadId?: string; instructions?: string }, parts: SentParts): Promise<void> {
+  private async recordLaunch(live: LiveRun, runtime: RuntimeAdapter, request: { prompt: string; resumeThreadId?: string; instructions?: string }, parts: SentParts): Promise<void> {
     const { store } = this.deps;
     // 在项目目录里干活的 Run 开工快照已经读过分支和 HEAD，不再多起一次 git
     const at = live.snapshot
@@ -1203,6 +1210,8 @@ export class RunSupervisor {
       : live.worktree
         ? await branchAndHead(live.worktree).catch(() => ({ branch: null, head: null }))
         : { branch: null, head: null };
+    // 有缓存：中途刚升级过执行器的，几分钟里可能还是上一个版本
+    const runtimeVersion = await runtime.discover().then((d) => d.version ?? null, () => null);
     // 读分支期间服务在退出：不写库也不起执行器（外层 catch 见 stopping 直接返回）
     if (this.stopping) throw new Error('服务正在退出');
     try {
@@ -1233,6 +1242,8 @@ export class RunSupervisor {
         modelConfigured: live.run.model,
         cwd: live.worktree ?? null,
         ...at,
+        runtimeVersion,
+        appVersion: this.deps.appVersion ?? null,
       });
     } catch (error) {
       this.deps.log(`run ${live.run.id} launch snapshot failed: ${errorText(error)}`);
@@ -1607,7 +1618,7 @@ export class RunSupervisor {
     } catch (error) {
       // 状态写入失败（例如版本冲突）不能让执行器事件循环崩溃；记录后按失败收尾
       this.deps.log(`run ${live.run.id} event ${event.type} failed: ${errorText(error)}`);
-      if (TERMINAL_EVENTS.has(event.type) && this.live.get(live.subtask.id) === live) this.finish(live, 'failed', 'blocked', REASON.internalError(errorText(error)));
+      if (TERMINAL_EVENTS.has(event.type) && this.live.get(live.subtask.id) === live) this.finish(live, 'failed', 'blocked', REASON.internalError(errorText(error)), 'internal');
     }
   }
 
@@ -1663,10 +1674,10 @@ export class RunSupervisor {
         return this.background(this.finishSucceeded(live, event.finalMessage));
       case 'failed':
         if (event.usage) store.runs.recordUsage(live.run.id, { ...event.usage, costUsd: event.usage.costUsd ?? null });
-        return this.finishFailed(live, REASON.runFailed(live.run.runtime, event.kind ?? runtimeErrorKind(event.message), event.message));
+        return this.finishRunFailed(live, event);
       case 'interrupted':
         if (event.usage) store.runs.recordUsage(live.run.id, { ...event.usage, costUsd: event.usage.costUsd ?? null });
-        return this.finishInterrupted(live, REASON.interrupted);
+        return this.finishInterrupted(live, REASON.interrupted, 'interrupted');
       case 'disconnected':
         return this.background(this.reconcile(live, event.message));
     }
@@ -2315,7 +2326,7 @@ export class RunSupervisor {
   }
 
   /** Run 结束的公共收尾：合并输出、取消挂起审批，Run、子任务、任务同一事务进入各自的状态。 */
-  private finish(live: LiveRun, runStatus: RunStatus, subtaskStatus: SubtaskStatus, reason: string): void {
+  private finish(live: LiveRun, runStatus: RunStatus, subtaskStatus: SubtaskStatus, reason: string, code: RunEndCode): void {
     // 每次 Run 只收尾一次（启动失败与断线核对可能先后到达）
     if (this.live.get(live.subtask.id) !== live) return;
     const { store } = this.deps;
@@ -2325,13 +2336,13 @@ export class RunSupervisor {
     // 答复轮同开工会：被停掉不动节点
     // 打断并纠偏：这一轮记取消，这一步不动（停在执行中），核实退出后再回到待做续做
     const correcting = live.correcting && subtaskStatus === 'cancelled' && !this.stopRequested(live.task.id);
-    if (correcting) reason = CORRECTING;
+    if (correcting) [reason, code] = [CORRECTING, 'corrected'];
     const touchSubtask = !correcting && (live.mode === 'work' || (live.mode === 'review' && subtaskStatus === 'cancelled' && ((!live.kickoff && !live.reply) || this.stopRequested(live.task.id))));
     this.publish(
       store.transaction(() => [
         ...this.closeApprovals(live, true),
         ...this.settleUnreported(live),
-        ...this.runTo(live, runStatus, reason),
+        ...this.runTo(live, runStatus, reason, code),
         ...(touchSubtask ? [...moveSubtask(store, live.subtask.id, subtaskStatus, reason).events, ...settleTask(store, live.subtask.taskId, reason)] : []),
       ]),
     );
@@ -2340,15 +2351,25 @@ export class RunSupervisor {
   }
 
   /** 中断：用户要求的算取消，否则阻塞等用户选择恢复、重新开始或放弃。 */
-  private finishInterrupted(live: LiveRun, reason: string): void {
-    if (live.cancelRequested) this.finish(live, 'cancelled', 'cancelled', CANCELLED);
-    else this.finish(live, 'interrupted', 'blocked', live.guard?.tripped ? '分支变了，已暂停' : reason);
+  private finishInterrupted(live: LiveRun, reason: string, code: RunEndCode): void {
+    if (live.cancelRequested) this.finishCancelled(live);
+    else if (live.guard?.tripped) this.finish(live, 'interrupted', 'blocked', '分支变了，已暂停', 'branch_changed');
+    else this.finish(live, 'interrupted', 'blocked', reason, code);
+  }
+
+  private finishCancelled(live: LiveRun): void {
+    this.finish(live, 'cancelled', 'cancelled', CANCELLED, live.stopCode ?? 'stopped');
+  }
+
+  /** 执行器报的失败。 */
+  private finishRunFailed(live: LiveRun, { message, kind = runtimeErrorKind(message) }: { message: string; kind?: RuntimeErrorKind }): void {
+    this.finishFailed(live, REASON.runFailed(live.run.runtime, kind, message), `run_${kind}`);
   }
 
   /** 失败：用户已要求取消的仍记为取消，否则阻塞。 */
-  private finishFailed(live: LiveRun, reason: string): void {
-    if (live.cancelRequested) this.finish(live, 'cancelled', 'cancelled', CANCELLED);
-    else this.finish(live, 'failed', 'blocked', reason);
+  private finishFailed(live: LiveRun, reason: string, code: RunEndCode): void {
+    if (live.cancelRequested) this.finishCancelled(live);
+    else this.finish(live, 'failed', 'blocked', reason, code);
   }
 
   /** turn 完成：Run 成功，收集证据后子任务进入待命中（不直接成功）。证据收集期间仍占用名额、仍可取消。 */
@@ -2358,7 +2379,7 @@ export class RunSupervisor {
     this.flushOutput(live);
     // 执行器在 turn 事件之前就报了完成（没收到 turn 时 Run 还在 starting）：先补进 running 再成功
     this.publish(
-      store.transaction(() => [...this.closeApprovals(live, false), ...this.settleUnreported(live), ...(live.run.status === 'starting' ? this.runTo(live, 'running') : []), ...this.runTo(live, 'succeeded')]),
+      store.transaction(() => [...this.closeApprovals(live, false), ...this.settleUnreported(live), ...(live.run.status === 'starting' ? this.runTo(live, 'running') : []), ...this.runTo(live, 'succeeded', undefined, 'done')]),
     );
     // 审阅 Run 没有自己的证据：结论已经由审阅助手经 MCP 交了，闸门按 Run 结束的事件处理
     if (live.mode === 'review') {
@@ -2475,11 +2496,11 @@ export class RunSupervisor {
       case 'completed':
         return this.finishSucceeded(live, check.finalMessage);
       case 'failed':
-        return this.finishFailed(live, REASON.runFailed(live.run.runtime, check.kind ?? runtimeErrorKind(check.message), check.message));
+        return this.finishRunFailed(live, check);
       case 'interrupted':
-        return this.finishInterrupted(live, REASON.interrupted);
+        return this.finishInterrupted(live, REASON.interrupted, 'interrupted');
       default:
-        return this.finishInterrupted(live, REASON.disconnected(live.run.runtime, !!live.run.nativeTurnId, message));
+        return this.finishInterrupted(live, REASON.disconnected(live.run.runtime, !!live.run.nativeTurnId, message), 'disconnected');
     }
   }
 

@@ -12,13 +12,13 @@ const SQL = {
   blob: `INSERT INTO prompt_blobs (hash, body, created_at) VALUES (?, ?, ?) ON CONFLICT (hash) DO NOTHING`,
   // 每个 Run 一份；同一个 Run 重发（续用会话失败后换新会话重试）时以最后真正发出去的为准，模型回报清空等这次重新报
   upsert: `
-    INSERT INTO run_launches (run_id, segments, requirement_version, runtime, model_configured, cwd, branch, head, created_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-    ON CONFLICT (run_id) DO UPDATE SET segments = ?2, requirement_version = ?3, runtime = ?4, model_configured = ?5, cwd = ?6, branch = ?7, head = ?8, created_at = ?9, model_reported = NULL`,
+    INSERT INTO run_launches (run_id, segments, requirement_version, runtime, model_configured, cwd, branch, head, created_at, runtime_version, app_version)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+    ON CONFLICT (run_id) DO UPDATE SET segments = ?2, requirement_version = ?3, runtime = ?4, model_configured = ?5, cwd = ?6, branch = ?7, head = ?8, created_at = ?9, runtime_version = ?10, app_version = ?11, model_reported = NULL`,
   model: `UPDATE run_launches SET model_reported = ? WHERE run_id = ?`,
   get: `
     SELECT run_id AS runId, segments, requirement_version AS requirementVersion, runtime, model_configured AS modelConfigured,
-           model_reported AS modelReported, cwd, branch, head, created_at AS createdAt
+           model_reported AS modelReported, cwd, branch, head, runtime_version AS runtimeVersion, app_version AS appVersion, created_at AS createdAt
       FROM run_launches WHERE run_id = ?`,
   // 按主键逐个取（json_each 展开哈希列表）
   bodies: `SELECT hash, body FROM prompt_blobs WHERE hash IN (SELECT value FROM json_each(?))`,
@@ -65,7 +65,7 @@ export class LaunchRepository implements RunLaunchStorePort {
         this.db.run(SQL.blob, hash, clean, now);
         return { ...rest, hash };
       });
-      this.db.run(SQL.upsert, input.runId, JSON.stringify(segments), input.requirementVersion, input.runtime, input.modelConfigured, input.cwd, input.branch, input.head, now);
+      this.db.run(SQL.upsert, input.runId, JSON.stringify(segments), input.requirementVersion, input.runtime, input.modelConfigured, input.cwd, input.branch, input.head, now, input.runtimeVersion ?? null, input.appVersion ?? null);
       // 重发时换掉引用：上一次引用、这次不再用、也没有别的 Run 用的正文一起清掉
       const previous = JSON.stringify(this.db.all<{ hash: string }>(SQL.hashesOf, JSON.stringify([input.runId])).map((h) => h.hash));
       this.db.run(SQL.clearRefs, input.runId);

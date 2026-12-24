@@ -58,9 +58,9 @@ export function capRunDetail(d: RunDetail): RunDetail {
 export const FULL_RUNS = 20;
 
 /** 折成一行：留 Run 本身、在哪干活、检查结论和改动的头几行；最后说明、审阅、审批、输出点开再取（run.get）。 */
-function foldRun({ run, result, binding }: RunDetail): RunDetail {
+function foldRun({ run, launch, result, binding }: RunDetail): RunDetail {
   const diffStat = result?.diffStat ? result.diffStat.split('\n').slice(0, 6).join('\n') : null;
-  return { run, ...(binding ? { binding } : {}), result: result && { ...result, finalMessage: null, diffStat }, reviews: [], approvals: [], messages: [], folded: true };
+  return { run, launch, ...(binding ? { binding } : {}), result: result && { ...result, finalMessage: null, diffStat }, reviews: [], approvals: [], messages: [], folded: true };
 }
 
 /**

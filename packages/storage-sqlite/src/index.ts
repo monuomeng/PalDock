@@ -19,7 +19,7 @@ import { ReceiptRepository } from './receipt-repository.js';
 import { RestoreRepository } from './restore-repository.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
-import type { BackupResult, PersistentEvent, RecoveryItem, RecoveryReport, StorePort } from '@paldock/contracts';
+import type { BackupResult, PersistentEvent, RecoveryItem, RecoveryReport, RunEndCode, StorePort } from '@paldock/contracts';
 import { AgentRepository } from './agent-repository.js';
 import { AttentionQueries } from './attention.js';
 import { AuditLog } from './audit-log.js';
@@ -120,7 +120,7 @@ export interface Store extends StorePort {
   rolePrompts: RolePromptRepository;
   migration: MigrateResult;
   /** 中断所有未结束的工作（启动恢复、正常退出前）。 */
-  interruptActiveWork(reason: string): RecoveryReport;
+  interruptActiveWork(reason: string, code?: RunEndCode): RecoveryReport;
   recordRecovery(item: Omit<RecoveryItem, 'at'>): PersistentEvent;
   /** 手动备份（数据库、artifacts/、项目记忆、桌面设置）；内存库不支持。 */
   backup(): Promise<BackupResult>;
@@ -204,7 +204,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     userProfile: new UserProfileRepository(db, clock),
     rolePrompts: new RolePromptRepository(db, clock),
     migration,
-    interruptActiveWork: (reason) => interruptActiveWork(db, events, clock, reason),
+    interruptActiveWork: (reason, code) => interruptActiveWork(db, events, clock, reason, code),
     recordRecovery: ({ kind, targetId, outcome, detail }) =>
       events.append(targetId, { type: 'recovery.performed', payload: detail ? { kind, outcome, detail: detail.slice(0, 500) } : { kind, outcome } }),
     backup: () => {

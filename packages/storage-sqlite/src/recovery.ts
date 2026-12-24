@@ -1,4 +1,4 @@
-import type { InterruptedRun, RecoveryReport, RunStatus, SubtaskStatus, TaskStatus } from '@paldock/contracts';
+import type { InterruptedRun, RecoveryReport, RunEndCode, RunStatus, SubtaskStatus, TaskStatus } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
@@ -16,7 +16,7 @@ const IN_PROGRESS = `status IN ('queued', 'running')`;
 const SQL = {
   activeRuns: `SELECT id, subtask_id AS subtaskId, status, native_thread_id AS nativeThreadId FROM runs WHERE ${ACTIVE}`,
   markRunsInterrupted: `
-    UPDATE runs SET status = 'interrupted', version = version + 1, failure_reason = ?
+    UPDATE runs SET status = 'interrupted', version = version + 1, failure_reason = ?, end_code = ?
      WHERE ${ACTIVE}`,
   // 服务或执行器重启后执行器侧的请求已失效；走 approvals_pending。托管进程的启动审批（AU-14）不挂执行器，重启后照样能批，照常过期
   cancelPendingApprovals: `
@@ -51,11 +51,11 @@ const SQL = {
  * - 处理中的入站事件放回队列重做；发送中的出站消息记为 unknown，不重发。
  * 外部副作用是否已发生在这里无法判定，交给后续核实。
  */
-export function interruptActiveWork(db: Database, events: EventLog, clock: Clock, reason: string): RecoveryReport {
+export function interruptActiveWork(db: Database, events: EventLog, clock: Clock, reason: string, code: RunEndCode = 'service_restarted'): RecoveryReport {
   return db.transaction(() => {
     const at = clock.iso();
     const active = db.all<InterruptedRun & { status: RunStatus }>(SQL.activeRuns);
-    db.run(SQL.markRunsInterrupted, reason);
+    db.run(SQL.markRunsInterrupted, reason, code);
     // 被中断的 Run 占着的角色会话放回空闲（续做时优先回到原来的原生会话）
     db.run(`UPDATE role_sessions SET status = 'idle' WHERE status = 'busy'`);
     const emitted = active.map((run) =>

@@ -12,6 +12,7 @@ import type {
   PairingRecord,
   ReceiptStorePort,
 } from './channels.js';
+import type { RunEndCode } from './run-end.js';
 import type { DecidedBy } from './states.js';
 import type { PersistentEvent, RunNoticeCode } from './events.js';
 import type { MainSessionRecord, NoticeKind, NoticeRecord, SummaryRecord, WakeRecord, WakeStatus, WakeTrigger } from './conversations.js';
@@ -442,7 +443,7 @@ export interface RunStorePort {
   /** 这一轮结束时随进程树被结束的进程（AU-14，runs.leftover）；没有的不记。 */
   setLeftover(runId: string, processes: LeftoverProcess[]): void;
   getLeftover(runId: string): LeftoverProcess[] | null;
-  transitionRun(id: string, expectedVersion: number, to: RunStatus, reason?: string): Change<RunRecord>;
+  transitionRun(id: string, expectedVersion: number, to: RunStatus, reason?: string, code?: RunEndCode): Change<RunRecord>;
   requestApproval(input: NewApproval): Change<ApprovalRecord>;
   /** 交给协调助手判断，或回到你这里（to 为 null）；只改还在等待的，已处理的返回 undefined。 */
   routeApproval(id: string, to: 'coordinator' | null, reason?: string): Change<ApprovalRecord> | undefined;
@@ -773,7 +774,7 @@ export interface StorePort {
   rolePrompts: RolePromptStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
-  interruptActiveWork(reason: string): RecoveryReport;
+  interruptActiveWork(reason: string, code?: RunEndCode): RecoveryReport;
   /** 记一条重启恢复事件。 */
   recordRecovery(item: Omit<RecoveryItem, 'at'>): PersistentEvent;
 }

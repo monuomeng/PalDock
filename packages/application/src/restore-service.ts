@@ -20,7 +20,7 @@ const KEPT_IDS = 50;
  * lastRecordAt：刚打开时库里最后一条记录的时刻；from：从界面选了哪一份恢复的（那份备份的时刻），自己换的文件为空。
  */
 export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null): RestoreRecord {
-  const blocked = store.interruptActiveWork(RESTORED).blockedSubtasks;
+  const blocked = store.interruptActiveWork(RESTORED, 'data_restored').blockedSubtasks;
   // 上次没退干净的执行器锁着的目录照样锁着，停下以后不自动续做（P6-03）
   for (const { runId, lock } of store.runs.oldLocks()) store.runs.setOldLock(runId, { ...lock, resume: false });
   expireApprovals(store);

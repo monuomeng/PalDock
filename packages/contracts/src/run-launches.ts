@@ -42,12 +42,18 @@ export interface NewRunLaunch {
   cwd: string | null;
   branch: string | null;
   head: string | null;
+  /** 开工时检测到的执行器版本、PalDock 的版本（迁移 073）；没查到为 null。 */
+  runtimeVersion?: string | null;
+  appVersion?: string | null;
 }
 
-export interface RunLaunchRecord extends Omit<NewRunLaunch, 'segments'> {
+export interface RunLaunchRecord extends Omit<NewRunLaunch, 'segments' | 'runtimeVersion' | 'appVersion'> {
   segments: LaunchSegment[];
   /** 执行器回报的实际模型；没回报时 null（界面写「未上报」）。 */
   modelReported: string | null;
+  /** 没查到、以前没记的为 null。 */
+  runtimeVersion: string | null;
+  appVersion: string | null;
   createdAt: string;
 }
 

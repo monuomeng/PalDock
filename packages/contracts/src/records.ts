@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import type { DispatchKind, DispatchOrigin } from './dispatches.js';
 import type { GrantOp } from './grants.js';
+import type { RunEndCode } from './run-end.js';
 import type { TaskRequirementRecord } from './requirements.js';
 import type { KickoffStatus, KickoffView } from './kickoffs.js';
 import type { HostedProcessView } from './hosted.js';
@@ -163,6 +165,8 @@ export interface RunRecord {
   roleSessionId: string | null;
   status: RunStatus;
   failureReason: string | null;
+  /** 为什么结束（迁移 073）；还没结束、或者以前没记的为 null。 */
+  endCode: RunEndCode | null;
   /** work：助手做子任务；review：审阅助手在独立会话里审这个子任务的交付。 */
   purpose: RunPurpose;
   /** 叫停时还活着的 Run 的退出核实（P4-21）：pending 等核实；exited 确认进程树已退出；unverified 等不到或重启后查不实；没叫停过的为 null。 */
@@ -429,8 +433,19 @@ export interface RunDetail {
   messages: MessageRecord[];
   /** 这次执行绑定在哪份代码上（P4-20）：仓库目录、分支、开工时 HEAD、工作方式；没有授权记录的老 Run 为空。 */
   binding?: RunBinding;
+  launch: RunLaunchFacts;
   /** 较早的执行折成一行（任务详情只带最近 20 次的全部内容）：最后说明、审阅、审批、输出为空，点开再按 runId 取（run.get）。 */
   folded?: true;
+}
+
+/** 这次执行是怎么开的（P6-14）；没记下的为 null。 */
+export interface RunLaunchFacts {
+  /** 哪种派工、谁派的；对话里的回合没有派工。 */
+  dispatch: { kind: DispatchKind; origin: DispatchOrigin } | null;
+  /** 执行器回报的实际模型。 */
+  modelReported: string | null;
+  runtimeVersion: string | null;
+  appVersion: string | null;
 }
 
 /** 一次执行实际在哪干活（P4-20）。writeCheck：写到工作目录以外的能不能核实（按执行器能力表）。 */

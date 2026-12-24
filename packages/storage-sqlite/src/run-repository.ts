@@ -17,7 +17,11 @@ import type {
   MessageRecord,
   ReviewDecision,
   RiskLevel,
+  DispatchKind,
+  DispatchOrigin,
   RunDetail,
+  RunEndCode,
+  RunLaunchFacts,
   OldRunLock,
   RunExitTree,
   LeftoverProcess,
@@ -34,6 +38,13 @@ import { COLUMNS, toResult, type ResultRow } from './columns.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
 import { applyTransition, insertWithEvent, newId, statusChanged, type TransitionSpec } from './writes.js';
+
+type LaunchRow = Omit<RunLaunchFacts, 'dispatch'> & { runId: string; kind: DispatchKind | null; origin: DispatchOrigin | null };
+const toLaunchFacts = ({ runId: _, kind, origin, ...rest }: LaunchRow): RunLaunchFacts => ({ dispatch: kind && origin && { kind, origin }, ...rest });
+/** 快照按主键取，派工走 dispatches_by_subtask；一次 Run 最多一条派工。 */
+const LAUNCH_FACTS = `
+  SELECT r.id AS runId, d.kind, d.origin, l.model_reported AS modelReported, l.runtime_version AS runtimeVersion, l.app_version AS appVersion
+    FROM runs r LEFT JOIN run_launches l ON l.run_id = r.id LEFT JOIN dispatches d ON d.subtask_id = r.subtask_id AND d.run_id = r.id`;
 
 const SQL = {
   // 每次 Run 是独立尝试，attempt 在子任务内递增（走 UNIQUE (subtask_id, attempt) 索引）；旧 Run 及其证据保留。
@@ -133,6 +144,8 @@ const SQL = {
   // 一次 Run 的：分别走 approvals_by_run、messages_by_run
   approvalsOfRun: `SELECT ${COLUMNS.approval()} FROM approvals WHERE run_id = ? ORDER BY requested_at`,
   messagesOfRun: `SELECT ${COLUMNS.message()} FROM messages WHERE run_id = ? ORDER BY id`,
+  launchesOfSubtask: `${LAUNCH_FACTS} WHERE r.subtask_id = ?`,
+  launchOfRun: `${LAUNCH_FACTS} WHERE r.id = ?`,
   // 用量只写一次：input_tokens 为空才写
   setUsage: `
     UPDATE runs SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, cost_usd = ?
@@ -152,7 +165,7 @@ const TRANSITIONS = {
     select: `SELECT status, version FROM runs WHERE id = ?`,
     update: `
       UPDATE runs SET status = $to, version = version + 1, ended_at = coalesce($endedAt, ended_at),
-             failure_reason = coalesce($reason, failure_reason)
+             failure_reason = coalesce($reason, failure_reason), end_code = coalesce($code, end_code)
        WHERE id = $id AND version = $version
       RETURNING ${COLUMNS.run()}`,
   },
@@ -297,10 +310,10 @@ export class RunRepository implements RunStorePort {
     return this.db.get<RunRecord>(SQL.setTurn, turnId, runId);
   }
 
-  /** 进入终态时写结束时间；reason 缺省时保留原有失败原因。 */
-  transitionRun(id: string, expectedVersion: number, to: RunStatus, reason?: string): Change<RunRecord> {
+  /** 进入终态时写结束时间；reason、code 缺省时保留原有的。 */
+  transitionRun(id: string, expectedVersion: number, to: RunStatus, reason?: string, code?: RunEndCode): Change<RunRecord> {
     return applyTransition(this.db, this.events, TRANSITIONS.run, id, expectedVersion, to, (from) => ({
-      params: { endedAt: runMachine.isTerminal(to) ? this.clock.iso() : null, reason: reason ?? null },
+      params: { endedAt: runMachine.isTerminal(to) ? this.clock.iso() : null, reason: reason ?? null, code: code ?? null },
       event: { type: 'run.status_changed', payload: statusChanged(from, to, reason) },
     }));
   }
@@ -515,15 +528,17 @@ export class RunRepository implements RunStorePort {
     return this.events.append(runId, { type: 'run.notice', payload: { code, detail: detail.slice(0, 500) } });
   }
 
-  /** 子任务的全部 Run 及其证据，按 attempt 升序；共 5 条查询，与 Run 的数量无关。 */
+  /** 子任务的全部 Run 及其证据，按 attempt 升序；共 6 条查询，与 Run 的数量无关。 */
   runDetails(subtaskId: string, options: { messages?: boolean } = {}): RunDetail[] {
     const runs = this.db.all<RunRecord>(SQL.selectRunsOfSubtask, subtaskId);
     const results = new Map(this.db.all<ResultRow>(SQL.resultsOfSubtask, subtaskId).map((r) => [r.runId, toResult(r)]));
     const reviews = groupByRun(this.db.all<ReviewRow>(SQL.reviewsOfSubtask, subtaskId).map(toReview));
     const approvals = groupByRun(this.db.all<ApprovalRecord>(SQL.approvalsOfSubtask, subtaskId));
     const messages = options.messages === false ? new Map<string, MessageRecord[]>() : groupByRun(this.db.all<MessageRecord>(SQL.messagesOfSubtask, subtaskId));
+    const launches = new Map(this.db.all<LaunchRow>(SQL.launchesOfSubtask, subtaskId).map((l) => [l.runId, toLaunchFacts(l)]));
     return runs.map((run) => ({
       run,
+      launch: launches.get(run.id)!,
       result: results.get(run.id) ?? null,
       reviews: reviews.get(run.id) ?? [],
       approvals: approvals.get(run.id) ?? [],
@@ -536,6 +551,7 @@ export class RunRepository implements RunStorePort {
     if (!run) return undefined;
     return {
       run,
+      launch: toLaunchFacts(this.db.get<LaunchRow>(SQL.launchOfRun, runId)!),
       result: this.getResult(runId) ?? null,
       reviews: this.reviewsOfRun(runId),
       approvals: this.db.all<ApprovalRecord>(SQL.approvalsOfRun, runId),

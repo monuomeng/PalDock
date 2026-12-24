@@ -686,7 +686,7 @@ export class TaskService {
   private cancelEvents(subtask: SubtaskRecord, status: 'cancelled' | 'failed' = 'cancelled', reason = CANCELLED, by?: DecidedBy): PersistentEvent[] {
     const latest = this.store.runs.latestRun(subtask.id);
     return [
-      ...(latest?.status === 'interrupted' ? this.store.runs.transitionRun(latest.id, latest.version, status, reason).events : []),
+      ...(latest?.status === 'interrupted' ? this.store.runs.transitionRun(latest.id, latest.version, status, reason, status === 'failed' ? 'given_up' : 'stopped').events : []),
       ...this.store.tasks.transitionSubtask(subtask.id, subtask.version, status, reason, by).events,
     ];
   }

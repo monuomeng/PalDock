@@ -1,4 +1,4 @@
-import type { KickoffStatus, RunDetail, RunStatus, SubtaskRecord, TaskDetail, TaskRecord, TodoOfTask } from '@paldock/contracts';
+import type { DispatchKind, DispatchOrigin, KickoffStatus, RunDetail, RunStatus, SubtaskRecord, TaskDetail, TaskRecord, TodoOfTask } from '@paldock/contracts';
 import { call } from '../api.js';
 import { codeBlock, h, mark, maskSecrets, richBlocks, type Child } from '../dom.js';
 import { CHECK_LABEL, RUN_LABEL, SUBTASK_LABEL, bindingText, isUnmetClosed, outsideWritesText, checkCommandText, duration, executorText, kickoffTaskLabel, runNoText, time, taskLabel, statusClass, waitingText } from '../format.js';
@@ -253,13 +253,13 @@ function runView(detail: RunDetail, open: boolean): HTMLElement {
 }
 
 /** 较早的一次（任务详情只带最近 20 次的全部内容）：先只有概要，点开时取这一次的输出和证据，换成完整的一块。 */
-function foldedRunView({ run, binding }: RunDetail, open: boolean): HTMLElement {
+function foldedRunView({ run, launch, binding }: RunDetail, open: boolean): HTMLElement {
   const note = h('p', { class: 'hint', 'data-e2e': 'run-folded' }, '较早的一次：输出和证据点开时载入。');
   const el = h(
     'details',
     { class: `run run-${run.status}`, id: `run-${run.id}`, 'data-e2e': 'run', 'data-status': run.status, 'data-folded': '' },
     h('summary', {}, `${runNoText(run)} · `, h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]), ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`),
-    h('dl', { class: 'facts small' }, ...runFacts(run)),
+    h('dl', { class: 'facts small' }, ...runFacts(run, launch)),
     bindingText(binding) ? h('p', { class: 'hint binding' }, `在哪干活：${bindingText(binding)}`) : null,
     note,
   );
@@ -284,7 +284,7 @@ function foldedRunView({ run, binding }: RunDetail, open: boolean): HTMLElement 
   return el;
 }
 
-function fullRunView({ run, result, reviews, messages, binding }: RunDetail, open: boolean): HTMLElement {
+function fullRunView({ run, launch, result, reviews, messages, binding }: RunDetail, open: boolean): HTMLElement {
   const output = messages.map((m) => m.body).join('') + liveText(run.id);
   return h(
     'details',
@@ -296,7 +296,7 @@ function fullRunView({ run, result, reviews, messages, binding }: RunDetail, ope
       h('span', { class: `status status-${run.status}` }, RUN_LABEL[run.status]),
       ` · ${time(run.startedAt)} · 用时 ${duration(run.startedAt, run.endedAt)}`,
     ),
-    h('dl', { class: 'facts small' }, ...runFacts(run)),
+    h('dl', { class: 'facts small' }, ...runFacts(run, launch)),
     bindingText(binding) ? h('p', { class: 'hint binding' }, `在哪干活：${bindingText(binding)}`) : null,
     ...outsideWritesText(result?.outsideWrites, binding).map((l) => h('p', { class: l.warn ? 'warning' : 'hint' }, l.text)),
     run.status === 'unconfirmed' ? h('p', { class: 'warning', role: 'status' }, '与执行器的连接断开，正在核对这一轮的结果，暂不判定成功或失败。') : null,
@@ -308,11 +308,22 @@ function fullRunView({ run, result, reviews, messages, binding }: RunDetail, ope
   );
 }
 
-function runFacts(run: RunDetail['run']): HTMLElement[] {
+/** 派工的来由：谁派的、派来做什么。 */
+const DISPATCHED_BY: Record<DispatchOrigin, string> = { coordinator: '协调助手按计划派的', you: '你让它做的', gate: 'PalDock 验收时安排的', restart: 'PalDock 重启后接上的' };
+const DISPATCHED_FOR: Record<DispatchKind, string> = { work: '开工', rework: '退回重做', resume: '接着做', review: '审阅' };
+const NOT_KEPT = '没记下';
+
+/** 一次执行的要点；以前的执行没有记版本和原因代码，写「没记下」。 */
+function runFacts(run: RunDetail['run'], { dispatch, modelReported, runtimeVersion, appVersion }: RunDetail['launch']): HTMLElement[] {
+  const stopped = run.endedAt !== null && run.status !== 'succeeded';
   return [
+    ...(dispatch ? fact('为什么开这一轮', `${DISPATCHED_BY[dispatch.origin]}，${DISPATCHED_FOR[dispatch.kind]}`) : []),
     ...fact('执行器', executorText(run.runtime, run.model)),
+    ...fact('实际模型', modelReported ?? (appVersion ? '执行器没报' : NOT_KEPT)),
+    ...fact('版本', appVersion ? `${executorText(run.runtime)} ${runtimeVersion ?? NOT_KEPT} · PalDock ${appVersion}` : NOT_KEPT),
     ...(run.resumesRunId ? fact('续做自', '上一次的会话，接着做') : []),
     ...(run.failureReason ? fact('原因', reasonView(run.failureReason)) : []),
+    ...(stopped ? fact('原因代码', run.endCode ?? NOT_KEPT) : []),
   ];
 }
 

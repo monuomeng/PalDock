@@ -83,7 +83,7 @@ const launch = {
   grantOp: 'launch_outside_sandbox', fingerprint: 'fp2', decisionNote: null, decidedAt: null, version: 1,
   purpose: '为了：截图对比。测试助手要首次在沙箱外运行程序（snake.exe）。\n为什么现在问你：第一次在沙箱外运行这个程序，按规则要你决定。\n和上次比：和你批过的「首次在沙箱外运行程序：snake.exe」不同：新增了上传步骤，旧授权不能放行。\n影响：程序在沙箱外运行，能读写这台电脑上你能访问的文件。',
 };
-plan.nodes[1].runs = [{ run: { id: 'r2', subtaskId: 'sub2', sessionId: null, attempt: 1, runtime: 'codex', model: null, nativeThreadId: null, nativeTurnId: null, resumesRunId: null, roleSessionId: null, status: 'waiting_approval', failureReason: null, purpose: 'work', version: 1, startedAt: at(9), endedAt: null }, result: null, reviews: [], approvals: [launch], messages: [] }];
+plan.nodes[1].runs = [{ launch: { dispatch: { kind: 'work', origin: 'coordinator' }, modelReported: null, runtimeVersion: '0.90.0', appVersion: '0.5.0' }, run: { id: 'r2', subtaskId: 'sub2', sessionId: null, attempt: 1, runtime: 'codex', model: null, nativeThreadId: null, nativeTurnId: null, resumesRunId: null, roleSessionId: null, status: 'waiting_approval', failureReason: null, endCode: null, purpose: 'work', version: 1, startedAt: at(9), endedAt: null }, result: null, reviews: [], approvals: [launch], messages: [] }];
 const entry = (min, kind, from, to, text, nodeKey, ref = null) => ({ at: at(min), kind, from, to, text, ref, nodeKey });
 plan.timeline = {
   states: [
@@ -243,7 +243,7 @@ const keepAlive = {
   summary: '运行：Start-Process node tools/tree.cjs（任务结束后还在）',
   detail: "Start-Process -FilePath node -ArgumentList 'tools/tree.cjs','--watch','--depth','3' -WorkingDirectory 'D:\\PalDock' -WindowStyle Hidden -RedirectStandardOutput 'D:\\PalDock\\.paldock\\logs\\tree.log'",
 };
-au00Plan.nodes[3].runs = [{ run: { ...plan.nodes[1].runs[0].run, id: 'r-au00-4', subtaskId: 'sub-au00-4', attempt: 2, runtime: 'codex', status: 'waiting_approval', startedAt: at(4) }, result: null, reviews: [], approvals: [keepAlive], messages: [] }];
+au00Plan.nodes[3].runs = [{ launch: plan.nodes[1].runs[0].launch, run: { ...plan.nodes[1].runs[0].run, id: 'r-au00-4', subtaskId: 'sub-au00-4', attempt: 2, runtime: 'codex', status: 'waiting_approval', startedAt: at(4) }, result: null, reviews: [], approvals: [keepAlive], messages: [] }];
 au00Plan.timeline = {
   states: [],
   entries: [
@@ -426,14 +426,14 @@ const kickStartedMembers = [
 const kickStartedDetail = { ...kickDetail('task-kick2', '导出 CSV 加上筛选条件', kickoffStarted), members: kickStartedMembers };
 // 单个任务（没有计划）：右栏没有计划摘要，执行记录在宽面板里
 const singleRun = plan.nodes[1].runs[0];
-const singleRun0 = { ...singleRun, run: { ...singleRun.run, id: 'r-single-0', subtaskId: 'sub-single', attempt: 1, status: 'failed', startedAt: at(70), endedAt: at(66) } };
+const singleRun0 = { ...singleRun, launch: { dispatch: null, modelReported: null, runtimeVersion: null, appVersion: null }, run: { ...singleRun.run, id: 'r-single-0', subtaskId: 'sub-single', attempt: 1, status: 'failed', startedAt: at(70), endedAt: at(66) } };
 const singleDetail = {
   task: taskList.find((t) => t.task.id === 'task3').task,
   workspace: workspaces[0],
   subtask: { ...au00Plan.nodes[0].subtask, id: 'sub-single', taskId: 'task3', planId: null, nodeKey: null, status: 'succeeded', gateStage: null, outcome: null, statusReason: null, branch: 'paldock/single', worktreePath: 'D:\\software\\PalDockCache\\worktrees\\single' },
   // 第 0 次是折起的较早一次（任务详情只带最近 20 次的全部内容），点开时按 runId 取（run.get）
   runs: [
-    { run: singleRun0.run, binding: singleRun.binding, result: null, reviews: [], approvals: [], messages: [], folded: true },
+    { run: singleRun0.run, launch: singleRun0.launch, binding: singleRun.binding, result: null, reviews: [], approvals: [], messages: [], folded: true },
     { ...singleRun, run: { ...singleRun.run, id: 'r-single-1', subtaskId: 'sub-single', attempt: 2, status: 'succeeded', startedAt: at(58), endedAt: at(55) } },
   ],
   actions: { cancel: false, review: false, continueFrom: true, restart: false, resume: false, abandon: false },

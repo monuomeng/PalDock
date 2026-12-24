@@ -35,7 +35,7 @@ export const COLUMNS = {
   session: cols(`id, kind, subtask_id AS subtaskId, role`),
   run: cols(
     `id, subtask_id AS subtaskId, session_id AS sessionId, attempt, runtime, model, native_thread_id AS nativeThreadId,
-     native_turn_id AS nativeTurnId, resumes_run_id AS resumesRunId, role_session_id AS roleSessionId, status, failure_reason AS failureReason,
+     native_turn_id AS nativeTurnId, resumes_run_id AS resumesRunId, role_session_id AS roleSessionId, status, failure_reason AS failureReason, end_code AS endCode,
      CASE WHEN kickoff = 1 THEN 'kickoff' WHEN reply = 1 THEN 'reply' ELSE purpose END AS purpose,
      exit_state AS exitState, exit_note AS exitNote, pid, root_started_at AS rootStartedAt, exit_tracked AS exitTracked, member_id AS memberId,
      version, started_at AS startedAt, ended_at AS endedAt`,

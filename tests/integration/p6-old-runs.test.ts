@@ -160,6 +160,7 @@ describe('上次的执行器没退干净', () => {
     await settle();
     expect(runtime.started).toEqual([]);
     expect(step(ids.a).status).toBe('blocked');
+    expect(store().runs.getRun(ids.run)!.endCode).toBe('service_restarted');
     expect(step(ids.other).status).toBe('queued');
     const [view] = await call('oldRun.list', {});
     expect(view).toMatchObject({ runId: ids.run, taskId: ids.task, title: '大活 · 大活的一步', state: 'alive', dir: repo, waiting: ['「小活的一步」'] });
