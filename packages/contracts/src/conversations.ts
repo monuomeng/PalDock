@@ -6,6 +6,7 @@ import type { QuestionRecord } from './questions.js';
 import type { CleanupRecord } from './worktree-cleanup.js';
 import type { UserActionRecord } from './user-actions.js';
 import type { ChannelProvider } from './channels.js';
+import type { RuntimeErrorKind } from './runtime-errors.js';
 
 /**
  * 协调助手主会话（P3-07）：每个项目一个或多个，消息持久化；唤醒循环把你的消息和任务事件变成一次次 Run。
@@ -172,6 +173,8 @@ export interface ReceiptProgress {
   last: { atMs: number; kind: 'reply' | 'command' | 'file' | 'approval' | 'tool' | 'reasoning' | 'read' | 'other' } | null;
   /** 正在跑的一条命令（执行器报了开始、还没报结束，4.7 第 2 条）：开始的时间、最近一次有输出的时间；没有为 null，旧版本没有。 */
   command?: { sinceMs: number; outputMs: number | null } | null;
+  /** 给模型服务的请求没成、执行器在自己重试（P6-14）：从什么时候起、最近说的下一次重试在什么时候；又有回应了为 null，旧版本没有。 */
+  retry?: { sinceMs: number; nextMs: number; kind: RuntimeErrorKind } | null;
   /** 在等人（批准、回答问题）：等的是什么、从什么时候起；这时不算卡住。没有为 null，旧版本没有。 */
   waitingFor?: ReceiptWaitingFor | null;
   /** 没做成时的原因。 */

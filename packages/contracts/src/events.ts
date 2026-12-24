@@ -282,6 +282,8 @@ export type PersistentEvent = z.infer<typeof PersistentEvent>;
 export const EphemeralEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('run.output_delta'), runId: Id, text: z.string() }),
   z.object({ type: z.literal('run.heartbeat'), runId: Id, at: z.iso.datetime() }),
+  /** 执行器给模型服务的请求没成、在自己重试（true，每试一次发一次），或又有回应了（false）：开着的对话页、任务页重查（P6-14）。 */
+  z.object({ type: z.literal('run.retrying'), runId: Id, retrying: z.boolean() }),
   /** 主动打断你一次（P4-02）：桌面弹系统通知或桌宠气泡；sessionId 用来点开时回到原对话。 */
   z.object({
     type: z.literal('delivery.interrupt'),

@@ -63,6 +63,23 @@ describe('等待时的状态句（AU-15）', () => {
     expect(at(12 * 60_000, output).stallText).toBe('一条命令已经跑了 11 分钟，最近 10 分钟没有输出');
   });
 
+  it('P6-14：执行器连不上、在自己重试，和没动静分开说：半分钟后就写，10 分钟算卡住也写这个', () => {
+    const started = { wake: 'running' as const, startedMs: T0, last: { atMs: T0 + 60_000, kind: 'read' as const } };
+    const retry = (sinceMs: number, nextMs: number, kind: NonNullable<ReceiptInput['retry']>['kind'] = 'network') => ({ ...started, retry: { sinceMs: T0 + sinceMs, nextMs: T0 + nextMs, kind } });
+    // 一闪而过的不写
+    expect(at(149_999, retry(120_000, 149_000)).text).toBe('还在处理 · 已用 2 分钟 · 最近在：查看文件');
+    expect(at(150_000, retry(120_000, 149_000))).toMatchObject({ stalled: false, stallText: null, text: '还在处理 · 已用 2 分钟 · 连不上模型服务，执行器在自己重试，已经 30 秒' });
+    expect(at(180_000, retry(120_000, 179_000, 'quota')).text).toContain('模型服务说额度或调用频率到上限了');
+    expect(at(12 * 60_000, retry(120_000, 11.5 * 60_000))).toMatchObject({ stalled: true, stallText: '连不上模型服务，执行器在自己重试，已经 10 分钟' });
+    // 它说要等很久再试的，等着的这段照样算在重试
+    expect(at(20 * 60_000, retry(120_000, 60 * 60_000, 'quota')).stallText).toContain('在自己重试，已经 18 分钟');
+    // 两分钟没再提：不敢说还在重试；卡住时写上次什么时候试过
+    expect(at(6 * 60_000, retry(120_000, 180_000)).text).toBe('还在处理 · 已用 6 分钟 · 最近在：查看文件');
+    expect(at(12 * 60_000, retry(120_000, 180_000)).stallText).toBe('11 分钟没有新动静，可能卡住了（9 分钟前连不上模型服务，执行器重试过）');
+    // 在等你的时候只写在等你
+    expect(at(12 * 60_000, { ...retry(120_000, 11.5 * 60_000), waitingFor: { kind: 'approval', label: null, sinceMs: T0 + 60_000 } }).text).toBe('在等你批准 · 已等 11 分钟');
+  });
+
   it('4.7 第 2 条：在等人、等长任务时不判卡住，写在等什么', () => {
     const started = { wake: 'running' as const, startedMs: T0 };
     const waiting = (waitingFor: NonNullable<ReceiptInput['waitingFor']>) => at(RECEIPT_LIMITS.stalledMs * 2, { ...started, waitingFor });

@@ -281,6 +281,14 @@ async function runTurn(thread, turn, text) {
     notify('item/completed', { ...base, item: { ...item, status: 'completed', exitCode: 0, aggregatedOutput: 'done\n' } });
     await say('输出了 done。');
   }
+  // 请求没成、自己再试（真 Codex 的 error 通知带 willRetry）；别的 thread 的不算这一轮的
+  if (text.includes('[mock:retry]')) {
+    const error = { message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } };
+    notify('error', { ...base, error, willRetry: true });
+    notify('error', { ...base, threadId: 'thr_other', error, willRetry: true });
+    notify('error', { ...base, error: { message: 'stream error: request timed out' }, willRetry: true });
+    notify('error', { ...base, error, willRetry: false });
+  }
   if (text.includes('[mock:slow]')) {
     for (let i = 0; i < 200 && !ctl.interrupted; i++) {
       await say(`${i} `);

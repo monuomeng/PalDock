@@ -4,7 +4,7 @@
  * 不正常时说原因：30 秒没开始写为什么、你能做什么；10 分钟没有任何新动静算「可能卡住了」。
  * 桌面页面和渠道卡片共用（构建时复制给页面，见 scripts/copy-shared.mjs），所以这个文件只能有编译后消失的 import type。
  */
-import type { ReceiptProgress, ReceiptWaitingFor } from '@paldock/contracts';
+import type { ReceiptProgress, ReceiptWaitingFor, RuntimeErrorKind } from '@paldock/contracts';
 
 /**
  * 最近一条宿主事件的类别：写回复、运行命令、改文件、等审批、调用 PalDock 工具，
@@ -26,11 +26,11 @@ export interface ReceiptStatus {
   reason: string | null;
   /** 10 分钟没有任何新动静（在等人的除外）：可能卡住了（只提醒一次由调用方管）。 */
   stalled: boolean;
-  /** 卡住时说的一句：有命令在跑写「一条命令已经跑了 N 分钟，没有输出」，否则「N 分钟没有新动静」；没卡住为 null。 */
+  /** 卡住时说的一句：执行器在重试写「连不上模型服务…」，有命令在跑写「一条命令已经跑了 N 分钟，没有输出」，否则「N 分钟没有新动静」；没卡住为 null。 */
   stallText: string | null;
 }
 
-export const RECEIPT_LIMITS = { notStartedMs: 30_000, stalledMs: 10 * 60_000, minEditMs: 15_000 } as const;
+export const RECEIPT_LIMITS = { notStartedMs: 30_000, stalledMs: 10 * 60_000, minEditMs: 15_000, retryShownMs: 30_000, retryFreshMs: 2 * 60_000 } as const;
 
 const ACTIVITY_TEXT: Record<ReceiptActivity, string> = {
   reply: '写回复',
@@ -79,23 +79,45 @@ export interface WorkProgress {
   startedMs: number;
   last: ReceiptProgress['last'];
   command?: ReceiptProgress['command'];
+  retry?: ReceiptProgress['retry'];
   waitingFor?: ReceiptProgress['waitingFor'];
 }
+
+/** 执行器给模型服务的请求为什么没成（P6-14）。 */
+const RETRY_WHY: Record<RuntimeErrorKind, string> = {
+  network: '连不上模型服务',
+  timeout: '模型服务没有回应',
+  quota: '模型服务说额度或调用频率到上限了',
+  auth: '模型服务说登录没通过',
+  exited: '给模型服务的请求没成',
+  other: '模型服务那边报错了',
+};
 
 /**
  * 在跑的这一轮：在等人的不算卡住，写在等什么；最近一次动静（开始、最近一条事件里晚的）过了 10 分钟算卡住，
  * 有命令在跑写「一条命令已经跑了 N 分钟，没有输出」。
+ * 执行器说请求没成、它在自己重试的（P6-14）：过了半分钟还没好就写出来，不等到 10 分钟；它有两分钟没再提的，只在卡住时说一句上次什么时候试过。
  */
 export function workState(p: WorkProgress, nowMs: number): { text: string; stalled: boolean; stallText: string | null } {
   if (p.waitingFor) return { text: waitingForText(p.waitingFor, nowMs), stalled: false, stallText: null };
   const used = elapsedText(nowMs - p.startedMs);
   const quietMs = nowMs - Math.max(p.startedMs, p.last?.atMs ?? 0);
   const stalled = quietMs >= RECEIPT_LIMITS.stalledMs && p.last?.kind !== 'approval';
-  const stallText = stalled ? (p.command ? commandStallText(p.command, nowMs) : `${elapsedText(quietMs)}没有新动静，可能卡住了`) : null;
+  if (p.retry && nowMs - p.retry.nextMs < RECEIPT_LIMITS.retryFreshMs && nowMs - p.retry.sinceMs >= RECEIPT_LIMITS.retryShownMs) {
+    const text = `${RETRY_WHY[p.retry.kind]}，执行器在自己重试，已经 ${elapsedText(nowMs - p.retry.sinceMs)}`;
+    return { text: `还在处理 · 已用 ${used} · ${text}`, stalled, stallText: stalled ? text : null };
+  }
+  const stallText = stalled ? (p.command ? commandStallText(p.command, nowMs) : quietText(quietMs, p.retry, nowMs)) : null;
   if (stallText) return { text: `还在处理 · 已用 ${used} · ${stallText}`, stalled, stallText };
   // 一分钟以内只说开始了；之后带上最近在做什么
   const text = nowMs - p.startedMs < 60_000 || !p.last ? `已开始处理 · 已用 ${used}` : `还在处理 · 已用 ${used} · 最近在：${ACTIVITY_TEXT[p.last.kind]}`;
   return { text, stalled, stallText };
+}
+
+/** 「12 分钟没有新动静，可能卡住了」；之前请求没成过的，写上是哪种、多久以前。 */
+function quietText(quietMs: number, retry: WorkProgress['retry'], nowMs: number): string {
+  const tried = retry ? `（${elapsedText(nowMs - retry.nextMs)}前${RETRY_WHY[retry.kind]}，执行器重试过）` : '';
+  return `${elapsedText(quietMs)}没有新动静，可能卡住了${tried}`;
 }
 
 /** 「一条命令已经跑了 12 分钟，没有输出」；跑的中途有过输出的写「最近 10 分钟没有输出」。 */
@@ -120,7 +142,7 @@ export function receiptStatus(input: ReceiptInput): ReceiptStatus {
     const stallText = stalled ? `${elapsedText(nowMs - input.receivedMs)}没有新动静，可能卡住了` : null;
     return { stage: queued ? 'queued' : 'starting', text: `${text} · 已等 ${elapsedText(nowMs - input.receivedMs)}`, reason: late ? WAIT_REASON[wait] : null, stalled, stallText };
   }
-  const state = workState({ startedMs: input.startedMs, last: input.last, command: input.command ?? null, waitingFor: input.waitingFor ?? null }, nowMs);
+  const state = workState({ startedMs: input.startedMs, last: input.last, command: input.command ?? null, retry: input.retry ?? null, waitingFor: input.waitingFor ?? null }, nowMs);
   const text = state.text.startsWith('已开始处理') ? `协调助手${state.text}` : state.text;
   return { stage: 'working', text: `${text}${behindText(input.behind)}`, reason: null, stalled: state.stalled, stallText: state.stallText };
 }

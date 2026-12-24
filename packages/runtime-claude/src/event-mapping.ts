@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from 'node:path';
-import type { RuntimeWrite, RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeEvent, RuntimeUsage, ToolActivityKind, TurnCheck } from '@paldock/contracts';
+import type { RuntimeWrite, RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeErrorKind, RuntimeEvent, RuntimeUsage, ToolActivityKind, TurnCheck } from '@paldock/contracts';
 
 /**
  * Claude Code CLI stream-json → PalDock 运行时契约的纯函数映射（Claude Code 2.1.325）。
@@ -219,6 +219,23 @@ export function toolStarts(message: ClaudeMessage): { id: string; kind: ToolActi
     const block = b as Block & { id?: unknown; name?: unknown };
     return block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string' ? [{ id: block.id, kind: toolActivityKind(block.name) }] : [];
   });
+}
+
+const AUTH_ERRORS = new Set(['authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'cloud_credential_error']);
+
+/**
+ * `system/api_retry` → 执行器在自己重试（P6-14）。error 是官方文档列的类别，error_status 是 HTTP 状态码，没收到回应为 null。
+ * 403 不算登录问题：走代理时常是地区或网关拦截（同 runtime-errors.ts）。
+ */
+export function retryEvent(message: ClaudeMessage): RuntimeEvent {
+  const { error, error_status: status, no_response: noResponse } = message;
+  const kind = (): RuntimeErrorKind => {
+    if (error === 'rate_limit' || error === 'billing_error' || status === 429) return 'quota';
+    if (status === 401 || (status !== 403 && typeof error === 'string' && AUTH_ERRORS.has(error))) return 'auth';
+    if (noResponse) return 'timeout';
+    return status === null ? 'network' : 'other';
+  };
+  return { type: 'retrying', kind: kind(), delayMs: Math.max(0, num(message.retry_delay_ms)) };
 }
 
 /** 流式事件是不是推理：thinking 块开始或它的增量（只看有没有，不取内容）。 */

@@ -117,6 +117,24 @@ describe('AU-15 回执卡片', () => {
     expect(sent.at(-1)!.card.lines[0]).toContain('「设置 → 执行器」点「测试连接」');
   });
 
+  it('P6-14：执行器连不上模型服务：回执半分钟后就写，10 分钟时那张「可能卡住了」说的是连不上，不说没动静', () => {
+    const receipts = service();
+    const wake = wakeOf('a');
+    receipts.open(conversation, wake.id);
+    startRun(wake.id);
+    const from = clock.getTime();
+    const retrying = () => progress.set(session.subtaskId, { state: 'running', startedMs: from, last: null, retry: { sinceMs: from + 5_000, nextMs: clock.getTime(), kind: 'network' } });
+    advance(40_000);
+    retrying();
+    receipts.tick();
+    expect(sent.at(-1)!.card.title).toBe('还在处理 · 已用 40 秒 · 连不上模型服务，执行器在自己重试，已经 35 秒');
+    expect(stallCards(wake.id)).toEqual([]);
+    advance(RECEIPT_LIMITS.stalledMs);
+    retrying();
+    receipts.tick();
+    expect(stallCards(wake.id).map((c) => c.lines[0])).toEqual(['协调助手这一轮里连不上模型服务，执行器在自己重试，已经 10 分钟。可以叫停这一轮，也可以继续等。']);
+  });
+
   it('10 分钟没有任何新动静：另发一张「可能卡住了」（只一次），叫停停下这一轮，继续等不再动', () => {
     const receipts = service();
     const wake = wakeOf('a');

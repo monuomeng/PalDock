@@ -157,6 +157,11 @@ export type RuntimeEvent =
   /** 执行器在推理（Codex 的 reasoning 增量、Claude 的 thinking 块）：只用来判断有没有进展（4.7 第 2 条），不带内容、不落库。 */
   | { type: 'reasoning' }
   /**
+   * 执行器给模型服务的请求没成，它自己等一会儿再试（P6-14；Codex 的 error 通知带 willRetry、Claude 的 system/api_retry）。
+   * 不算进展、不落库、宿主不因此重试：只用来分清「连不上」和「没动静」。kind 是没成的原因；delayMs 是多久以后再试，没说为 0。
+   */
+  | { type: 'retrying'; kind: RuntimeErrorKind; delayMs: number }
+  /**
    * 执行器自己的工具调用开始、有输出、结束（4.7 第 2 条）：执行器自己放行的命令、读写文件、MCP 工具，宿主原来看不到。
    * 只用来判断有没有进展、写「最近在做什么」，不带命令原文、不落库。
    */

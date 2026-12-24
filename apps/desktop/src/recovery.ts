@@ -289,7 +289,7 @@ export function chooseDialog(chosen: string): { type: 'question'; title: string;
 }
 
 /**
- * 里面有数据、这个位置又没打开过（换电脑、重装系统、挪了文件夹、从别处拷来的）：问一句是一直在用的那份，还是旧备份（P6-02，2026-12-24 Willem 定）。
+ * 里面有数据、这个位置又没打开过（换电脑、重装系统、挪了文件夹、从别处拷来的）：问一句是一直在用的那份，还是旧备份（P6-02；换电脑的数据保护是 2026-12-24 Willem 定要保留的，问法和三个按钮是我们设计的）。
  * 旧备份按恢复处理：欠着的事不自己跑。按钮 0 是不用它，也是默认和 Esc。
  */
 export function unseenDataDialog(chosen: string, cancel: string): { type: 'question'; title: string; message: string; detail: string; buttons: [string, string, string]; defaultId: 0; cancelId: 0 } {

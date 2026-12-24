@@ -291,6 +291,10 @@ async function runTurn(text, cwd) {
       toolResult('toolu_mock_cmd', code === 0 ? 'done' : `Exit code ${code}\nERR_MOCK`, code !== 0 && !text.includes('[mock:command-unflagged]'));
     }
     final = decision?.behavior === 'allow' ? '依赖已安装。' : '命令被拒绝。';
+  } else if (text.includes('[mock:retry]')) {
+    send({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: null, error: 'unknown', session_id: sessionId });
+    send({ type: 'system', subtype: 'api_retry', attempt: 2, max_retries: 10, retry_delay_ms: 1000, error_status: 529, error: 'overloaded', session_id: sessionId });
+    final = '试了两次，好了。';
   } else if (text.includes('[mock:steer-command]')) {
     const decision = await ask('Bash', { command: `node -e "setTimeout(()=>console.log('done'),15000)"` }, 'toolu_wait');
     // 命令结果之后停 0.3 秒再出最后的回复：这时追加的消息在这一轮里用上（设备核对 S2 在命令结束后插话）

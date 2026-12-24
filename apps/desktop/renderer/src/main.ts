@@ -451,6 +451,8 @@ bridge().onEphemeral((event) => {
   if (perfOn) perf({ kind: 'event', type: event.type, at: performance.now() });
   if (event.type === 'run.output_delta') appendLive(event.runId, event.text);
   else if (event.type === 'channel.status' && currentRoute().view === 'settings' && location.hash !== settingsLink('prompts')) scheduleRender();
+  // 执行器连不上模型服务、在自己重试（P6-14）：只在它内存里，没有持久事件，正看着对话或任务时重查一次；很少有，不分是哪一个
+  else if (event.type === 'run.retrying' && ['chat', 'task'].includes(currentRoute().view)) scheduleRender();
   // 有持久事件过不了契约没发过来（服务记了日志）：页面靠事件补画，丢了一条就可能停在旧状态，重查一次
   else if (event.type === 'events.skipped') scheduleRender();
   // 项目管家变了：看板，或正开着的就是那个项目（没指定项目时落在哪个页面不知道，也重查）才重查（审 cc2f131 N1）；

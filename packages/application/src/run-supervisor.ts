@@ -328,6 +328,8 @@ interface LiveRun {
   activity?: { atMs: number; kind: ReceiptActivity };
   /** 正在跑的一条命令（执行器报了开始、还没报结束）：开始时间、最近一次有输出的时间（4.7 第 2 条，只在内存里）。 */
   command?: { sinceMs: number; outputMs: number | null } | undefined;
+  /** 给模型服务的请求没成、执行器在自己重试（P6-14，只在内存里）；又有回应了就清掉。 */
+  retry?: NonNullable<WorkProgress['retry']> | undefined;
   /** 执行器在问你（AskUserQuestion 已转到对话里、还没答）：从什么时候起（4.7 第 2 条）。 */
   askingSinceMs?: number | undefined;
   /** 这一轮用过 PalDock 工具以外的工具（读文件、跑命令、联网……）或请过批：只在内存里，P5 待办「只认你本人」那条判用。 */
@@ -744,7 +746,7 @@ export class RunSupervisor {
     const approving = live.run.status === 'waiting_approval';
     const last = approving ? { atMs: live.activity?.atMs ?? live.runningAtMs, kind: 'approval' as const } : (live.activity ?? null);
     const waitingFor = approving ? this.approvalWait(live) : live.askingSinceMs !== undefined ? { kind: 'question' as const, label: null, sinceMs: live.askingSinceMs } : null;
-    return { state: 'running', startedMs: live.runningAtMs, last, command: live.command ?? null, waitingFor };
+    return { state: 'running', startedMs: live.runningAtMs, last, command: live.command ?? null, retry: live.retry ?? null, waitingFor };
   }
 
   /** 这次 Run 最早一条还在等的审批：从什么时候等起（只说在等批准，不贴命令原文）。 */
@@ -758,6 +760,12 @@ export class RunSupervisor {
   noteActivity(subtaskId: string, kind: ReceiptActivity): void {
     const live = this.live.get(subtaskId);
     if (live) live.activity = { atMs: Date.now(), kind };
+  }
+
+  /** 执行器在自己重试、或又有回应了（P6-14）：只记在内存里，告诉开着的页面重查。 */
+  private noteRetry(live: LiveRun, retry: LiveRun['retry']): void {
+    live.retry = retry;
+    this.deps.publishEphemeral({ type: 'run.retrying', runId: live.run.id, retrying: retry !== undefined });
   }
 
   /** 命令开始、有输出、结束：记下正在跑的那条命令，回执和成员状态据此说「一条命令已经跑了 N 分钟，没有输出」（4.7 第 2 条）。 */
@@ -1636,10 +1644,13 @@ export class RunSupervisor {
     const { store } = this.deps;
     const kind = activityOf(event, live.activity?.kind);
     if (kind) live.activity = { atMs: Date.now(), kind };
+    if (live.retry && modelAnswered(event)) this.noteRetry(live, undefined);
     if ((event.type === 'tool_activity' && event.kind !== 'paldock') || event.type === 'file_written' || event.type === 'approval_request') live.usedOtherTools = true;
     switch (event.type) {
       case 'reasoning':
         return;
+      case 'retrying':
+        return this.noteRetry(live, { sinceMs: live.retry?.sinceMs ?? Date.now(), nextMs: Date.now() + event.delayMs, kind: event.kind });
       case 'tool_activity':
         return this.noteTool(live, event.phase, event.kind);
       case 'thread':
@@ -2560,6 +2571,10 @@ export class RunSupervisor {
 
 /** 工具调用的类别 → 回执写的「最近在做什么」。 */
 const TOOL_ACTIVITY: Record<ToolActivityKind, ReceiptActivity> = { command: 'command', edit: 'file', read: 'read', paldock: 'tool', other: 'other' };
+
+/** 模型服务又有回应了：说话、推理、要用工具、来审批或提问。工具自己的输出和结束不算，那时请求可能还没成。 */
+const modelAnswered = (event: RuntimeEvent): boolean =>
+  event.type === 'output_delta' || event.type === 'reasoning' || event.type === 'approval_request' || event.type === 'user_question' || (event.type === 'tool_activity' && event.phase === 'start');
 
 /**
  * 执行器事件算不算进展、算哪一类（AU-15；4.7 第 2 条加了推理、工具调用、批准过的操作的结果）。

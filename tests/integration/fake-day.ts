@@ -121,7 +121,7 @@ export class FakePhone implements ChannelAdapter {
 /** 模拟的执行器：每一轮等用例说完（done）才结束；auto 时马上答一句。 */
 export class FakeAssistant implements RuntimeAdapter {
   readonly name = 'claude';
-  readonly rounds: { request: RunStartRequest; done(text?: string): void }[] = [];
+  readonly rounds: { request: RunStartRequest; emit(event: RuntimeEvent): void; done(text?: string): void }[] = [];
   auto = false;
   async discover() {
     const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
@@ -132,7 +132,7 @@ export class FakeAssistant implements RuntimeAdapter {
       onEvent({ type: 'output_delta', text });
       onEvent({ type: 'completed', finalMessage: text });
     };
-    this.rounds.push({ request, done });
+    this.rounds.push({ request, emit: onEvent, done });
     onEvent({ type: 'thread', threadId: `thr_${request.runId}` });
     onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
     if (this.auto) setImmediate(() => done());

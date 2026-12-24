@@ -265,6 +265,16 @@ describe('Codex 适配器（模拟 app-server）', () => {
     expect([itemActivityKind({ type: 'mcpToolCall', server: 'paldock' }), itemActivityKind({ type: 'mcpToolCall', server: 'other' }), itemActivityKind({ type: 'webSearch' }), itemActivityKind({ type: 'agentMessage' }), itemActivityKind({ type: 'reasoning' })]).toEqual(['paldock', 'other', 'other', null, null]);
   });
 
+  it('P6-14：请求没成、Codex 自己会再试的报「在重试」和原因；别的 thread 的、不会再试的不报', async () => {
+    const run = await runToEnd('[mock:retry]');
+    await run.finished;
+    expect(ofType(run.events, 'retrying')).toEqual([
+      { type: 'retrying', kind: 'network', delayMs: 0 },
+      { type: 'retrying', kind: 'timeout', delayMs: 0 },
+    ]);
+    expect(run.events.at(-1)!.type).toBe('completed');
+  });
+
   it('权限扩展：你允许一次才授予它请求的权限（只限本 turn），拒绝时授予空权限', async () => {
     const allowed = await runToEnd('[mock:permissions]', { approve: 'allow_once' });
     await allowed.finished;

@@ -21,7 +21,7 @@ import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/
 import { type FrameError, MAX_RUNTIME_FRAME_BYTES, killProcessTree, readFrames, runtimeFrameTooLarge, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, type ClaudeCommand } from './discover.js';
-import { isReasoning, permissionResponse, resultEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage } from './event-mapping.js';
+import { isReasoning, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage } from './event-mapping.js';
 
 const CLAUDE_MODEL_ALIASES = [
   ['opus', 'Opus（最新版）'],
@@ -305,7 +305,7 @@ class ClaudeRun implements RuntimeRun {
         if (message.subtype === 'init') {
           this.onInit(String(message.session_id ?? ''));
           if (typeof message.model === 'string' && message.model) this.emit({ type: 'model', model: message.model });
-        }
+        } else if (message.subtype === 'api_retry') this.emit(retryEvent(message));
         return;
       case 'stream_event': {
         const event = message.event as { type?: string; delta?: { type?: string; text?: unknown }; content_block?: { type?: string } } | undefined;

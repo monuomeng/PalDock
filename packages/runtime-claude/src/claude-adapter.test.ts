@@ -5,7 +5,7 @@ import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock
 import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude-adapter.js';
-import { isReasoning, permissionResponse, resultEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
+import { isReasoning, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
 import { MOCK_CLAUDE_PATH } from './mock-path.js';
 
 let home: string;
@@ -213,6 +213,23 @@ describe('Claude 适配器（模拟 CLI）', () => {
     await tool.finished;
     expect(ofType(tool.events, 'approval_request')[0]!.request).toMatchObject({ kind: 'permissions', summary: '使用工具 WebFetch' });
     expect(tool.events.at(-1)).toMatchObject({ finalMessage: '联网被拒绝。' });
+  });
+
+  it('P6-14：api_retry 报「在重试」、原因和多久后再试；官方列的类别都归好，403 不说成登录问题', async () => {
+    const retried = await runToEnd('[mock:retry]');
+    await retried.finished;
+    expect(ofType(retried.events, 'retrying')).toEqual([
+      { type: 'retrying', kind: 'network', delayMs: 500 },
+      { type: 'retrying', kind: 'other', delayMs: 1000 },
+    ]);
+    expect(retried.events.at(-1)).toMatchObject({ type: 'completed', finalMessage: '试了两次，好了。' });
+    const kind = (fields: object) => (retryEvent({ type: 'system', subtype: 'api_retry', ...fields }) as { kind: string }).kind;
+    expect(kind({ error: 'rate_limit', error_status: 429 })).toBe('quota');
+    expect(kind({ error: 'authentication_failed', error_status: 401 })).toBe('auth');
+    expect(kind({ error: 'authentication_failed', error_status: 403 })).toBe('other');
+    expect(kind({ error: 'unknown', error_status: null, no_response: { waited_ms: 60_000, retry_wait_ms: 1_000 } })).toBe('timeout');
+    expect(kind({ error: 'server_error', error_status: 500 })).toBe('other');
+    expect(kind({})).toBe('other');
   });
 
   it('4.7 第 2 条：工具名归类；thinking 块开始和增量算推理，文字不算', () => {

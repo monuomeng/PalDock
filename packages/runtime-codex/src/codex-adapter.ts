@@ -1,3 +1,4 @@
+import { runtimeErrorKind } from '@paldock/contracts';
 import type {
   McpServerSpec,
   ModelOption,
@@ -14,7 +15,7 @@ import type {
 import { MAX_RUNTIME_FRAME_BYTES } from '@paldock/platform';
 import { codexLoggedIn, codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand } from './discover.js';
 import { JsonRpcStdioClient, RpcError, type RpcHandlers } from './json-rpc.js';
-import { approvalResponse, CodexUsageMeter, commandResult, finalTurnEvent, isReasoningDelta, itemActivityKind, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
+import { approvalResponse, CodexUsageMeter, commandResult, errorKindOfTurn, finalTurnEvent, isReasoningDelta, itemActivityKind, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
 
 export interface CodexAdapterOptions {
   /** 环境变量 PALDOCK_CODEX_PATH 指定的 codex 可执行文件或 .js 入口；为空时在 PATH 上查找。 */
@@ -405,6 +406,12 @@ class CodexRun implements RuntimeRun {
           this.emit({ type: 'file_written', writes: codexWrites(item.changes) });
         }
         if (method === 'item/completed' && item.type === 'agentMessage' && typeof item.text === 'string') this.lastAgentMessage = item.text;
+        return;
+      }
+      // 请求没成、Codex 自己会再试（P6-14）；不会再试的（willRetry 为 false）随后有 turn/completed 说结果
+      case 'error': {
+        const error = params.error as { message?: string; codexErrorInfo?: unknown } | undefined;
+        if (this.isOurs(params) && params.willRetry === true) this.emit({ type: 'retrying', kind: errorKindOfTurn(error?.codexErrorInfo) ?? runtimeErrorKind(error?.message ?? ''), delayMs: 0 });
         return;
       }
       case 'thread/tokenUsage/updated':

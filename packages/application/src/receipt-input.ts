@@ -21,7 +21,7 @@ export function receiptInput(store: StorePort, supervisor: ReceiptSupervisor, wa
   const subtaskId = store.coordinator.getMainSession(wake.sessionId)?.subtaskId;
   const progress = subtaskId ? supervisor.progress(subtaskId) : undefined;
   if (progress?.state !== 'running') return { ...base, waiting: progress?.state === 'queued' ? progress.locked || 'busy' : 'starting' };
-  return { ...base, startedMs: progress.startedMs, last: progress.last, command: progress.command ?? null, waitingFor: progress.waitingFor ?? null, behind: wakesBehind(store, wake.sessionId) };
+  return { ...base, startedMs: progress.startedMs, last: progress.last, command: progress.command ?? null, retry: progress.retry ?? null, waitingFor: progress.waitingFor ?? null, behind: wakesBehind(store, wake.sessionId) };
 }
 
 /** 触发这次唤醒的那句话晚到了多久（发的时刻记在消息上，收到的时刻是唤醒的）；没晚的是空的。 */
