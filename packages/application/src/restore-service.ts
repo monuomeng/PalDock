@@ -58,7 +58,7 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
     exceptions: queues.exceptions,
     inspections: queues.inspections,
     ...seen,
-    ...(memory ? { memory: { forgotten, unsure: memory.unsure } } : {}),
+    ...(memory ? { memory: { forgotten, unsure: memory.unsure, strangers: strangers(store, memory.projects) } } : {}),
   });
   store.restores.skipEvents(REPLAY_LOOKBACK);
   return record;
@@ -67,6 +67,12 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
 /** 要对记忆的项目：库里记着有的，和有记忆文件的。 */
 const memoryProjects = (store: StorePort, withFile: readonly string[]) =>
   store.tasks.listWorkspaces().filter((w) => w.kind !== 'personal' && memoryProjectOk(w.id) && (withFile.includes(w.id) || store.memory.itemsOf(w.id).length > 0)).map((w) => w.id);
+
+/** 有记忆文件、这份数据里没有的项目：多半是备份以后加的。文件留着不动。 */
+function strangers(store: StorePort, withFile: readonly string[]): number {
+  const known = new Set(store.tasks.listWorkspaces().map((w) => w.id));
+  return withFile.filter((id) => !known.has(id)).length;
+}
 
 /** 已经过期的审批当场记过期：留给定时器去记，会叫醒协调助手。 */
 function expireApprovals(store: StorePort): void {
@@ -219,16 +225,19 @@ function noticeLines(store: StorePort, s: RestoreSummary, at: Date): string[] {
   ].filter((line): line is string => !!line);
 }
 
-/** 项目记忆和记忆文件对得怎么样了：补回几条、去掉几条，还有几个项目没对完。 */
-function memoryLines(store: StorePort, { forgotten, unsure }: NonNullable<RestoreSummary['memory']>): string[] {
+/** 项目记忆和记忆文件对得怎么样了：补回几条、去掉几条、读不出来几条，还有几个项目没对完、几个不认识。 */
+function memoryLines(store: StorePort, { forgotten, unsure, strangers }: NonNullable<RestoreSummary['memory']>): string[] {
   const done = store.restores.memoryResults();
   const added = done.reduce((sum, r) => sum + r.added, 0);
   const removed = done.reduce((sum, r) => sum + r.removed, forgotten);
+  const unreadable = done.reduce((sum, r) => sum + (r.unreadable ?? 0), 0);
   const waiting = store.restores.memoryToCheck().length;
   return [
     added && `有 ${added} 条项目记忆这份数据里没有、记忆文件里有，补回来了，在「项目」页「记忆」里写着是恢复时补的。`,
     added && unsure && `补回来的这 ${added} 条分不清之前有没有忘掉过，到「项目」页「记忆」里看一眼。`,
     removed && `有 ${removed} 条项目记忆后来忘掉了、或者记忆文件里已经没有了，去掉了。`,
+    unreadable && `记忆文件里有 ${unreadable} 条读不出来，没补，文件没有动。`,
     waiting && `还有 ${waiting} 个项目的记忆没和记忆文件对完，对完之前助手先不用这几个项目的记忆。`,
+    strangers && `盘上还有 ${strangers} 个项目的记忆文件，这份数据里没有这几个项目，多半是备份以后加的。文件没有动，助手不会用。`,
   ].filter((line): line is string => !!line);
 }

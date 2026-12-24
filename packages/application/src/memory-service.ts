@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type RecoveredMemory, type PersistentEvent, type StorePort } from '@paldock/contracts';
+import { CodedError, UpstreamMemory, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type RecoveredMemory, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
 import { waitAtMost } from './util.js';
 import { asksToForget, localDate, MEMORY_KIND_TEXT, memoryBackground, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, memoryKindOf, memoryProjectOk, memoryText, MEMORY_SECRET_RECEIPT } from '@paldock/domain';
@@ -46,6 +46,8 @@ export interface ListedMemory extends RecalledMemory {
 
 /** 用不了的明白话（工具、页面、项目记忆那一层共用）。 */
 export const MEMORY_UNREADABLE = '项目记忆这会儿读不到';
+/** 记忆进程是好的，走队列、和记忆文件对的时候自己出了错：说清楚不是没有，也不是记忆进程不在。原话在服务日志里。 */
+export const MEMORY_FAULT = '项目记忆暂时用不了：把排着的写入做完、和记忆文件对的时候出了错，过一会儿会再试，原因记在服务日志里';
 /** 协调助手那一轮、成员开工前等记忆最多等多久（监督审 f4387e6 R3）：到点不带记忆先走，下一轮再补。真包冷启动的数等 [memrt] 量。 */
 export const MEMORY_WAIT_MS = 5_000;
 export const MEMORY_LATE = `项目记忆 ${MEMORY_WAIT_MS / 1000} 秒内没读出来，这一轮先不带`;
@@ -54,6 +56,8 @@ export const MEMORY_LATE = `项目记忆 ${MEMORY_WAIT_MS / 1000} 秒内没读�
 const MEMORY_STOP_MS = 10_000;
 /** 项目页新增、确认候选时，当前已经有一样的一条。 */
 const ALREADY_KEPT = '这条已经记着了。';
+/** 垫片回的一条里的编号；没有回 undefined。 */
+const upstreamId = (item: { mem_id?: unknown } | null): string | undefined => (typeof item?.mem_id === 'string' && item.mem_id ? item.mem_id : undefined);
 /** 清理后正文的摘要（同一句再说一遍时在本地库查；反推不出正文）。 */
 const textHash = (text: string): string => createHash('sha256').update(text).digest('hex');
 const CLEAR_UNAVAILABLE = '项目记忆这会儿用不了';
@@ -223,7 +227,8 @@ export class MemoryService {
     const reason = this.unavailableReason(workspaceId);
     if (reason) return { unavailable: reason };
     if (!this.unchecked().has(workspaceId) && !this.store.memory.hasActive(workspaceId) && this.store.memory.pendingOps(workspaceId).length === 0) return { items: [] };
-    if (!(await this.drain(workspaceId))) return { unavailable: MEMORY_UNREADABLE };
+    const late = await this.settled(workspaceId);
+    if (late) return { unavailable: late };
     // 筛几个共有词只在垫片里定（默认至少 1 个，监督审 f4387e6 D3），这里不传
     const reply = await this.deps.engine.call('recall', { project: workspaceId, query, limit });
     if (!reply.ok) return reply.code === 'too_short' ? { tooShort: true } : { unavailable: MEMORY_UNREADABLE };
@@ -235,7 +240,8 @@ export class MemoryService {
   async list(workspaceId: string): Promise<{ items: ListedMemory[] } | { unavailable: string }> {
     const reason = this.unavailableReason(workspaceId);
     if (reason) return { unavailable: reason };
-    if (this.unchecked().has(workspaceId) && !(await this.drain(workspaceId))) return { unavailable: MEMORY_UNREADABLE };
+    const late = this.unchecked().has(workspaceId) && (await this.settled(workspaceId));
+    if (late) return { unavailable: late };
     const rows = this.store.memory.itemsOf(workspaceId).filter((r) => !this.store.memory.isTombstoned(r.id));
     if (rows.length === 0) return { items: [] };
     const queued = new Map(this.store.memory.pendingOps(workspaceId).flatMap((op) => (op.payload && op.payload.op !== 'forget' && !op.payload.held ? [[op.memoryId, op.payload.text] as const] : [])));
@@ -314,9 +320,19 @@ export class MemoryService {
     return run;
   }
 
-  /** 后台走队列：不等它；出错记一行，不留成没接住的报错。 */
+  /** 走完队列，回为什么还用不了；走完了回 null。出错记一行、当成用不了，不往外抛。 */
+  private async settled(workspaceId: string): Promise<string | null> {
+    try {
+      return (await this.drain(workspaceId)) ? null : MEMORY_UNREADABLE;
+    } catch (error) {
+      this.deps.log?.(`memory: drain of ${workspaceId} failed: ${(error as Error).message}`);
+      return MEMORY_FAULT;
+    }
+  }
+
+  /** 后台走队列：不等它。 */
   private drainLater(workspaceId: string): void {
-    this.drain(workspaceId).catch((error: unknown) => this.deps.log?.(`memory: drain failed: ${(error as Error).message}`));
+    void this.settled(workspaceId);
   }
 
   /**
@@ -397,23 +413,30 @@ export class MemoryService {
    * 数据从备份恢复过，记忆文件比数据库新（P6-02）：以文件里的为准对一遍，队列里的写入都排在这之后。
    * 文件里有、库里没有的补一行，来源写 recovered；忘掉过的不补，接着清。库里有、文件里没有的去掉，留墓碑。
    * 两边都有的，当前还是历史照文件里的。还排着写入、忘掉的那几条由队列管。读不到就先不对，回 false。
+   * 缺编号、正文、状态的认不出来：不补，数出来写在说明卡上，别的照补。
    */
   private async reconcile(workspaceId: string): Promise<boolean> {
     const listed = await this.deps.engine.call('list', { project: workspaceId });
     if (!listed.ok) this.deps.log?.(`memory: reconcile waits (${listed.code})`);
     if (!listed.ok || this.stopping || this.clearing.has(workspaceId)) return false;
     const { memory } = this.store;
-    const found = (listed.result.items as { mem_id: string; text: string; kind: MemoryKind; state: string; supersedes: string | null }[]) ?? [];
+    const items = listed.result.items;
+    if (!Array.isArray(items)) throw new Error('memory: list returned no items');
+    const read = items.map((item: unknown) => UpstreamMemory.safeParse(item).data);
+    const found = read.filter((item) => item !== undefined);
+    // 读不出来的那几条的编号；编号也没有的是 undefined
+    const odd = items.filter((_, n) => read[n] === undefined).map(upstreamId);
     // 备份那时排着的改口（held）多半不会写：被它顶掉的那条照文件里的
     const queued = new Set(memory.pendingOps(workspaceId).flatMap(({ memoryId, payload }) => (payload?.op === 'forget' ? payload.memoryIds : payload?.op === 'correct' && !payload.held ? [memoryId, payload.oldMemoryId] : [memoryId])));
     const rows = new Map(memory.itemsOf(workspaceId).map((r) => [r.id, r]));
-    const upstream = new Set(found.map((i) => i.mem_id));
+    const upstream = new Set([...found.map((i) => i.mem_id), ...odd]);
     // 垫片说停用了的（disabled）分不清是忘到一半的，还是后一版忘掉以后留下的历史：不补，也不当成当前的
     const statusOf = (state: string) => (state === 'current' ? 'active' : 'superseded');
     const missing = found.filter((i) => i.state !== 'disabled' && !rows.has(i.mem_id) && !memory.isTombstoned(i.mem_id)).reverse();
-    // 列满了就可能还有没列出来的：不能说文件里没有
+    const unreadable = odd.filter((id) => id === undefined || (!rows.has(id) && !memory.isTombstoned(id))).length;
+    // 列满了就可能还有没列出来的，有一条连编号都没有就可能正是它：不能说文件里没有
     const forgotten = memory.uncleanTombstones().filter((t) => t.workspaceId === workspaceId).map((t) => t.memoryId);
-    const gone = found.length < ITEMS_MAX ? [...new Set([...rows.keys(), ...forgotten])].filter((id) => !upstream.has(id) && !queued.has(id)) : [];
+    const gone = items.length < ITEMS_MAX && !odd.includes(undefined) ? [...new Set([...rows.keys(), ...forgotten])].filter((id) => !upstream.has(id) && !queued.has(id)) : [];
     const events = this.store.transaction(() => {
       const out = memory.recover(workspaceId, missing.map((i): RecoveredMemory => ({ id: i.mem_id, kind: i.kind, supersedes: i.supersedes, status: statusOf(i.state), textHash: textHash(i.text) })));
       for (const { mem_id: id, state } of found) {
@@ -421,8 +444,8 @@ export class MemoryService {
         if (row && !queued.has(id) && !memory.isTombstoned(id) && row.status !== statusOf(state)) out.push(...memory.setStatus(id, statusOf(state)).events);
       }
       const removed = gone.filter((id) => !memory.isTombstoned(id)).length;
-      out.push(...memory.removeGone(workspaceId, gone), this.store.restores.memoryChecked({ workspaceId, added: missing.length, removed }));
-      this.store.audit.append('host', 'memory.reconcile', workspaceId, `added:${missing.length} removed:${removed}`);
+      out.push(...memory.removeGone(workspaceId, gone), this.store.restores.memoryChecked({ workspaceId, added: missing.length, removed, unreadable }));
+      this.store.audit.append('host', 'memory.reconcile', workspaceId, `added:${missing.length} removed:${removed} unreadable:${unreadable}`);
       return out;
     });
     this.unchecked().delete(workspaceId);
@@ -557,11 +580,11 @@ export class MemoryService {
     return cleaned;
   }
 
-  /** 启动时和定时：没走完的队列接着走，没清干净的重试，过期的候选删掉。 */
+  /** 启动时和定时：没走完的队列接着走，没清干净的重试，过期的候选删掉。一个项目出错不挡别的。 */
   async tick(): Promise<void> {
     this.pruneCandidates();
     for (const workspaceId of new Set([...this.unchecked(), ...this.store.memory.pendingWorkspaces()])) {
-      if (!this.unavailableReason(workspaceId)) await this.drain(workspaceId);
+      if (!this.unavailableReason(workspaceId)) await this.settled(workspaceId);
     }
     await this.retryUnclean();
   }
@@ -701,7 +724,7 @@ export class MemoryService {
     const what = this.whatItWas(args.ids[0]!);
     const { opId: op, backupNote } = this.forget(round.workspaceId, args.ids, 'assistant');
     this.forgotIn.set(round.sessionId, round.runId);
-    await this.drain(round.workspaceId);
+    await this.settled(round.workspaceId);
     const gone = args.ids.every((id) => this.store.memory.getItem(id) === undefined);
     if (gone) {
       this.reply(round.sessionId, `忘掉了 1 条项目记忆（${what}）。${backupNote}`);
@@ -766,7 +789,7 @@ export class MemoryService {
   /** 忘掉：等这一步做完再回，清干净了才说「忘掉了」。 */
   async pageForget(workspaceId: string, ids: readonly string[]): Promise<{ receipt: string }> {
     const { count, backupNote } = this.forget(workspaceId, ids, 'user');
-    await this.drain(workspaceId);
+    await this.settled(workspaceId);
     const gone = ids.every((id) => this.store.memory.getItem(id) === undefined);
     return { receipt: (gone ? `忘掉了 ${count} 条。` : '记下要忘了，等项目记忆恢复后清掉；从现在起不显示，也不再给助手。') + backupNote };
   }

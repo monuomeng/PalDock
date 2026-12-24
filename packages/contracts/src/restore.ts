@@ -42,14 +42,15 @@ export const RestoreSummary = z.object({
   oldCopy: z.boolean().optional(),
   /**
    * 数据库和记忆文件不是同一时刻的，要对一遍：forgotten 是换下来的那份里忘掉了、当场去掉的几条；
-   * unsure 是不知道后来忘掉过哪些（那份库读不出来，或者他自己换的文件）。每个项目对完各记一条 data.memory_checked。
+   * unsure 是不知道后来忘掉过哪些（那份库读不出来，或者他自己换的文件）；
+   * strangers 是有记忆文件、这份数据里却没有的项目有几个。每个项目对完各记一条 data.memory_checked。
    */
-  memory: z.object({ forgotten: z.number().int().nonnegative(), unsure: z.boolean() }).optional(),
+  memory: z.object({ forgotten: z.number().int().nonnegative(), unsure: z.boolean(), strangers: z.number().int().nonnegative().optional() }).optional(),
 });
 export type RestoreSummary = z.infer<typeof RestoreSummary>;
 
-/** 一个项目的记忆对完了：从记忆文件里补回几条，去掉几条文件里已经没有的。 */
-export const MemoryChecked = z.object({ workspaceId: z.string().min(1), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative() });
+/** 一个项目的记忆对完了：从记忆文件里补回几条，去掉几条文件里已经没有的，有几条读不出来没补（以前的记录没有这一项）。 */
+export const MemoryChecked = z.object({ workspaceId: z.string().min(1), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative(), unreadable: z.number().int().nonnegative().optional() });
 export type MemoryChecked = z.infer<typeof MemoryChecked>;
 
 /** 恢复以后对记忆要看的。 */

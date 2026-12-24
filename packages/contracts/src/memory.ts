@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { PersistentEvent } from './events.js';
 import type { Change } from './storage.js';
 
@@ -76,6 +77,16 @@ export interface MemoryTombstone {
   opId: string | null;
   clean: boolean;
 }
+
+/** 垫片 list 回的一条。认不出类别的算事实（和垫片重建时一样）；缺编号、正文、状态的不过，由用的人决定怎么办。 */
+export const UpstreamMemory = z.object({
+  mem_id: z.string().min(1),
+  text: z.string().min(1),
+  kind: z.enum(MEMORY_KINDS).catch('Fact'),
+  state: z.enum(['current', 'superseded', 'disabled']),
+  supersedes: z.string().nullable().catch(null),
+});
+export type UpstreamMemory = z.infer<typeof UpstreamMemory>;
 
 /** 从记忆文件里补回来的一条；supersedes 是它顶掉的那条。 */
 export type RecoveredMemory = Pick<MemoryItemRecord, 'id' | 'kind' | 'supersedes'> & { status: 'active' | 'superseded'; textHash: string };

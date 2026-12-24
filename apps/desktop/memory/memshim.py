@@ -296,7 +296,7 @@ def list_all(project, p):
         if atom is None:
             continue
         state = "current" if atom.deprecated_at is None else ("superseded" if atom.superseded_by else "disabled")
-        out.append({"mem_id": mem_id, "text": atom.assertion, "kind": project.kind_of(atom), "state": state, "supersedes": supersedes, "superseded_by": mems.get(atom.superseded_by)})
+        out.append({"mem_id": mem_id, "text": atom.assertion, "kind": project.kind_of(atom) or "Fact", "state": state, "supersedes": supersedes, "superseded_by": mems.get(atom.superseded_by)})
     return {"items": out}
 
 

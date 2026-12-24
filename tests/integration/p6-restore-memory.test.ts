@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MemoryService, restoreNotice, voidAfterRestore } from '@paldock/application';
+import { MEMORY_FAULT, MemoryService, restoreNotice, voidAfterRestore } from '@paldock/application';
 import type { MemoryEnginePort } from '@paldock/contracts';
 import { MemoryHost } from '@paldock/platform';
 import { memoryAfterRestore, openStore, restoreBackup, restoreOpened, type Store } from '@paldock/storage-sqlite';
@@ -22,6 +22,7 @@ let service: MemoryService;
 let host: MemoryHost;
 let offline = false;
 let ws: string;
+let logged: string[];
 const upstream = () => {
   const file = join(dir, 'memory', `proj-${ws}.json`);
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')).items as { mem_id: string; text: string }[]).map((i) => i.text) : [];
@@ -36,7 +37,7 @@ async function open(): Promise<void> {
     backups: (p) => host.backups(p),
     dropBackups: (p) => host.dropBackups(p),
   } as MemoryEnginePort;
-  service = new MemoryService({ store, engine, publish: () => {} });
+  service = new MemoryService({ store, engine, publish: () => {}, log: (line) => logged.push(line) });
 }
 async function close(): Promise<void> {
   await service.stop();
@@ -53,11 +54,11 @@ async function backup(): Promise<void> {
   await open();
 }
 /** 换回那份库，记忆文件不动，和启动时一样先作废。replaced：打开之前对换下来的那份做点什么。假垫片的文件不叫 .db，有哪个项目直接给。 */
-async function restoreDatabase(replaced?: (file: string) => void): Promise<void> {
+async function restoreDatabase(replaced?: (file: string) => void, projects = [ws]): Promise<void> {
   await close();
   await restoreBackup(dir, { backup: BACKUP, stamp: '2026-12-24T10-00-00-000Z' });
   replaced?.(join(dir, 'backups', REPLACED, 'paldock.db'));
-  const memory = { ...memoryAfterRestore(dir), projects: [ws] };
+  const memory = { ...memoryAfterRestore(dir), projects };
   await open();
   store.transaction(() => void voidAfterRestore(store, new Date(), store.restores.lastRecordAt(), null, {}, memory));
   restoreOpened(dir);
@@ -69,6 +70,7 @@ const shown = async () => {
 
 beforeEach(async () => {
   offline = false;
+  logged = [];
   dir = mkdtempSync(join(tmpdir(), 'paldock-恢复记忆-'));
   mkdirSync(join(dir, 'memory'));
   await open();
@@ -248,5 +250,92 @@ describe('备份以后记的、改的、忘的：和记忆文件对一遍', () =
     await service.clearProject(ws);
     await service.tick();
     expect([await sources(), upstream(), card()]).toEqual([[], [], []]);
+  });
+});
+
+describe('记忆文件里有读不出来的条目（监督在 1faf055 上量出来的：一条就让整个项目的记忆一直对不完）', () => {
+  const memoryLines = () => restoreNotice(store)!.lines.filter((l) => l.includes('记忆'));
+  const texts = async (id: string) => {
+    const listed = await service.list(id);
+    return 'items' in listed ? listed.items.map((i) => [i.text, i.kind]) : listed;
+  };
+  type Raw = Record<string, unknown>;
+  /** 一号项目的记忆文件改掉几条：按正文找，改哪几个字段。 */
+  const damage = (changes: Record<string, Raw>) => {
+    const file = join(dir, 'memory', `proj-${ws}.json`);
+    const data = JSON.parse(readFileSync(file, 'utf8')) as { items: Raw[] };
+    for (const [text, change] of Object.entries(changes)) Object.assign(data.items.find((i) => i.text === text)!, change);
+    writeFileSync(file, JSON.stringify(data));
+  };
+  let second: string;
+  beforeEach(async () => {
+    second = store.tasks.ensureWorkspace('官网', 'D:/b').id;
+    service.remember(ws, '端口是 3000', own);
+    service.remember(second, '首页用蓝色', own);
+    await service.tick();
+    await backup();
+    service.remember(ws, '周五下午不发版', own, 'Decision');
+    service.remember(ws, '不支持 IE', own, 'Decision');
+    service.remember(second, '页脚写备案号', own);
+    await service.tick();
+  });
+  const restore = () => restoreDatabase(undefined, [ws, second]);
+
+  it('没有类别：当事实补回来，两个项目都对完，查得到', async () => {
+    damage({ '不支持 IE': { kind: null } });
+    await restore();
+    await service.tick();
+    expect(await texts(ws)).toEqual([['不支持 IE', 'Fact'], ['周五下午不发版', 'Decision'], ['端口是 3000', 'Fact']]);
+    expect(await texts(second)).toEqual([['页脚写备案号', 'Fact'], ['首页用蓝色', 'Fact']]);
+    expect([await service.recall(ws, '不支持 IE'), logged]).toMatchObject([{ items: [{ text: '不支持 IE' }] }, []]);
+    expect(memoryLines()).toEqual([expect.stringContaining('有 3 条项目记忆这份数据里没有')]);
+  });
+
+  it('缺正文、状态不认识：那几条不补、卡上写几条，别的照补；读不出来的不当成文件里没有', async () => {
+    const kept = store.memory.itemsOf(ws).find((r) => r.kind === 'Fact')!.id;
+    damage({ '端口是 3000': { state: '??' }, '不支持 IE': { text: null } });
+    await restore();
+    await service.tick();
+    expect(await texts(ws)).toEqual([['周五下午不发版', 'Decision'], ['端口是 3000', 'Fact']]);
+    expect(store.memory.getItem(kept)!.status).toBe('active');
+    expect(memoryLines()).toEqual([expect.stringContaining('有 2 条项目记忆这份数据里没有'), '记忆文件里有 1 条读不出来，没补，文件没有动。']);
+  });
+
+  it('连编号都没有：说不准是不是库里那条，库里的不去掉', async () => {
+    const kept = store.memory.itemsOf(ws).find((r) => r.kind === 'Fact')!.id;
+    damage({ '端口是 3000': { mem_id: null } });
+    await restore();
+    await service.tick();
+    expect([store.memory.getItem(kept)!.status, store.restores.memoryToCheck()]).toEqual(['active', []]);
+    expect(memoryLines()).toEqual([expect.stringContaining('有 3 条项目记忆这份数据里没有'), '记忆文件里有 1 条读不出来，没补，文件没有动。']);
+  });
+
+  it('一个项目出错：记一笔日志，别的项目照对，没清干净的照清；查它回「暂时用不了」和原因，不往外抛；好了自己接上', async () => {
+    offline = true;
+    const late = store.memory.itemsOf(second).find((r) => r.status === 'active')!;
+    service.forget(second, [late.id], 'user');
+    await restore();
+    offline = false;
+    const { recover } = store.memory;
+    store.memory.recover = (id, items) => {
+      if (id === ws) throw new Error('库这会儿写不进去');
+      return recover.call(store.memory, id, items);
+    };
+    await service.tick();
+    expect(logged).toEqual([`memory: drain of ${ws} failed: 库这会儿写不进去`]);
+    expect([store.restores.memoryToCheck(), store.memory.uncleanTombstones()]).toEqual([[ws], []]);
+    expect(await texts(second)).toHaveLength(1);
+    expect([await service.recall(ws, '端口'), await service.list(ws)]).toEqual([{ unavailable: MEMORY_FAULT }, { unavailable: MEMORY_FAULT }]);
+    expect(await service.pageForget(ws, [store.memory.itemsOf(ws)[0]!.id])).toEqual({ receipt: expect.stringContaining('记下要忘了') });
+
+    store.memory.recover = recover;
+    await service.tick();
+    expect([await texts(ws), store.restores.memoryToCheck()]).toEqual([[['不支持 IE', 'Decision'], ['周五下午不发版', 'Decision']], []]);
+  });
+
+  it('这份数据里没有的项目：卡上写有几个，文件不动', async () => {
+    await restoreDatabase(undefined, [ws, second, 'ws-late-1', 'ws-late-2']);
+    await service.tick();
+    expect(memoryLines().at(-1)).toBe('盘上还有 2 个项目的记忆文件，这份数据里没有这几个项目，多半是备份以后加的。文件没有动，助手不会用。');
   });
 });
