@@ -252,7 +252,7 @@ export interface SupervisorDeps {
   /** 这一步从头开工的整份提示词（调度器的 promptFor）：打断时还没有原生会话、续不上换了新会话时用；缺省时只有纠偏说明（测试）。 */
   fullPrompt?: (subtask: SubtaskRecord) => string;
   /** 没退干净的执行器锁着的目录和步骤（P6-03）：排队等；叫停后核实不了的也锁上。缺省时没有锁（测试）。 */
-  oldRuns?: Pick<OldRuns, 'lockOn' | 'lockOfStep' | 'hold' | 'settle'>;
+  oldRuns?: Pick<OldRuns, 'lockOn' | 'lockOfStep' | 'hold' | 'settle' | 'goOnNote'>;
   /** PalDock 的版本，记在每次 Run 的快照上（P6-14）；缺省时不记（测试）。 */
   appVersion?: string;
 }
@@ -2121,8 +2121,10 @@ export class RunSupervisor {
     const { store } = this.deps;
     const conversation = live.mode === 'conversation';
     const host = conversation ? claimMismatch(store, live.run.id, text) : undefined;
+    const goOn = conversation ? this.deps.oldRuns?.goOnNote(sessionId) : undefined;
     // 这一轮处理的话都说同一个任务时，回复也记到那个任务上（任务群里看得到回答，AU-02 b 段）
     const taskId = conversation ? store.messages.replyTaskOf(live.run.id) : null;
+    if (goOn) this.publish(store.messages.append(sessionId, 'system', goOn, live.run.id, null, HOST_SOURCE, 'paldock', taskId).events);
     if (!host) return this.publish(store.messages.append(sessionId, 'assistant', text, live.run.id, null, null, live.role, taskId).events);
     this.publish([
       ...store.messages.append(sessionId, 'system', host, live.run.id, null, HOST_SOURCE, 'paldock', taskId).events,

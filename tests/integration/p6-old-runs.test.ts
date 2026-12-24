@@ -19,11 +19,14 @@ class CountingRuntime implements RuntimeAdapter {
   /** 会写东西的；只读的（协调助手）另记。 */
   started: RunStartRequest[] = [];
   talks: RunStartRequest[] = [];
+  /** 只读的那一轮说完话、结束。 */
+  reply: (text: string) => void = () => {};
   async discover() {
     return { runtime: this.name, available: true, capabilities: { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false } };
   }
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
     (request.readOnly ? this.talks : this.started).push(request);
+    if (request.readOnly) this.reply = (finalMessage) => onEvent({ type: 'completed', finalMessage });
     setImmediate(() => onEvent({ type: 'thread', threadId: request.threadId ?? `thr_${request.runId}` }));
     return { cancel: async () => onEvent({ type: 'interrupted' }), respondApproval: () => {}, ...(request.readOnly ? { dispose: async () => {} } : launch()) };
   }
@@ -404,6 +407,7 @@ describe('只读的那一轮被打断', () => {
     ps.table = [];
     await until(() => runtime.talks.length === 1, '接着做');
     expect(ps.killed).toEqual([]);
+    expect((service as unknown as { oldRuns: OldRuns }).oldRuns.goOnNote(ids.main.sessionId)).toBeUndefined();
   });
 
   it('说不清：不自动接着做；他在这个对话里再发一句就接着做，记一笔；写东西的那一步照样锁着', async () => {
@@ -425,6 +429,16 @@ describe('只读的那一轮被打断', () => {
     expect((await call('oldRun.list', {})).map((v) => v.runId)).toEqual([ids.run]);
     expect(wentOn()).toEqual([run]);
     expect(ps.killed).toEqual([]);
+    // 回他的第一条前面，宿主先说一句是怎么接着做的；第二轮不再说
+    const said = () => store().db.all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role <> 'user' ORDER BY id DESC LIMIT 2`, ids.main.sessionId).map((m) => m.body).reverse();
+    runtime.reply('做到一半了');
+    await until(() => said().at(-1) === '做到一半了', '第一条回复');
+    expect(said()[0]).toBe('说不清上次那一轮的执行器退了没有；你又发了话，就按你新发的接着做了。');
+    await say('好');
+    await until(() => runtime.talks.length === 2, '第二轮');
+    runtime.reply('接着写');
+    await until(() => said().at(-1) === '接着写', '第二条回复');
+    expect(said()[0]).toBe('做到一半了');
   });
 
   it('开工会那一轮还在：这一步先不开，写明在等它', async () => {

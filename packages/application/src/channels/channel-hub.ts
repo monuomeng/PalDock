@@ -274,7 +274,8 @@ export class ChannelHub {
       this.asked.delete(provider);
       await this.askClock(provider);
     }
-    if (!this.clocks.has(provider)) return { ...envelope, unsure: true, platformAt: sentAt };
+    // 上次对的太久了、这次又没问到：中间电脑的钟可能调过，不拿旧的换算
+    if (!this.freshClock(this.clocks.get(provider)?.at)) return { ...envelope, unsure: true, platformAt: sentAt };
     return { ...envelope, sentAt: new Date(Math.min(this.sentMs(provider, sentAt), this.deps.now().getTime())).toISOString() };
   }
 
@@ -286,12 +287,16 @@ export class ChannelHub {
     this.clocks.set(provider, { ahead: askedAt - platformMs, at: this.deps.now().getTime() });
   }
 
-  /** 太久没对钟就问一次平台现在几点；问不到的接着用上次的。 */
+  /** 对过（问过）不到一分钟；钟往回调了也算过期。 */
+  private freshClock(at: number | undefined): boolean {
+    return at !== undefined && Math.abs(this.deps.now().getTime() - at) < CLOCK_FRESH_MS;
+  }
+
+  /** 太久没对钟就问一次平台现在几点。 */
   private async askClock(provider: ChannelProvider): Promise<void> {
     const now = this.deps.now().getTime();
-    const fresh = (at: number | undefined) => at !== undefined && Math.abs(now - at) < CLOCK_FRESH_MS;
     const adapter = this.adapters.get(provider);
-    if (!adapter?.clock || fresh(this.clocks.get(provider)?.at) || fresh(this.asked.get(provider))) return;
+    if (!adapter?.clock || this.freshClock(this.clocks.get(provider)?.at) || this.freshClock(this.asked.get(provider))) return;
     this.asked.set(provider, now);
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), CLOCK_WAIT_MS)));

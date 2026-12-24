@@ -1,4 +1,4 @@
-import { readdirSync, statfsSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** 除了要写的，另外还要空着这么多：迁移、-wal、别的程序同时也在写。 */
@@ -36,7 +36,7 @@ export function assertSpace(dir: string, bytes: number, free: (dir: string) => n
 
 /** 文件或整个文件夹多大；没有的算 0。 */
 export function sizeOf(path: string): number {
-  const stat = statSync(path, { throwIfNoEntry: false });
+  const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return 0;
   return stat.isDirectory() ? readdirSync(path).reduce((sum, name) => sum + sizeOf(join(path, name)), 0) : stat.size;
 }

@@ -350,6 +350,25 @@ describe('停止意图持久化（P4-21）', () => {
     expect(hostSays()).toHaveLength(count);
   });
 
+  it('他那句话还在处理时叫停了它建的任务、接着被强杀：任务不复活；那句话会重新处理一轮，任务板上写着已取消', async () => {
+    const repo = prepare();
+    await boot();
+    workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
+    main = s().store.coordinator.createMainSession(workspaceId, '主会话').record;
+    say('开发贪吃蛇');
+    const turn = await until(() => runtime.runs.find(isCoordinatorRun), (r) => r !== undefined, '协调助手开始');
+    const { taskId } = await tools(turn!)('propose_plan', { title: '贪吃蛇', goal: 'g', nodes: [{ key: 'd', role: 'developer', title: '开发', goal: '写代码' }] }) as { taskId: string };
+    say('结束这个任务');
+    await until(() => s().store.tasks.getTask(taskId)!.status, (st) => st === 'cancelled', '任务取消');
+    await kill(s());
+    await boot({ restart: { alive: false } });
+    await until(() => runtime.runs.length, (n) => n === 2, '那句话重新处理');
+    // 量到的现状（2026-12-24）：新的一轮只看得到任务板上这一行，不知道是他叫停的；计划要他确认才开工，所以不会自己派工
+    expect(runtime.runs[1]!.request.prompt).toMatch(/用户说：\n开发贪吃蛇[\s\S]*贪吃蛇（cancelled）/);
+    expect(s().store.tasks.getTask(taskId)!.status).toBe('cancelled');
+    expect(nodeRuns()).toHaveLength(0);
+  });
+
   it('执行器不响应中断：看门狗到点收尾，进程树结束后才说「已停止」；没有在跑的任务叫停只说一次', async () => {
     const repo = prepare();
     await boot();

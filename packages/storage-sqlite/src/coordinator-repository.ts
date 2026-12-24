@@ -125,7 +125,7 @@ const SQL = {
   dropStopped: `
     UPDATE wakes SET status = 'dropped', note = '任务已叫停', ended_at = ?
      WHERE status = 'running' AND trigger = 'task_event'
-       AND EXISTS (SELECT 1 FROM tasks t WHERE t.stop_requested_at IS NOT NULL AND t.id = substr(wakes.dedupe_key, -length(t.id)))
+       AND EXISTS (SELECT 1 FROM tasks t WHERE t.stop_requested_at IS NOT NULL AND wakes.dedupe_key LIKE 'evt:%:task:' || t.id)
     RETURNING ${COLUMNS.wake()}`,
   requeueRunning: `
     UPDATE wakes SET status = 'pending', note = ?, run_id = NULL WHERE status = 'running'

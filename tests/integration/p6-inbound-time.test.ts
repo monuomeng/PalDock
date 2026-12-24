@@ -40,8 +40,8 @@ const callerOf = (n: number): McpCaller | undefined => day.s.mcp.authenticate(ai
 const main = () => day.store.coordinator.getMainSession(day.store.channels.activeDirectConversations()[0]!.mainSessionId!)!;
 
 /** 协调助手这一轮里来了一个审批，它在手机的聊天里问他。 */
-async function asked(): Promise<{ approvalId: string; questionId: string }> {
-  day.phone.say('把依赖装上', 'first');
+async function asked(first = {}): Promise<{ approvalId: string; questionId: string }> {
+  day.phone.say('把依赖装上', 'first', first);
   await turn(1);
   const run = day.store.runs.latestRun(main().subtaskId)!;
   const approvalId = day.store.runs.requestApproval({ runId: run.id, kind: 'command', riskLevel: 'medium', summary: '装依赖', detail: 'pnpm install', cwd: day.dir, nativeRequestId: null, ttlMs: 20 * HOUR }).record.id;
@@ -182,12 +182,28 @@ describe('过后才收到的话按发的时候算', () => {
       return ref;
     };
     const q = await asked();
-    await day.minutes(1);
     day.phone.say('可以了', 'a', sent(Date.now() + 10 * 60_000));
     ai!.rounds[0]!.done();
     await turn(2);
     await decideWith(2, q);
     expect(status(q.approvalId)).not.toBe('pending');
+  });
+
+  it('对过钟以后平台问不到了、电脑的钟又往回调了：不拿旧的换算，问题之前发的批不了', async () => {
+    await start();
+    // 第一句带发送时刻：处理它之前对了一次钟
+    const q = await asked(sent(Date.now()));
+    const at = Date.parse(day.store.questions.get(q.questionId)!.createdAt);
+    // 平台比电脑快 10 分钟（电脑往回调了），从这里起问不到
+    day.phone.fast = null;
+    await day.minutes(20);
+    const asks = day.phone.clockAsked;
+    day.phone.say('可以，装吧', 'stale', sent(at - 60_000 + 10 * 60_000));
+    ai!.rounds[0]!.done();
+    expect((await turn(2)).request.prompt).toContain('分不清这条消息是问题之前还是之后发的');
+    expect(day.phone.clockAsked).toBeGreaterThan(asks);
+    await expect(decideWith(2, q)).rejects.toThrow('分不清');
+    expect(status(q.approvalId)).toBe('pending');
   });
 
   it('对过以后电脑的钟被往回调：作废重对，问题之前发的还是批不了', async () => {

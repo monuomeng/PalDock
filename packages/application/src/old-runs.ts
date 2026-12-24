@@ -76,6 +76,8 @@ export class OldRuns {
   private readonly settling = new Set<string>();
   /** 还没核实完，他就在那个对话里又发了话的。 */
   private readonly spoken = new Set<string>();
+  /** 说不清、按他新发的话接着做了的对话：回他的第一条前面带一行说明。 */
+  private readonly wentOn = new Set<string>();
   private stopped = false;
 
   constructor(private readonly deps: OldRunsDeps) {
@@ -139,7 +141,14 @@ export class OldRuns {
 
   private goOn(runId: string, lock: OldRunLock): void {
     this.deps.store.audit.append(`run:${runId}`, 'old_run.go_on', runId, oldRunText(lock));
+    const sessionId = this.deps.store.runs.getRun(runId)?.sessionId;
+    if (sessionId) this.wentOn.add(sessionId);
     this.release(runId, '你又发了话，接着做');
+  }
+
+  /** 这个对话是说不清上次退了没有、按他新发的话接着做的：回他时要先说的那一行；只给一次。 */
+  goOnNote(sessionId: string): string | undefined {
+    return this.wentOn.delete(sessionId) ? '说不清上次那一轮的执行器退了没有；你又发了话，就按你新发的接着做了。' : undefined;
   }
 
   private lock(runId: string, lock: Omit<OldRunLock, 'state' | 'since' | 'processes' | 'known' | 'why'> & Partial<OldRunLock>): void {
