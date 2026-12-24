@@ -15,7 +15,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       # CI 只跑离线测试：不下载 Electron 二进制，不访问真实模型和 IM
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -31,11 +31,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
+      # 下面几步前面失败了也接着跑，一次看全
       # 一条命令跑到一半强杀服务，看留下的进程认不认得出（P6-03）；假执行器，在临时目录里
       - run: node scripts/p6/old-executor-check.mjs
+        if: ${{ !cancelled() }}
       # 真改一次系统时区，看开着的进程认不认得到（P6-05）；会改整台机器的时区，所以排在用例后面，改完改回去
       - run: node scripts/p6/zone-check.mjs
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
       - run: node scripts/check-licenses.mjs
+        if: ${{ !cancelled() }}
       # 强杀、只读、文件被别的程序占着时，服务停得对不对、动没动数据（P6-01、P6-02、P6-03）；都在临时目录里。Windows 上还没跑过，先放最后，不挡别的
       - run: node scripts/p6/startup-check.mjs
+        if: ${{ !cancelled() }}

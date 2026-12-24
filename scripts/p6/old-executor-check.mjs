@@ -1,7 +1,9 @@
 /**
  * 一条命令跑到一半时强杀本地服务，看旧的执行器和命令还在不在、再打开以后 PalDock 怎么办（P6-03）。先要 pnpm build。
- *   node scripts/p6/old-executor-check.mjs                  假执行器，五种情形，约 1 分钟，不花额度；没达到预期退出码为 1
+ *   node scripts/p6/old-executor-check.mjs                  假执行器，五种情形，约 1 分钟（Windows 上一种一种跑，两三分钟），不花额度；没达到预期退出码为 1
  *   node scripts/p6/old-executor-check.mjs --real codex     真执行器跑一轮（花额度：一轮一个很短的任务），只量不判；claude 同
+ * Windows 上先量一件事：Node 不带 detached 起的子进程，父进程一没就被系统一起结束（libuv 把它们放进一个关了就全结束的作业对象）。
+ * 所以 PalDock 起的执行器在 Windows 上留不下来，「执行器自己不退」按都退了核对；它起的命令要带 detached 才摆得出「留下来」。
  *   加 --cli <路径> 指定命令行；加 --out <文件> 把结果另存一份
  * 都在新建的临时目录里做，跑完删掉；只结束这个脚本自己带起来的进程。重新打开的那一次一律用不干活的假执行器，不会再花额度。
  */
@@ -14,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const self = fileURLToPath(import.meta.url);
 const load = (path) => import(new URL(`../../${path}/dist/index.js`, import.meta.url).href);
+const windows = process.platform === 'win32';
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined);
 
 /** 每 200 毫秒往当前目录写一行：谁起的、自己的进程号、时刻。 */
@@ -81,8 +84,8 @@ function fakeCli(args) {
     const beat = ['-e', beatScript(120)];
     const quiet = { stdio: 'ignore', windowsHide: true };
     if (mode === 'eof') spawn(process.execPath, beat, quiet).unref();
-    // 命令是它直接起的，它退了命令还在
-    else if (mode === 'command') spawn(process.execPath, beat, quiet).unref();
+    // 命令是它直接起的，它退了命令还在（Windows 上不带 detached 会跟着它没）
+    else if (mode === 'command') spawn(process.execPath, beat, { ...quiet, detached: windows }).unref();
     // 中间隔了一层，那一层起完命令就退了：再也查不到是谁起的
     else if (mode === 'orphan') spawn(process.execPath, ['-e', `require('node:child_process').spawn(process.execPath, ${JSON.stringify(beat)}, { stdio: 'ignore', windowsHide: true, detached: true }).unref()`], quiet);
     else if (mode === 'stubborn') spawn(process.execPath, beat, quiet);
@@ -116,18 +119,47 @@ async function main() {
     : [
         { name: '管道一断就都退', kind: 'claude', mode: 'eof', expect: 'gone' },
         { name: '它直接起的命令还在，点「结束它们」', kind: 'claude', mode: 'command', expect: 'alive' },
-        { name: '执行器自己不退，点「结束它们」', kind: 'claude', mode: 'stubborn', expect: 'alive' },
+        windows
+          ? { name: '执行器自己不退', kind: 'claude', mode: 'stubborn', expect: 'gone', note: 'Windows 上服务一没，它起的执行器跟着没，按都退了核对' }
+          : { name: '执行器自己不退，点「结束它们」', kind: 'claude', mode: 'stubborn', expect: 'alive' },
         { name: '隔了一层的命令还在，点「我看过了」', kind: 'claude', mode: 'orphan', expect: 'unclear' },
         { name: '正常退出 PalDock', kind: 'claude', mode: 'stubborn', graceful: true, expect: 'none' },
       ];
   let failed = 0;
-  // 各在各的目录里，一起跑
-  for (const { seen, problems, name } of await Promise.all(cases.map(one))) {
-    say({ case: name, ...seen, problems });
+  const report = ({ name, seen, problems, expect, note }) => {
+    say({ case: name, expect, note, ...seen, problems });
     if (problems.length > 0) failed++;
-  }
+  };
+  if (!real) report(await orphanFact());
+  // 各在各的目录里，一起跑。Windows 上父进程不在了的会算「说不清」，一起跑会互相看到对方留下的，一种一种来
+  const each = async (c) => ({ ...c, ...(await one(c)) });
+  if (windows) for (const c of cases) report(await each(c));
+  else for (const result of await Promise.all(cases.map(each))) report(result);
   say(real ? '量完了' : failed ? `${failed} 种没达到预期` : '都达到预期');
   process.exitCode = failed && !real ? 1 : 0;
+}
+
+/** 父进程被强杀以后，它起的两个子进程（一个带 detached、一个不带）还在不在。摆法靠的就是这一条，变了要先知道。 */
+async function orphanFact() {
+  const { listProcesses } = await load('packages/platform');
+  const parent = spawn(process.execPath, ['-e', `const { spawn } = require('node:child_process');
+    const start = (detached) => { const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true, detached }); return new Promise((r) => c.once('spawn', () => r(c.pid))); };
+    Promise.all([start(false), start(true)]).then((pids) => console.log(JSON.stringify(pids))); setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  const [plain, detached] = JSON.parse(await new Promise((r) => parent.stdout.once('data', (d) => r(String(d)))));
+  const seen = async () => {
+    const list = await listProcesses(20_000);
+    if (!list.ok) throw new Error(`列不出进程：${list.detail}`);
+    // 退了还没被收走的不算在；进程号给了别人的话父进程号对不上，macOS、Linux 上没了父亲的归 1 号
+    return [plain, detached].map((pid) => list.processes.some((p) => p.pid === pid));
+  };
+  const before = await seen();
+  parent.kill('SIGKILL');
+  await sleep(3_000);
+  const after = await seen();
+  for (const [i, pid] of [plain, detached].entries()) if (after[i]) try { process.kill(pid, 'SIGKILL'); } catch {}
+  const expect = [!windows, true];
+  const ok = before.every(Boolean) && after.every((left, i) => left === expect[i]);
+  return { name: '父进程被强杀，子进程留不留', expect: { plainLeft: expect[0], detachedLeft: expect[1] }, seen: { before: before.every(Boolean), plainLeft: after[0], detachedLeft: after[1] }, problems: ok ? [] : ['和摆法靠的那条不一样，下面几种的结果先别信'] };
 }
 
 /** 摆一个只有一步的任务，跑到命令开始写以后强杀服务，再打开看。 */
