@@ -72,6 +72,35 @@ async function uninstall(dir) {
   return until(() => !existsSync(dir), 120_000);
 }
 
+/**
+ * 替人点窗口（Windows 的界面自动化）：卸载向导一路点「下一步」（按钮编号都是 1），PalDock 问数据的框按 answers 依次点。
+ * 进程没了或到时间为止，返回点过的和框里写的。
+ */
+function click(pid, answers, seconds = 150) {
+  return json(`& {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $A = [Windows.Automation.AutomationElement]; $T = [Windows.Automation.TreeScope]; $any = [Windows.Automation.Condition]::TrueCondition
+    $answers = [Collections.Queue]@(${answers.map(quoted).join(', ')}); $end = (Get-Date).AddSeconds(${seconds})
+    function Press($b) { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    $alive = { (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) -or (Get-Process | ? { $_.Name -in 'Un_A', 'Au_', 'Un' }) }
+    while ((& $alive) -and (Get-Date) -lt $end) {
+      Start-Sleep -Milliseconds 700
+      foreach ($w in $A::RootElement.FindAll($T::Children, $any)) { try {
+        $owner = (Get-Process -Id $w.Current.ProcessId).Name
+        $buttons = $w.FindAll($T::Descendants, (New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, [Windows.Automation.ControlType]::Button)))
+        if ($owner -eq 'PalDock' -and $w.Current.Name -eq '卸载 PalDock' -and $answers.Count) {
+          $b = $buttons | ? { $_.Current.Name -eq $answers.Peek() } | Select-Object -First 1
+          if ($b) { ($w.FindAll($T::Descendants, $any) | ? { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Text' } | % { $_.Current.Name }) -join ' / '; Press $b; '点了：' + $answers.Dequeue(); Start-Sleep 1 }
+        } elseif ($owner -in 'Un_A', 'Au_', 'Un') {
+          $b = $buttons | ? { $_.Current.AutomationId -eq '1' -and $_.Current.IsEnabled } | Select-Object -First 1
+          if ($b) { '向导：' + $b.Current.Name; Press $b; Start-Sleep 1 }
+        }
+      } catch { } }
+    }
+    if ($answers.Count) { '没等到：' + $answers.Peek() }
+  }`);
+}
+
 /** 目录里每个文件的位置、大小、修改时间：前后一样就是没动过。 */
 const prints = (dir) =>
   readdirSync(dir, { recursive: true })
@@ -144,14 +173,19 @@ function desk() {
   return self;
 }
 
-/** 建一个做完的任务。 */
-async function finishTask(d, goal) {
+/** 建一个任务，跑到等你看结果。 */
+async function reviewable(d, goal) {
   const { task } = await d.value('task.create', { rootPath: d.repo, goal, idempotencyKey: `install-${d.exe ?? 'dev'}-${goal}`.slice(-60) });
   const now = () => d.value('task.get', { taskId: task.id });
   if (!(await until(async () => (await now()).subtask.status === 'review', 90_000))) throw new Error(`任务没做完：${(await now()).subtask.status}`);
-  const { subtask } = await now();
+  return now();
+}
+
+/** 建一个做完的任务。 */
+async function finishTask(d, goal) {
+  const { task, subtask } = await reviewable(d, goal);
   await d.value('review.decide', { subtaskId: subtask.id, expectedVersion: subtask.version, decision: 'accept' });
-  return (await now()).task.status;
+  return (await d.value('task.get', { taskId: task.id })).task.status;
 }
 
 /** 起一个长任务，等它开始跑，返回包装和命令的进程号。长任务只能由计划里的步骤启动。 */
@@ -291,6 +325,36 @@ const cases = {
     check(content(d.dataRoot).check === 'ok', '数据库检查没过');
     check(existsSync(join(d.env.PALDOCK_USER_DATA, 'desktop-settings.json')), '桌面设置没了');
     seen.数据文件 = before.length;
+  },
+
+  async 卸载时问数据(d, check, seen) {
+    if (!windows) return;
+    const dir = await fresh(d, check);
+    await d.open(dir);
+    await finishTask(d, '写一个改动');
+    await reviewable(d, '写另一个改动，先不收');
+    await d.quit();
+    const mine = join(d.dataRoot, 'personal', '我的笔记.md');
+    writeFileSync(mine, '自己放的');
+    const all = () => JSON.stringify([prints(d.dataRoot), prints(d.env.PALDOCK_USER_DATA).filter((line) => /json /.test(line))]);
+    const before = all();
+    for (const answers of [['留着'], ['一起删…', '不删了']]) {
+      const asker = spawn(join(dir, 'PalDock.exe'), ['--uninstall-data'], { env: d.env, stdio: 'ignore' });
+      const said = click(asker.pid, answers, 60);
+      check(!said.some((line) => line.startsWith('没等到')), `框没点成：${said.join(' | ')}`);
+      const quit = await until(() => asker.exitCode !== null, 10_000);
+      check(quit, `点完「${answers.at(-1)}」没退出`);
+      if (!quit) asker.kill();
+      check(all() === before, `点了「${answers.at(-1)}」，数据变了`);
+    }
+    // 真的像他那样点着卸载：不带 /S。卸载程序会把自己拷到临时目录再跑，换了进程，所以按名字等
+    const wizard = spawn(join(dir, 'Uninstall PalDock.exe'), [], { env: d.env, stdio: 'ignore' });
+    seen.点过 = click(wizard.pid, ['一起删…', '删掉，找不回来']);
+    check(await until(() => !existsSync(dir), 30_000), '安装目录还在');
+    check(!existsSync(join(d.dataRoot, 'paldock.db')) && !existsSync(d.env.PALDOCK_USER_DATA), '说了删，数据库或桌面设置还在');
+    seen.留下 = existsSync(d.dataRoot) ? readdirSync(d.dataRoot, { recursive: true }).map(String).filter((name) => !/[\\/]\.git/.test(name)).slice(0, 20) : [];
+    check(existsSync(mine), '个人空间里自己放的文件没了');
+    check(seen.留下.some((name) => name.endsWith('mock-change.txt')), '没提交的改动没了');
   },
 
   async 中文带空格的目录(d, check, seen) {

@@ -283,7 +283,7 @@ async function ignoreRoots(worktree: string, files: readonly string[]): Promise<
 }
 
 /** 一个工作树现在的被忽略文件（展开后，带链接和每个文件最浅的被忽略上级目录）。 */
-async function ignoredNow(path: string, statusOut: string): Promise<IgnoredSet> {
+export async function ignoredNow(path: string, statusOut: string): Promise<IgnoredSet> {
   const expanded = expandIgnored(path, parseStatus(statusOut).ignored);
   return { ...expanded, roots: expanded.truncated ? {} : await ignoreRoots(path, expanded.files) };
 }

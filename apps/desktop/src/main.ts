@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
 import { beforeRestoreName, COMMAND_NAMES, ErrorCode, type CommandName, type DataRepair, type EphemeralEvent, type FocusView, type PersistentEvent, type RendererResult } from '@paldock/contracts';
 import { P2_DEFAULTS } from '@paldock/domain';
-import { dailyLog, IpcClient, LOCK_FILE, NOT_SENT, watchTimeZone } from '@paldock/platform';
+import { dailyLog, deleteCredential, IpcClient, LOCK_FILE, NOT_SENT, watchTimeZone } from '@paldock/platform';
 import { APP_ORIGIN, registerAppScheme, serveRenderer } from './app-protocol.js';
 import { openedHere, readBootstrap, writeBootstrap } from './bootstrap.js';
 import { listBackups, restoreDialog, restoreState } from './backups.js';
@@ -25,6 +25,7 @@ import { applyPetChange, CRASH_REBUILDS, PetChange, recordCrash, type PetSetting
 import { AppTray, focusMenuItem } from './tray.js';
 import { surfaceRecorder, testSwitches } from './test-switches.js';
 import { httpsUrl, revealable } from './links.js';
+import { offerDataRemoval, UNINSTALL_DATA_ARG, UNINSTALL_PROFILE } from './uninstall-data.js';
 import { zip } from './zip.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -40,6 +41,9 @@ const RENDERER_COMMANDS = new Set<string>(COMMAND_NAMES);
 registerAppScheme();
 // 测试与开发用：独立的 userData（单实例锁、bootstrap.json 都在这里），不和本机已安装的 PalDock 冲突
 if (process.env.PALDOCK_USER_DATA) app.setPath('userData', process.env.PALDOCK_USER_DATA);
+/** 卸载程序带着来问数据的（P6-08）：自己换一个临时的 userData，真的那一份才删得掉。 */
+const uninstalling = process.argv.includes(UNINSTALL_DATA_ARG) ? app.getPath('userData') : undefined;
+if (uninstalling) app.setPath('userData', join(app.getPath('temp'), UNINSTALL_PROFILE));
 
 let window: BrowserWindow | undefined;
 let host: ServiceHost | undefined;
@@ -877,7 +881,17 @@ function startSurfaces(): void {
 /** 只用来收 session-end 的窗口；拿着引用，不让它被回收。 */
 let sessionWatcher: BaseWindow | undefined;
 
+/** 卸载时问数据留着还是一起删。没选过数据目录、目录不在的，没什么可问。 */
+async function askAboutData(userData: string): Promise<void> {
+  await app.whenReady();
+  const root = fixedRoot ?? readBootstrap(join(userData, 'bootstrap.json'))?.dataRoot;
+  if (!root || !existsSync(root)) return;
+  const { credentialNames, removeData, surveyData } = await import('@paldock/local-service/dist/remove-data.js');
+  await offerDataRemoval(root, userData, { ask: (question) => dialog.showMessageBoxSync(question), survey: surveyData, credentialNames, remove: removeData, forget: deleteCredential });
+}
+
 async function boot(): Promise<void> {
+  if (uninstalling) return askAboutData(uninstalling).catch((error: unknown) => desktopLog(`uninstall data: ${stack(error)}`)).finally(() => app.exit(0));
   // 带着 --quit-for-install 起的只负责传话：有开着的，它那边会收到；没有就直接退，不打开数据
   if (!app.requestSingleInstanceLock() || process.argv.includes(QUIT_FOR_INSTALL_ARG)) return app.quit();
   app.on('second-instance', (_event, argv) => (argv.includes(QUIT_FOR_INSTALL_ARG) ? quitFor(INSTALLER_QUIT) : showWindow()));

@@ -72,7 +72,7 @@ export { MIGRATIONS, migrate, type MigrateResult, type Migration } from './migra
 export { ACTIVE_RUN_STATUSES, interruptActiveWork } from './recovery.js';
 export type { RunRepository } from './run-repository.js';
 export type { TaskRepository } from './task-repository.js';
-export { asDamage, DataDamagedError, DataMissingError, DataReadOnlyError, isDamage } from './open-check.js';
+export { asDamage, DataDamagedError, DataMissingError, DataReadOnlyError, isDamage, peek } from './open-check.js';
 export { repairData, RepairFailedError } from './repair.js';
 export { brokenLinksIn, memoryAfterRestore, restoreBackup, RestoreJournalError, restoreOpened, restoreUndone, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults } from './file-restore.js';
 export { freeBytes } from './disk-space.js';

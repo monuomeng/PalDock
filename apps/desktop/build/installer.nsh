@@ -84,10 +84,19 @@
   WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" "${PALDOCK_QUIT_VALUE}" "1"
 !macroend
 
-; Uninstall: remove the "start at login" Run entry written by Electron setLoginItemSettings (name = PalDock).
-; Not when a newer version is being installed over this one
+; Uninstall, not when a newer version is being installed over this one:
+; - remove the "start at login" Run entry written by Electron setLoginItemSettings (name = PalDock)
+; - when he runs it himself, PalDock asks whether the data stays (default) or goes too, and deletes it itself. Silent: never asked, never deleted
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "PalDock"
+    ${ifNot} ${Silent}
+      SetDetailsPrint textonly
+      DetailPrint "正在看你的数据有多少……"
+      SetDetailsPrint none
+      ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --uninstall-data'
+      !insertmacro paldockWaitClosed "$INSTDIR" 0
+      RMDir /r "$TEMP\paldock-uninstall"
+    ${endIf}
   ${endIf}
 !macroend
