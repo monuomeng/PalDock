@@ -60,6 +60,8 @@ export async function restoreBackup(dataRoot: string, { backup, stamp, broken }:
       cpSync(from, join(staging, to), { recursive: true });
     }
     const brokenLinks = checkStaged(join(staging, 'paldock.db'));
+    // 都落了盘才开始换：不然刚换完就断电，记录写着换好了，产物和记忆却是空的
+    flushAll(staging);
     const fresh = parts.map((p) => p.to);
     // 上一次换进来的还没打开过：他原来的数据是更早换下来的那份，不是这次要换下来的
     const last = unopenedRestore(dataRoot);
@@ -271,8 +273,22 @@ function writeJournal(path: string, journal: Journal): void {
   renameSync(`${path}.tmp`, path);
 }
 
+/** 文件夹里每个文件都落盘。Windows 上只读的文件打不开来落盘，跳过：不能为这个恢复不了。 */
+function flushAll(path: string): void {
+  if (lstatSync(path).isDirectory()) {
+    for (const name of readdirSync(path)) flushAll(join(path, name));
+    return;
+  }
+  try {
+    flush(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+  }
+}
+
 function flush(file: string): void {
-  const fd = openSync(file, 'r+');
+  // Windows 上能写才让落盘，别的系统只读也行
+  const fd = openSync(file, process.platform === 'win32' ? 'r+' : 'r');
   try {
     fsyncSync(fd);
   } finally {
