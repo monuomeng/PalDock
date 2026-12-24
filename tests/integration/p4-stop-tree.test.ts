@@ -5,7 +5,7 @@
  * 停止意图已落库、快照未落库时重启，以及快照已落库、C 还活着时重启：都不续做，恢复程序不结束 C。
  */
 import { spawn, type ChildProcessWithoutNullStreams, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -194,7 +194,15 @@ async function sameStillThere(pid: number): Promise<boolean> {
 async function startTree(service: Service, runtime: ProcessRuntime, info: string) {
   const { task } = await service.tasks.createTask({ rootPath: repo, goal: '起一个长跑服务', checkConfirmed: false, idempotencyKey: `k-${Math.random()}` });
   const runId = await until(() => runtime.started[0]?.request.runId, (id) => id !== undefined, '执行器 A 起来');
-  const c = await until(() => (existsSync(info) ? (JSON.parse(readFileSync(info, 'utf8')) as { pid: number; port: number; b: number }) : undefined), (x) => x !== undefined, 'C 在监听');
+  const readInfo = (): { pid: number; port: number; b: number } | undefined => {
+    // 文件可能刚建好、还没写完：读不懂就当还没写好，接着等
+    try {
+      return JSON.parse(readFileSync(info, 'utf8')) as { pid: number; port: number; b: number };
+    } catch {
+      return undefined;
+    }
+  };
+  const c = await until(readInfo, (x) => x !== undefined, 'C 在监听');
   spawned.add(c.pid).add(c.b);
   // 起来时记下身份，收尾按身份清理
   const list = await realProcessOps.list(30_000);
