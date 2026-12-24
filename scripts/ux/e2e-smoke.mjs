@@ -409,8 +409,14 @@ try {
   await screenshot('tasks');
   // 有没过的检查时整轮结束前再拍一张，名字写明是结束时拍的，和没过那一刻的图（fail-NN-at-check）分开
   if (results.some((r) => !r.pass)) await screenshot('end-of-run');
-  await closeMainWindow();
-  await Promise.race([app.exited, sleep(40_000)]);
+  // ---- 安装程序要它退出（P6-08）：再起一次只负责传话，开着的那个照平常退出；没有开着的，起来就退，不碰数据 ----
+  const asker = launch({ debug: false, args: ['--quit-for-install'] });
+  const asked = await Promise.race([Promise.all([asker.exited, app.exited]), sleep(40_000).then(() => 'timeout')]);
+  const quits = readdirSync(logDir).filter((name) => name.startsWith('desktop-')).map((name) => readFileSync(join(logDir, name), 'utf8')).join('');
+  await check('安装程序请它退出时正常收尾', asked !== 'timeout' && quits.includes('quit: installer') && !readdirSync(dataRoot).includes('paldock.lock'), JSON.stringify(asked));
+  const startsBefore = serviceStarts().starts.length;
+  const alone = await Promise.race([launch({ debug: false, args: ['--quit-for-install'] }).exited, sleep(15_000).then(() => 'timeout')]);
+  await check('没有开着的时候带着它起，直接就退', alone !== 'timeout' && serviceStarts().starts.length === startsBefore, JSON.stringify(alone));
 } catch (error) {
   // 先截图再退出
   await screenshot('error');

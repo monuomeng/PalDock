@@ -12,7 +12,7 @@ import { openedHere, readBootstrap, writeBootstrap } from './bootstrap.js';
 import { listBackups, restoreDialog, restoreState } from './backups.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { diagnosticEntries, readLogs, type DiagnosticEntry } from './diagnostic-bundle.js';
-import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, onWindowClose, PAGE_RELOADS, pageCrashDialog, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
+import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, loginItemRepair, onWindowClose, PAGE_RELOADS, pageCrashDialog, QUIT_FOR_INSTALL_ARG, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence, type Presence } from './presence.js';
@@ -77,6 +77,7 @@ let pet: PetWindow | undefined;
 let quitting = false;
 /** 为什么退出（正常退出时写进 desktop 日志，查「它怎么没了」用）：第一个原因算数；没记上的是系统信号之类，写 other。 */
 let quitReason: string | null = null;
+const INSTALLER_QUIT = 'installer';
 function quitFor(reason: string): void {
   quitReason ??= reason;
   app.quit();
@@ -90,6 +91,15 @@ function setLifecycle(mode: LifecycleMode): void {
   // 开发版（没打包）不写登录项，免得把 electron.exe 加进开机启动
   if (app.isPackaged) app.setLoginItemSettings(loginItemFor(mode));
   tray?.rebuildMenu();
+}
+
+/** 装新版、换安装目录以后，开机启动那一项补回来（只有 Windows 会丢）。 */
+function repairLoginItem(): void {
+  if (!app.isPackaged || process.platform !== 'win32') return;
+  const item = loginItemRepair(settings.lifecycle, app.getLoginItemSettings().launchItems ?? [], process.execPath);
+  if (!item) return;
+  app.setLoginItemSettings(item);
+  desktopLog('login item written again');
 }
 
 /** 改桌宠设置（设置页、右键菜单、托盘、拖动）：存下来，立即套用。 */
@@ -868,8 +878,9 @@ function startSurfaces(): void {
 let sessionWatcher: BaseWindow | undefined;
 
 async function boot(): Promise<void> {
-  if (!app.requestSingleInstanceLock()) return app.quit();
-  app.on('second-instance', () => showWindow());
+  // 带着 --quit-for-install 起的只负责传话：有开着的，它那边会收到；没有就直接退，不打开数据
+  if (!app.requestSingleInstanceLock() || process.argv.includes(QUIT_FOR_INSTALL_ARG)) return app.quit();
+  app.on('second-instance', (_event, argv) => (argv.includes(QUIT_FOR_INSTALL_ARG) ? quitFor(INSTALLER_QUIT) : showWindow()));
   await app.whenReady();
 
   const place = await resolveDataRoot();
@@ -885,6 +896,7 @@ async function boot(): Promise<void> {
   // 开机自动启动时一个窗口都没有，收不到 session-end：留一个不显示的
   if (process.platform === 'win32') watchSessionEnd((sessionWatcher = new BaseWindow({ show: false, skipTaskbar: true })));
   startData(place);
+  repairLoginItem();
   if (process.env.PALDOCK_DIAGNOSTICS === '1') startPowerDiagnostics(() => dataRoot!);
   watchTimeZone((from, to) => desktopLog(`time zone changed: ${from} → ${to}`));
   watchPresence(powerMonitor, P2_DEFAULTS.idleThresholdSeconds, (next) => {
@@ -911,7 +923,7 @@ async function boot(): Promise<void> {
     if (stopping) return;
     // 有长任务在跑（AU-14）：先问「等它跑完 / 现在停掉」；选等就不退出，留在托盘
     // 测试时不弹框，照常停
-    const ask = tests.hidden ? undefined : jobQuitDialog(runningJobs);
+    const ask = tests.hidden ? undefined : jobQuitDialog(runningJobs, quitReason === INSTALLER_QUIT);
     if (ask) surfaced('quit-dialog');
     if (ask && dialog.showMessageBoxSync(ask) === 0) {
       quitting = false;

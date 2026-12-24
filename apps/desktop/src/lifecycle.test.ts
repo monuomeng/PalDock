@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_PET } from './pet.js';
-import { DEFAULT_DESKTOP_SETTINGS, jobQuitDialog, loadDesktopSettings, loginItemFor, onWindowClose, saveDesktopSettings, startsHidden, trayStateOf, trayTooltip } from './lifecycle.js';
+import { DEFAULT_DESKTOP_SETTINGS, jobQuitDialog, loadDesktopSettings, loginItemFor, loginItemRepair, onWindowClose, saveDesktopSettings, startsHidden, trayStateOf, trayTooltip } from './lifecycle.js';
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -54,7 +54,21 @@ describe('生命周期模式（P4-01）', () => {
 describe('退出时有长任务在跑（AU-14）', () => {
   it('没有在跑的不问；有的先问「等它跑完 / 现在停掉」，按 Esc 等于等它跑完', () => {
     expect(jobQuitDialog(0)).toBeUndefined();
+    expect(jobQuitDialog(2)!.detail).toContain('先留在托盘里');
+    expect(jobQuitDialog(2, true)!.detail).toContain('这次先别装');
     expect(jobQuitDialog(2)).toMatchObject({ message: '还有 2 个长任务在跑', buttons: ['等它跑完', '现在停掉并退出'], defaultId: 0, cancelId: 0 });
+  });
+
+  it('设了开机启动，系统里那一项没了或指着旧目录就补；对的、没设的不动', () => {
+    const exe = 'D:\\software\\PalDock\\PalDock.exe';
+    const mine = { name: 'PalDock', path: exe.toLowerCase(), enabled: true };
+    expect(loginItemRepair('login', [], exe)).toEqual({ openAtLogin: true, name: 'PalDock', args: ['--background'], enabled: true });
+    expect(loginItemRepair('login', [{ ...mine, name: '别的' }], exe)).toBeDefined();
+    expect(loginItemRepair('login', [mine], exe)).toBeUndefined();
+    // 在任务管理器里关掉过：路径对就不碰；换了目录要改路径，但还是关着
+    expect(loginItemRepair('login', [{ ...mine, enabled: false }], exe)).toBeUndefined();
+    expect(loginItemRepair('login', [{ ...mine, path: 'C:\\old\\PalDock.exe', enabled: false }], exe)).toMatchObject({ enabled: false });
+    expect(loginItemRepair('tray', [], exe)).toBeUndefined();
   });
 
   it('长任务运行时不让电脑睡眠：默认开，坏值回到默认', () => {

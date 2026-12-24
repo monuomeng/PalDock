@@ -13,7 +13,7 @@ const appDir = join(root, 'apps', 'desktop');
  * （例如 PalDock.app/Contents/MacOS/PalDock），不再带 appDir。只给测试脚本用，产品代码不认这个变量。
  */
 const packaged = process.env.PALDOCK_APP_EXECUTABLE;
-const electron = packaged ?? createRequire(join(appDir, 'package.json'))('electron');
+const devElectron = () => createRequire(join(appDir, 'package.json'))('electron');
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -44,19 +44,19 @@ export function harness({ prefix, dataRoot, env: extra = {} }) {
   };
 
   /**
-   * 起 Electron，args 是另外带的启动参数；debug 为 false 时不开调试端口（第二个实例），也不开主进程调试端口。
+   * 起 Electron，args 是另外带的启动参数，exe 是另外指定的打包版（装好的那一份）；debug 为 false 时不开调试端口（第二个实例），也不开主进程调试端口。
    * 输出收在 child.output，退出结果在 child.exited。
    * 调试端口都写 0 由系统分配（不自己挑：他电脑上随机挑的端口撞上过别的程序占着的出站端口，devtools 起不来）：
    * 渲染页的端口从 userData 里的 DevToolsActivePort 读，主进程 --inspect 的端口从输出里「Debugger listening on」那行读。
    */
-  function launch({ debug = true, args: more = [] } = {}) {
+  function launch({ debug = true, args: more = [], exe = packaged } = {}) {
     // 以 root 跑（容器里）时 Chromium 要求关掉沙箱；平常不加
     // 窗口被遮住、最小化时 Chromium 会降频、不画帧，测量和冒烟都会等不到（只在脚本里加，不改产品）
     const keepAwake = ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-features=CalculateNativeWinOcclusion'];
     // 上一次启动留下的端口文件先删掉，免得读到旧端口
     if (debug) rmSync(join(userData, 'DevToolsActivePort'), { force: true });
-    const args = [...(packaged ? [] : [appDir]), ...keepAwake, ...(debug ? ['--remote-debugging-port=0', '--inspect=0'] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), ...more];
-    const child = spawn(electron, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const args = [...(exe ? [] : [appDir]), ...keepAwake, ...(debug ? ['--remote-debugging-port=0', '--inspect=0'] : []), ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), ...more];
+    const child = spawn(exe ?? devElectron(), args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     if (debug) current = child;
     child.output = '';
     child.stdout.on('data', (d) => (child.output += d));

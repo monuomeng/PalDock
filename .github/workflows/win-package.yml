@@ -11,6 +11,57 @@ permissions:
   contents: read
 
 jobs:
+  # 安装包从头走一遍（P6-08，scripts/p6/install-check.mjs）：装 0.5.0-p5.8 → 建数据 → 升上来 → 核对，开着时装，有长任务时装，卸载，别的目录和盘。
+  # 旧版安装包在这里从它自己的提交现打，不从他电脑上拿。会真的装和卸载，只动这台一次性的机器。和下面那个分开跑，不占它的 40 分钟。
+  win-install:
+    if: contains(github.event.head_commit.message, '[win-pack]')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: new
+      - name: 旧版的源码（0.5.0-p5.8）
+        uses: actions/checkout@v5
+        with:
+          path: old
+          ref: 11dd537f5dcbdeddffe0fb0f0b6e9d214b3220ae
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: new/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: new/pnpm-lock.yaml
+      - name: 打两个安装包
+        run: |
+          mkdir -p win-out
+          for at in old new; do
+            (
+              cd $at
+              pnpm install --frozen-lockfile
+              pnpm build
+              node scripts/memory/fetch-runtime.mjs --out .cache/memory-runtime
+              node scripts/memory/assemble-runtime.mjs --out .cache/memory-runtime
+              cd apps/desktop
+              pnpm exec electron-builder --win nsis --x64 --publish never -c.electronDist= -c.directories.output=../../../$at-setup
+            ) 2>&1 | tee win-out/build-$at.log
+          done
+          ls -la old-setup/*.exe new-setup/*.exe | tee win-out/size.txt
+      - name: 装、升级、卸载走一遍
+        run: node new/scripts/p6/install-check.mjs --old old-setup/PalDock-Setup-*.exe --new new-setup/PalDock-Setup-*.exe --out win-out 2>&1 | tee win-out/install-check.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PalDock-win-install-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: win-out/
+
   win-package:
     if: contains(github.event.head_commit.message, '[win-pack]')
     runs-on: windows-latest

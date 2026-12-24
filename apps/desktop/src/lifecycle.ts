@@ -39,15 +39,23 @@ export function saveDesktopSettings(path: string, settings: DesktopSettings): vo
 }
 
 /**
- * 退出时有长任务在跑（AU-14）：先问你「等它跑完 / 现在停掉」，不默默停。返回对话框内容；没有在跑的不问。
- * 按钮 0 是「等它跑完」（不退出），也是按 Esc 时的选择。
+ * 安装、卸载程序要 PalDock 先退出（P6-08，build/installer.nsh）：再起一次 PalDock.exe 带上它，正开着的那个就走平常的退出。
+ * 没有开着的时候带着它起，什么都不做就退。
  */
-export function jobQuitDialog(running: number): { title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0 } | undefined {
+export const QUIT_FOR_INSTALL_ARG = '--quit-for-install';
+
+/**
+ * 退出时有长任务在跑（AU-14）：先问你「等它跑完 / 现在停掉」，不默默停。返回对话框内容；没有在跑的不问。
+ * 按钮 0 是「等它跑完」（不退出），也是按 Esc 时的选择。forInstall：是安装或卸载程序要它退出的。
+ */
+export function jobQuitDialog(running: number, forInstall = false): { title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0 } | undefined {
   if (running === 0) return undefined;
   return {
     title: 'PalDock',
     message: `还有 ${running} 个长任务在跑`,
-    detail: '现在退出会停掉它们，没跑完的记为未达成；下次打开 PalDock 不会自动重新启动。等它跑完再退出的话，PalDock 先留在托盘里。',
+    detail:
+      '现在退出会停掉它们，没跑完的记为未达成；下次打开 PalDock 不会自动重新启动。' +
+      (forInstall ? '安装或卸载要先退出 PalDock；等它跑完的话，这次先别装，跑完再来。' : '等它跑完再退出的话，PalDock 先留在托盘里。'),
     buttons: ['等它跑完', '现在停掉并退出'],
     defaultId: 0,
     cancelId: 0,
@@ -82,6 +90,17 @@ export function onWindowClose(settings: Pick<DesktopSettings, 'lifecycle' | 'clo
 /** 系统登录项：只在「开机启动」时打开；换成别的模式时关掉，卸载时由安装包删掉同名项。 */
 export function loginItemFor(mode: LifecycleMode): { openAtLogin: boolean; name: string; args: string[] } {
   return { openAtLogin: mode === 'login', name: LOGIN_ITEM_NAME, args: [BACKGROUND_ARG] };
+}
+
+/**
+ * 设了开机启动，系统里那一项却没有，或者指着别的地方（装新版时老的卸载程序会删掉它，换了安装目录它还指着旧的）：返回该写的，已经对就不写。
+ * 你在任务管理器里关掉过的照旧关着。items 是系统里现在的登录项（只有 Windows 给）。
+ */
+export function loginItemRepair(mode: LifecycleMode, items: readonly { name: string; path: string; enabled: boolean }[], exe: string) {
+  if (mode !== 'login') return undefined;
+  const mine = items.find((item) => item.name === LOGIN_ITEM_NAME);
+  if (mine && mine.path.toLowerCase() === exe.toLowerCase()) return undefined;
+  return { ...loginItemFor(mode), enabled: mine?.enabled ?? true };
 }
 
 /** 登录后由系统启动、带 --background 时不开窗口，只进托盘。 */

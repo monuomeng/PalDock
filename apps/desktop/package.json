@@ -20,7 +20,7 @@
     "electron": "45.8.2",
     "electron-builder": "26.18.0"
   },
-  "description": "PalDock 开发预览",
+  "description": "PalDock",
   "author": "PalDock",
   "build": {
     "appId": "dev.paldock.desktop",
@@ -36,6 +36,7 @@
     ],
     "asar": true,
     "win": {
+      "icon": "build/paldock.ico",
       "target": [
         "nsis"
       ],
