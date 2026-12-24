@@ -333,6 +333,7 @@ const LIST_EVENTS = new Set<PersistentEvent['type']>([
   'data.restored',
   'data.restore_seen',
   'data.held_changed',
+  'data.memory_checked',
   'run.old_checked',
   'task.created',
   'task.status_changed',

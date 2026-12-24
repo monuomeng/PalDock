@@ -8,7 +8,7 @@ import { PREFERENCE_KINDS, PREFERENCE_SCOPES, PREFERENCE_STATUSES } from './pref
 import { MEMORY_STATUSES } from './memory.js';
 import { BRIEF_KINDS } from './briefs.js';
 import { MENTION_STATUSES } from './mentions.js';
-import { RestoreSummary } from './restore.js';
+import { MemoryChecked, RestoreSummary } from './restore.js';
 import { REQUIREMENT_REVIEW_STEPS } from './records.js';
 import { ChannelAccountStatus, ChannelProvider, ChannelState, InboundRejection } from './channels.js';
 import {
@@ -210,6 +210,8 @@ export const PersistentEventBody = z.discriminatedUnion('type', [
   }),
   /** 数据换成了另一份（从备份恢复），这些没有自动接着做（P6-02）；聚合 ID 固定为 data。 */
   z.object({ type: z.literal('data.restored'), payload: RestoreSummary }),
+  /** 恢复以后，一个项目的记忆和记忆文件对完了（P6-02）；聚合 ID 固定为 data。 */
+  z.object({ type: z.literal('data.memory_checked'), payload: MemoryChecked }),
   /** 他在那张卡上点了「知道了」；seq 是 data.restored 的事件号，聚合 ID 固定为 data。 */
   z.object({ type: z.literal('data.restore_seen'), payload: z.object({ seq: z.number().int().positive() }) }),
   /** 恢复数据以前发的话又投来、没有照做，或者他处理了一句；waiting 是还有几句等他点，聚合 ID 固定为 data。 */

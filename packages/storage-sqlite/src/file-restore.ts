@@ -1,10 +1,10 @@
 import { closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
-import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED, UnopenedRestore } from '@paldock/contracts';
+import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED, UnopenedRestore, type MemoryAfterRestore, type MemoryTombstone } from '@paldock/contracts';
 import { matchesManifest, MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
 import { assertSpace, sizeOf } from './disk-space.js';
 import { MIGRATIONS } from './migrations/index.js';
-import { assertSound, brokenLinks, DataDamagedError } from './open-check.js';
+import { assertSound, brokenLinks, DataDamagedError, peek } from './open-check.js';
 import { RepairFailedError } from './repair.js';
 import { assertNotNewer, NewerDataError, versionOf } from './upgrade-guard.js';
 
@@ -130,6 +130,31 @@ export function unopenedRestoreAt(dataRoot: string): string | null {
   const last = unopenedRestore(dataRoot);
   return last ? backupNameOf(last.backup)!.at : null;
 }
+
+/**
+ * 恢复以后对记忆要看的：现在有哪几个项目的记忆文件；换下来的那份库里忘掉了、文件里还没清干净的有哪些。
+ * 记忆文件跟着备份一起换了的，忘掉的照备份那时的算（确认框里说过会回来）。他自己换的文件、那份库坏了：说不准，读得出来的照样算上。
+ */
+export function memoryAfterRestore(dataRoot: string): MemoryAfterRestore {
+  const dir = join(dataRoot, 'memory');
+  const projects = existsSync(dir) ? readdirSync(dir).filter((name) => MEMORY_DB.test(name)).map((name) => name.slice('proj-'.length, -'.db'.length)) : [];
+  const last = unopenedRestore(dataRoot);
+  if (!last) return { projects, forgotten: [], unsure: true };
+  try {
+    if (partsOf(locate(dataRoot, last.backup)).some((p) => p.to.startsWith('memory'))) return { projects, forgotten: [], unsure: false };
+    return { projects, forgotten: forgottenIn(dataRoot, last), unsure: last.broken === true };
+  } catch {
+    return { projects, forgotten: [], unsure: true };
+  }
+}
+
+const forgottenIn = (dataRoot: string, last: UnopenedRestore): MemoryTombstone[] =>
+  peek(join(dataRoot, 'backups', last.original ?? beforeRestoreName(last.stamp), 'paldock.db'), (db) =>
+    // 069 以前的库还没有这张表
+    db.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'memory_tombstones'`).get()
+      ? (db.prepare('SELECT memory_id AS memoryId, workspace_id AS workspaceId, forgotten_at AS forgottenAt, op_id AS opId FROM memory_tombstones WHERE clean = 0').all() as unknown as Omit<MemoryTombstone, 'clean'>[]).map((t) => ({ ...t, clean: false }))
+      : [],
+  );
 
 function unopenedRestore(dataRoot: string): UnopenedRestore | undefined {
   try {

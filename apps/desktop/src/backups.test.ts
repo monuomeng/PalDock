@@ -71,10 +71,11 @@ describe('恢复之前的确认框', () => {
     expect(restoreDialog({ ...entry, otherComputer: '书房', desktopSettings: false }, STAMP, undefined).detail).toContain('（书房）上做的。那些项目');
   });
 
-  it('忘掉的记忆只在备份里有记忆时会回来；缺哪样写哪样保持现在的样子', () => {
+  it('忘掉的记忆只在备份里有记忆时会回来；缺哪样写哪样怎么办', () => {
     const detail = (more: Partial<BackupEntry>) => restoreDialog({ ...entry, ...more }, STAMP, undefined).detail;
     expect(detail({})).not.toContain('保持现在的样子');
-    expect(detail({ memory: 0, memoryFailed: 2 })).toContain('那之后清除过的个人数据会回来。\n这份里没有项目记忆，记忆保持现在的样子。\n项目仓库');
+    expect(detail({ memory: 0, memoryFailed: 2 })).toContain('那之后清除过的个人数据会回来。\n这份里没有项目记忆，项目记忆按现在的记忆文件来：那之后记的会补回来，但原来在哪说的不知道了；忘掉了但还没清干净的可能会回来，恢复以后会告诉你。\n项目仓库');
+    expect(restoreDialog({ ...entry, memory: 0 }, STAMP, { running: 0, messages: 0, tasks: 0, todos: 0 }).detail).toContain('；忘掉的不会回来。\n');
     expect(detail({ artifacts: false })).toContain('忘掉的记忆、清除过的个人数据会回来。\n这份里没有任务的产出，产出保持现在的样子。');
     expect(detail({ artifacts: false, memory: 0 })).not.toContain('忘掉的记忆');
   });

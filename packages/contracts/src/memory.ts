@@ -14,8 +14,8 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
 export const MEMORY_STATUSES = ['pending', 'active', 'superseded', 'unclean'] as const;
 export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
 
-/** own_words：他自己那一轮说的（宿主先认或协调助手按四条判的）；page：项目页上写的；confirmed：候选确认来的。 */
-export const MEMORY_SOURCES = ['own_words', 'page', 'confirmed'] as const;
+/** own_words：他自己那一轮说的（宿主先认或协调助手按四条判的）；page：项目页上写的；confirmed：候选确认来的；recovered：从备份恢复以后从记忆文件里补回来的，原来的来源不知道。 */
+export const MEMORY_SOURCES = ['own_words', 'page', 'confirmed', 'recovered'] as const;
 export type MemorySource = (typeof MEMORY_SOURCES)[number];
 
 export type MemoryChannel = 'desk' | 'feishu' | 'telegram';
@@ -77,6 +77,9 @@ export interface MemoryTombstone {
   clean: boolean;
 }
 
+/** 从记忆文件里补回来的一条；supersedes 是它顶掉的那条。 */
+export type RecoveredMemory = Pick<MemoryItemRecord, 'id' | 'kind' | 'supersedes'> & { status: 'active' | 'superseded'; textHash: string };
+
 export interface MemoryCandidateRecord {
   id: string;
   workspaceId: string;
@@ -103,6 +106,13 @@ export interface MemoryStorePort {
   setStatus(id: string, status: MemoryStatus): Change<MemoryItemRecord>;
   /** 忘干净了：删这几行，墓碑改成 clean。 */
   removeItems(ids: readonly string[], clean: boolean): PersistentEvent[];
+
+  /** 从备份恢复以后，记忆文件里有、这里没有的补一行；按给的先后。 */
+  recover(workspaceId: string, items: readonly RecoveredMemory[]): PersistentEvent[];
+  /** 这里有、记忆文件里没有的（后来忘掉、清掉了）：删行、留干净的墓碑，挡住旧写入重放。 */
+  removeGone(workspaceId: string, ids: readonly string[]): PersistentEvent[];
+  /** 换下来的那份库里忘掉了、文件里还没清干净的：墓碑搬过来接着清，这几条马上不显示，排着的写入作废。返回其中有几条在这份数据里本来看得见。 */
+  adoptForgotten(tombstones: readonly MemoryTombstone[]): number;
 
   // ---- 待写队列 ----
   /** 这个项目还没做的，按 seq。 */

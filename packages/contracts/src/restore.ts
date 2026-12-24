@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ChannelProvider } from './channels.js';
 import type { PersistentEvent } from './events.js';
+import type { MemoryTombstone } from './memory.js';
 
 /** 从备份恢复以后作废了什么（P6-02）：只存编号和条数，标题在看的时候现查（清掉个人数据以后就查不到了）。 */
 export const RestoreSummary = z.object({
@@ -37,8 +38,27 @@ export const RestoreSummary = z.object({
   altered: z.boolean().optional(),
   /** 第一次在这台电脑上打开，他说这是旧备份。 */
   oldCopy: z.boolean().optional(),
+  /**
+   * 数据库和记忆文件不是同一时刻的，要对一遍：forgotten 是换下来的那份里忘掉了、当场去掉的几条；
+   * unsure 是不知道后来忘掉过哪些（那份库读不出来，或者他自己换的文件）。每个项目对完各记一条 data.memory_checked。
+   */
+  memory: z.object({ forgotten: z.number().int().nonnegative(), unsure: z.boolean() }).optional(),
 });
 export type RestoreSummary = z.infer<typeof RestoreSummary>;
+
+/** 一个项目的记忆对完了：从记忆文件里补回几条，去掉几条文件里已经没有的。 */
+export const MemoryChecked = z.object({ workspaceId: z.string().min(1), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative() });
+export type MemoryChecked = z.infer<typeof MemoryChecked>;
+
+/** 恢复以后对记忆要看的。 */
+export interface MemoryAfterRestore {
+  /** 有记忆文件的项目。 */
+  projects: string[];
+  /** 换下来的那份里忘掉了、还没清干净的。 */
+  forgotten: MemoryTombstone[];
+  /** 换下来的那份读不出来、坏的，或者没有：不知道后来忘掉过哪些。 */
+  unsure: boolean;
+}
 
 /** 恢复到某一刻会丢掉多少（确认框里写）。 */
 export interface RestoreLoss {
@@ -108,6 +128,14 @@ export interface RestoreStorePort {
   /** 最近一次恢复的时刻；没恢复过为 null。 */
   lastAt(): string | null;
   acknowledge(seq: number): PersistentEvent[];
+  /** 这几个项目的记忆要对一遍；以前没对完的不再算。 */
+  checkMemory(workspaceIds: readonly string[]): void;
+  /** 还没对完记忆的项目。 */
+  memoryToCheck(): string[];
+  /** 一个项目对完了。 */
+  memoryChecked(result: MemoryChecked): PersistentEvent;
+  /** 这次恢复以后对完的几个项目。 */
+  memoryResults(): MemoryChecked[];
   /** 拦下的话变了，还有几句等他点。 */
   heldChanged(waiting: number): PersistentEvent;
 }

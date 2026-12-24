@@ -1,12 +1,17 @@
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
-import { CodedError, HELD_TARGET, type PersistentEvent, type RestoreLoss, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues } from '@paldock/contracts';
+import { CodedError, HELD_TARGET, type MemoryChecked, type PersistentEvent, type RestoreLoss, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
 
 const DATA = 'data';
 const KEY = 'restore:';
+/** 记忆要对的项目、对完的（后面是事件号），和 KEY 一样在投递记录里各占一行。 */
+const CHECK = 'restore-memory:';
+const CHECKED = 'restore-memory-done:';
+/** 前缀的那一段：冒号后面是分号。 */
+const range = (key: string) => `matter_key >= '${key}' AND matter_key < '${key.slice(0, -1)};'`;
 
 const SQL = {
   // 走 outbox_due
@@ -33,9 +38,15 @@ const SQL = {
   // 投递记录里占一行：主键一段就能找到，不用翻事件表；算已解决，摘要和提醒都不会带上它
   record: `
     INSERT INTO deliveries (matter_key, class, workspace_id, title, resolved_at, created_at, updated_at) VALUES (?1, 'result', '', '从备份恢复', ?2, ?2, ?2)`,
+  keysOf: {
+    [CHECK]: `SELECT substr(matter_key, ${CHECK.length + 1}) AS key FROM deliveries WHERE ${range(CHECK)} ORDER BY matter_key`,
+    [CHECKED]: `SELECT substr(matter_key, ${CHECKED.length + 1}) AS key FROM deliveries WHERE ${range(CHECKED)}`,
+  },
+  forgetChecks: `DELETE FROM deliveries WHERE ${range(CHECK)} OR ${range(CHECKED)}`,
+  removeKey: `DELETE FROM deliveries WHERE matter_key = ?`,
   list: `
     SELECT CAST(substr(matter_key, ${KEY.length + 1}) AS INTEGER) AS seq, created_at AS at, acknowledged_at AS acknowledgedAt
-      FROM deliveries WHERE matter_key >= '${KEY}' AND matter_key < 'restore;' ORDER BY seq DESC`,
+      FROM deliveries WHERE ${range(KEY)} ORDER BY seq DESC`,
   acknowledge: `UPDATE deliveries SET acknowledged_at = ? WHERE matter_key = ? AND acknowledged_at IS NULL`,
   lastEvent: `SELECT occurred_at AS at FROM events ORDER BY seq DESC LIMIT 1`,
   // 对话按到达的先后数（晚到的消息记的是发送时刻，不随编号递增）：从最后的事件往回找到那一刻为止，不翻整张表；任务走 tasks_in_progress、tasks_by_created；待办不多
@@ -128,6 +139,33 @@ export class RestoreRepository implements RestoreStorePort {
   lastAt(): string | null {
     if (this.last === undefined) this.last = this.db.all<{ at: string }>(SQL.list)[0]?.at ?? null;
     return this.last;
+  }
+
+  checkMemory(workspaceIds: readonly string[]): void {
+    this.db.transaction(() => {
+      this.db.run(SQL.forgetChecks);
+      for (const id of workspaceIds) this.db.run(SQL.record, CHECK + id, this.clock.iso());
+    });
+  }
+
+  memoryToCheck(): string[] {
+    return this.db.all<{ key: string }>(SQL.keysOf[CHECK]).map((r) => r.key);
+  }
+
+  memoryChecked(result: MemoryChecked): PersistentEvent {
+    return this.db.transaction(() => {
+      const event = this.events.append(DATA, { type: 'data.memory_checked', payload: result });
+      this.db.run(SQL.removeKey, CHECK + result.workspaceId);
+      this.db.run(SQL.record, CHECKED + event.seq, event.occurredAt);
+      return event;
+    });
+  }
+
+  memoryResults(): MemoryChecked[] {
+    return this.db.all<{ key: string }>(SQL.keysOf[CHECKED]).flatMap(({ key }) => {
+      const [event] = this.events.since(Number(key) - 1, 1);
+      return event?.type === 'data.memory_checked' ? [event.payload] : [];
+    });
   }
 
   heldChanged(waiting: number): PersistentEvent {

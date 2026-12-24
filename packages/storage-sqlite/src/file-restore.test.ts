@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Database, migrate, RepairFailedError, restoreBackup, RestoreJournalError, restoreOpened, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt } from './index.js';
+import { Database, memoryAfterRestore, migrate, RepairFailedError, restoreBackup, RestoreJournalError, restoreOpened, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt } from './index.js';
 
 const STAMP = '2026-12-23T10-00-00-000Z';
 const MANUAL = 'manual-2026-12-20T02-00-00-000Z';
@@ -158,6 +158,40 @@ describe('从备份恢复：换文件', () => {
     expect(await altered()).toBe(true);
     list({ memory: [{ file: 'proj-gone.db', bytes: 5 }] });
     expect(await altered()).toBe(true);
+  });
+
+  it('记忆没跟着换的：读得出换下来的那份里忘掉了、还没清干净的；换下来的坏了、是旧版本的、没有的各按各的；跟着换的照备份', async () => {
+    const forgot = Database.open(at('paldock.db'));
+    forgot.run(`INSERT INTO memory_tombstones (memory_id, workspace_id, forgotten_at, op_id, clean) VALUES ('mem_1', 'a', 't1', 'op_1', 0), ('mem_2', 'a', 't2', 'op_2', 1)`);
+    forgot.close();
+    // 自己换的文件：没有换下来的可看
+    expect(memoryAfterRestore(dir)).toEqual({ projects: ['a', 'late'], forgotten: [], unsure: true });
+
+    await restoreBackup(dir, { backup: UPGRADE, stamp: STAMP });
+    const left = readdirSync(aside()).sort();
+    const forgotten = [{ memoryId: 'mem_1', workspaceId: 'a', forgottenAt: 't1', opId: 'op_1', clean: false }];
+    expect(memoryAfterRestore(dir)).toEqual({ projects: ['a', 'late'], forgotten, unsure: false });
+    // 换下来的那份只看，不动
+    expect(readdirSync(aside()).sort()).toEqual(left);
+
+    // 换进来的一直没打开、又恢复了一次：看的还是他原来那份；说过那份是坏的，读得出来的也算上
+    await restoreBackup(dir, { backup: UPGRADE, stamp: '2026-12-23T11-00-00-000Z' });
+    expect(memoryAfterRestore(dir)).toMatchObject({ forgotten, unsure: false });
+    const record = JSON.parse(readFileSync(at('restore-unopened.json'), 'utf8')) as object;
+    writeFileSync(at('restore-unopened.json'), JSON.stringify({ ...record, broken: true }));
+    expect(memoryAfterRestore(dir)).toMatchObject({ forgotten, unsure: true });
+    writeFileSync(at('restore-unopened.json'), JSON.stringify(record));
+
+    const old = new DatabaseSync(aside('paldock.db'));
+    old.exec('DROP TABLE memory_tombstones');
+    old.close();
+    expect(memoryAfterRestore(dir)).toMatchObject({ forgotten: [], unsure: false });
+    writeFileSync(aside('paldock.db'), '坏了');
+    expect(memoryAfterRestore(dir)).toMatchObject({ forgotten: [], unsure: true });
+
+    restoreOpened(dir);
+    await restoreBackup(dir, { backup: MANUAL, stamp: '2026-12-23T12-00-00-000Z' });
+    expect(memoryAfterRestore(dir)).toEqual({ projects: ['a'], forgotten: [], unsure: false });
   });
 
   it('盘上的地方：拷的加 64 MB；备份比程序旧的，再加一份数据库（打开时要抄升级前备份）；刚好够就做', async () => {

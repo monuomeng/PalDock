@@ -9,6 +9,7 @@ import {
   type MemoryStorePort,
   type MemoryTombstone,
   type NewMemoryItem,
+  type RecoveredMemory,
   type PersistentEvent,
 } from '@paldock/contracts';
 import type { Clock } from './clock.js';
@@ -25,6 +26,9 @@ const SQL = {
   insertItem: `
     INSERT INTO memory_items (id, workspace_id, kind, status, supersedes, source, channel, session_id, source_message_id, source_run_id, created_at, updated_at, text_hash)
     VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${ITEM}`,
+  recover: `
+    INSERT INTO memory_items (id, workspace_id, kind, status, supersedes, source, created_at, updated_at, text_hash)
+    VALUES (?1, ?2, ?3, ?4, ?5, 'recovered', ?6, ?6, ?7) RETURNING ${ITEM}`,
   getItem: `SELECT ${ITEM} FROM memory_items WHERE id = ?`,
   // 走 memory_items_by_workspace
   itemsOf: `SELECT ${ITEM} FROM memory_items WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC`,
@@ -41,6 +45,8 @@ const SQL = {
   pendingOps: `SELECT ${OP} FROM memory_ops WHERE workspace_id = ? AND state = 'pending' ORDER BY seq`,
   // 走 memory_ops_pending；正文摘要清掉：他再说一遍要能另记
   holdWrites: `UPDATE memory_ops SET payload = json_set(payload, '$.held', json('true')) WHERE state = 'pending' AND op <> 'forget' RETURNING memory_id AS id`,
+  // 走 memory_ops_pending
+  dropWrites: `UPDATE memory_ops SET state = 'dropped', payload = NULL, done_at = ?3 WHERE workspace_id = ?1 AND state = 'pending' AND memory_id = ?2 AND op <> 'forget'`,
   pendingWorkspaces: `SELECT DISTINCT workspace_id AS workspaceId FROM memory_ops WHERE state = 'pending'`,
   finishOp: `UPDATE memory_ops SET state = ?2, payload = NULL, done_at = ?3, attempts = attempts + 1 WHERE seq = ?1`,
   // 没发出去的（unavailable）不算试过
@@ -151,6 +157,37 @@ export class MemoryRepository implements MemoryStorePort {
         return row ? [this.changed(row.id, row.workspaceId, null, false, true)] : [];
       }),
     );
+  }
+
+  recover(workspaceId: string, items: readonly RecoveredMemory[]): PersistentEvent[] {
+    return this.db.transaction(() => {
+      const at = this.clock.iso();
+      return items.map((i) => {
+        const row = this.db.get<MemoryItemRecord>(SQL.recover, i.id, workspaceId, i.kind, i.status, i.supersedes, at, i.textHash)!;
+        return this.changed(row.id, workspaceId, row.status, false, false);
+      });
+    });
+  }
+
+  removeGone(workspaceId: string, ids: readonly string[]): PersistentEvent[] {
+    return this.db.transaction(() => {
+      const at = this.clock.iso();
+      for (const id of ids) this.db.run(SQL.tombstone, id, workspaceId, at, null, 1);
+      return this.removeItems(ids, true);
+    });
+  }
+
+  adoptForgotten(tombstones: readonly MemoryTombstone[]): number {
+    return this.db.transaction(() => {
+      let shown = 0;
+      for (const { memoryId, workspaceId, forgottenAt, opId } of tombstones) {
+        if (this.db.run(SQL.tombstone, memoryId, workspaceId, forgottenAt, opId, 0) === 0) continue;
+        this.db.run(SQL.dropWrites, workspaceId, memoryId, this.clock.iso());
+        this.db.run(SQL.clearTextHash, memoryId);
+        if (this.setStatusIn(memoryId, 'unclean').length > 0) shown++;
+      }
+      return shown;
+    });
   }
 
   pendingOps(workspaceId: string): MemoryOpRecord[] {

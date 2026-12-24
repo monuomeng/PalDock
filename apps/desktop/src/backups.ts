@@ -90,7 +90,7 @@ export function restoreDialog(entry: BackupEntry, stamp: string, loss: RestoreLo
       loss ? `那之后的内容会从 PalDock 里消失：${lost || '没有新添的对话、任务和待办，改过的会退回去'}。` : '那之后的内容会从 PalDock 里消失。现在的数据打不开，数不出会丢多少。',
       ...(loss?.running ? [`正在跑和排队的 ${loss.running} 个任务会停下。`] : []),
       `那之后${entry.memory ? '忘掉的记忆、' : ''}清除过的个人数据会回来。`,
-      keptAsIs(entry),
+      keptAsIs(entry, loss !== undefined),
       entry.memory && entry.memoryFailed ? `有 ${entry.memoryFailed} 个项目的记忆当时没备份成，恢复以后是空的。` : '',
       entry.otherComputer ? `这份是在另一台电脑（${entry.otherComputer}）上做的${entry.desktopSettings ? '，桌面设置默认不带过来' : ''}。那些项目文件夹要是不在这台电脑上，得重新添加项目；飞书、Telegram 和执行器的账号要在这台电脑上重新登录。` : '',
       '项目仓库和分支不动。没做完的活会停下来等你选，不会自动接着做。',
@@ -105,11 +105,13 @@ export function restoreDialog(entry: BackupEntry, stamp: string, loss: RestoreLo
   };
 }
 
-/** 备份里没有的那几样不换。 */
-function keptAsIs({ artifacts, memory }: BackupEntry): string {
-  if (!artifacts && !memory) return '这份只有数据库，任务的产出和项目记忆保持现在的样子。';
-  if (!artifacts) return '这份里没有任务的产出，产出保持现在的样子。';
-  return memory ? '' : '这份里没有项目记忆，记忆保持现在的样子。';
+/** 备份里没有的那几样不换；记忆和恢复后的数据库对一遍。readable：现在的库读得出来。 */
+function keptAsIs({ artifacts, memory }: BackupEntry, readable: boolean): string {
+  const files = artifacts ? '' : memory ? '这份里没有任务的产出，产出保持现在的样子。' : '这份只有数据库，任务的产出保持现在的样子。';
+  if (memory) return files;
+  // 现在的库打不开，就不知道忘掉的有哪些还没清干净
+  const forgotten = readable ? '忘掉的不会回来' : '忘掉了但还没清干净的可能会回来，恢复以后会告诉你';
+  return `${files}${artifacts ? '这份里没有项目记忆，' : ''}项目记忆按现在的记忆文件来：那之后记的会补回来，但原来在哪说的不知道了；${forgotten}。`;
 }
 
 export interface RestoreBox {

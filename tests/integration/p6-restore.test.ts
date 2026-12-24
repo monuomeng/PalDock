@@ -16,7 +16,7 @@ import { INDEX_PAUSE } from '@paldock/domain';
 import { Database, migrate, MIGRATIONS, openStore, restoreBackup, unopenedRestoreAt, type Store } from '@paldock/storage-sqlite';
 import { RestoreGuard } from '../../apps/local-service/src/restore-guard.js';
 import { beforeRestore } from '../../packages/application/src/restore-cutoff.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
 
 const HOUR = 60 * 60 * 1000;
@@ -389,10 +389,10 @@ describe('从备份恢复以后', () => {
     mkdirSync(join(dataRoot, 'backups', name), { recursive: true });
     const copy = join(dataRoot, 'backups', name, 'paldock.db');
     copyFileSync(db(), copy);
-    // 少记一版：程序以为还要升，表已经在了，升级失败
+    // 少记最后几版：程序以为还要升，073 的列已经在了，升级失败
     const old = new DatabaseSync(copy);
-    const last = old.prepare('SELECT * FROM schema_migrations ORDER BY version DESC LIMIT 1').get() as { version: number; name: string; applied_at: string };
-    old.exec(`DELETE FROM schema_migrations WHERE version = ${last.version}`);
+    const applied = old.prepare('SELECT * FROM schema_migrations WHERE version >= 73').all() as { version: number; name: string; applied_at: string }[];
+    old.exec('DELETE FROM schema_migrations WHERE version >= 73');
     old.close();
     await start();
     await call('todo.add', { text: '备份以后才记的' });
@@ -421,11 +421,36 @@ describe('从备份恢复以后', () => {
     // 换进来的那份后来能打开了：不带恢复再起，卡片照样写从哪一份来的
     await expect(start({ restore: { backup: name, stamp: '2026-12-23T12-00-00-000Z' } })).rejects.toThrow('升级数据没成功');
     const fixed = new DatabaseSync(db());
-    fixed.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(last.version, last.name, last.applied_at);
+    for (const m of applied) fixed.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(m.version, m.name, m.applied_at);
     fixed.close();
     await start();
     expect((await call('restore.notice', {}))!.lines[0]).toMatch(/^数据是从 .*12 月 2[12] 日/);
     expect(unopened()).toBe(false);
+  });
+
+  it('只换数据库的恢复：项目记忆自己和记忆文件对一遍，说明卡写补回几条、去掉几条', async () => {
+    await start({ memoryFake: true });
+    const { id: workspaceId } = service!.store.tasks.ensureWorkspace('repo', repo);
+    const add = async (text: string) => {
+      await call('memory.add', { workspaceId, text });
+      const item = async () => (await call('memory.page', { workspaceId })).items.find((i) => i.text === text)!;
+      await vi.waitFor(async () => expect((await item()).status).toBe('active'), 10_000);
+      return (await item()).id;
+    };
+    const gone = await add('端口是 3000');
+    await quit();
+    const name = 'manual-2026-12-22T02-00-00-000Z';
+    mkdirSync(join(dataRoot, 'backups', name), { recursive: true });
+    copyFileSync(db(), join(dataRoot, 'backups', name, 'paldock.db'));
+    await start({ memoryFake: true });
+    await call('memory.forget', { workspaceId, ids: [gone] });
+    await add('周五下午不发版');
+    await quit();
+
+    await start({ memoryFake: true, restore: { backup: name, stamp: '2026-12-23T10-00-00-000Z' } });
+    const page = await call('memory.page', { workspaceId });
+    expect(page.items.map((i) => [i.text, i.sourceText])).toEqual([['周五下午不发版', '恢复数据时从记忆文件里补回来的，原来在哪说的没有记下']]);
+    expect((await call('restore.notice', {}))!.lines.filter((l) => l.includes('记忆'))).toEqual([expect.stringContaining('有 1 条项目记忆这份数据里没有'), expect.stringContaining('有 1 条项目记忆后来忘掉了')]);
   });
 
   it('恢复记录读不懂：不打开数据库，什么都不动', async () => {

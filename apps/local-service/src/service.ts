@@ -29,7 +29,7 @@ import { acquireDataLock, LOCK_BEAT_MS, AwakeClock, listenIpc, MemoryHost, nodeR
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt, type Store } from '@paldock/storage-sqlite';
+import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, memoryAfterRestore, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAltered, unopenedRestoreAt, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -266,7 +266,8 @@ export class LocalService {
       const restored = replaced || restore !== undefined;
       if (restored) {
         const lastRecordAt = store.restores.lastRecordAt();
-        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom, { missingFiles: store.restores.missingFiles(dataRoot), ...(altered ? { altered } : {}), ...(options.oldCopy && !swappedFrom ? { oldCopy: true } : {}) });
+        const memory = memoryAfterRestore(dataRoot);
+        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom, { missingFiles: store.restores.missingFiles(dataRoot), ...(altered ? { altered } : {}), ...(options.oldCopy && !swappedFrom ? { oldCopy: true } : {}) }, memory);
         if (guard) guard.finish(voidAll);
         else store.transaction(voidAll);
         log('data was replaced by another copy: old work voided');

@@ -1,5 +1,5 @@
-import { OPEN_TODO_STATUSES, type PersistentEvent, type RestoreNotice, type RestoreRecord, type RestoreSummary, type StorePort } from '@paldock/contracts';
-import { dueFire, graphStep, INDEX_PAUSE, isIndexPause, whenText } from '@paldock/domain';
+import { OPEN_TODO_STATUSES, type MemoryAfterRestore, type PersistentEvent, type RestoreNotice, type RestoreRecord, type RestoreSummary, type StorePort } from '@paldock/contracts';
+import { dueFire, graphStep, INDEX_PAUSE, isIndexPause, memoryProjectOk, whenText } from '@paldock/domain';
 import { REPLAY_LOOKBACK } from './coordinator.js';
 import { settleTask } from './transitions.js';
 
@@ -19,8 +19,9 @@ const KEPT_IDS = 50;
  * 写的事件不广播：这时还没有人连着，桌面连上来按事件号补；协调助手的游标直接推过去，不为它们叫醒。
  * lastRecordAt：刚打开时库里最后一条记录的时刻；from：从界面选了哪一份恢复的（那份备份的时刻），自己换的文件为空。
  * seen：调用方看到的：盘上找不到几个文件、选的那份和清单对不对得上、是不是他说的旧备份。
+ * memory：记忆文件那边看到的；给了就把要对的项目记下，记忆进程起来以后由 MemoryService 对。
  */
-export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null, seen: Pick<RestoreSummary, 'missingFiles' | 'altered' | 'oldCopy'> = {}): RestoreRecord {
+export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null, seen: Pick<RestoreSummary, 'missingFiles' | 'altered' | 'oldCopy'> = {}, memory?: MemoryAfterRestore): RestoreRecord {
   const blocked = store.interruptActiveWork(RESTORED, 'data_restored').blockedSubtasks;
   // 上次没退干净的执行器锁着的目录照样锁着，停下以后不自动续做（P6-03）
   for (const { runId, lock } of store.runs.oldLocks()) store.runs.setOldLock(runId, { ...lock, resume: false });
@@ -34,6 +35,8 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
   dropMentions(store);
   store.briefs.dropOpen();
   store.memory.holdWrites();
+  const forgotten = store.memory.adoptForgotten(memory?.forgotten ?? []);
+  if (memory) store.restores.checkMemory(memoryProjects(store, memory.projects));
   const focus = store.focus.current();
   if (focus && Date.parse(focus.until) <= now.getTime()) store.focus.clear();
   const messages = queues.wakes.filter((w) => w.byUser);
@@ -55,10 +58,15 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
     exceptions: queues.exceptions,
     inspections: queues.inspections,
     ...seen,
+    ...(memory ? { memory: { forgotten, unsure: memory.unsure } } : {}),
   });
   store.restores.skipEvents(REPLAY_LOOKBACK);
   return record;
 }
+
+/** 要对记忆的项目：库里记着有的，和有记忆文件的。 */
+const memoryProjects = (store: StorePort, withFile: readonly string[]) =>
+  store.tasks.listWorkspaces().filter((w) => w.kind !== 'personal' && memoryProjectOk(w.id) && (withFile.includes(w.id) || store.memory.itemsOf(w.id).length > 0)).map((w) => w.id);
 
 /** 已经过期的审批当场记过期：留给定时器去记，会叫醒协调助手。 */
 function expireApprovals(store: StorePort): void {
@@ -178,7 +186,7 @@ function noteDropped(store: StorePort, sessionIds: readonly string[]): void {
 export function restoreNotice(store: StorePort): RestoreNotice | null {
   const [latest] = store.restores.list();
   if (!latest || latest.acknowledgedAt) return null;
-  return { seq: latest.seq, at: latest.at, lines: noticeLines(store, latest.summary, new Date(latest.at)) };
+  return { seq: latest.seq, at: latest.at, lines: [...noticeLines(store, latest.summary, new Date(latest.at)), ...(latest.summary.memory ? memoryLines(store, latest.summary.memory) : []), '项目仓库和分支没有动，个别任务的状态可能和代码对不上。'] };
 }
 
 export function acknowledgeRestore(store: StorePort, publish: (events: PersistentEvent[]) => void, seq: number): void {
@@ -207,6 +215,19 @@ function noticeLines(store: StorePort, s: RestoreSummary, at: Date): string[] {
     s.inspections && '巡检重新打底，这之前的变化不再报。',
     s.missingFiles && `有 ${s.missingFiles} 个文件找不到了（检查的输出、助手存下的文件），点开时会说文件不在，别的不受影响。`,
     s.altered && '这份备份和它自己的清单对不上，做完以后可能被动过，里面的内容可能不全。',
-    '项目仓库和分支没有动，个别任务的状态可能和代码对不上。',
+  ].filter((line): line is string => !!line);
+}
+
+/** 项目记忆和记忆文件对得怎么样了：补回几条、去掉几条，还有几个项目没对完。 */
+function memoryLines(store: StorePort, { forgotten, unsure }: NonNullable<RestoreSummary['memory']>): string[] {
+  const done = store.restores.memoryResults();
+  const added = done.reduce((sum, r) => sum + r.added, 0);
+  const removed = done.reduce((sum, r) => sum + r.removed, forgotten);
+  const waiting = store.restores.memoryToCheck().length;
+  return [
+    added && `有 ${added} 条项目记忆这份数据里没有、记忆文件里有，补回来了，在「项目」页「记忆」里写着是恢复时补的。`,
+    added && unsure && `补回来的这 ${added} 条分不清之前有没有忘掉过，到「项目」页「记忆」里看一眼。`,
+    removed && `有 ${removed} 条项目记忆后来忘掉了、或者记忆文件里已经没有了，去掉了。`,
+    waiting && `还有 ${waiting} 个项目的记忆没和记忆文件对完，对完之前助手先不用这几个项目的记忆。`,
   ].filter((line): line is string => !!line);
 }

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type PersistentEvent, type StorePort } from '@paldock/contracts';
+import { CodedError, type MemoryPage, type MemoryPageItem, type MemoryCandidateRecord, type MemoryToolArgs, type MemoryChannel, type MemoryEnginePort, type MemoryEngineReply, type MemoryItemRecord, type MemoryKind, type MemoryOpRecord, type MemorySource, type MessageRecord, type RecoveredMemory, type PersistentEvent, type StorePort } from '@paldock/contracts';
 import { HOST_SOURCE } from './stop-service.js';
 import { waitAtMost } from './util.js';
 import { asksToForget, localDate, MEMORY_KIND_TEXT, memoryBackground, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, type LayerMemory, APPROVAL_WORDS, CANDIDATE_REFUSED, NOTIFY_WORDS, runMachine, looksSecret, MEMORY_PROJECT_REFUSED, MEMORY_RECALL_LIMIT, memoryKindOf, memoryProjectOk, memoryText, MEMORY_SECRET_RECEIPT } from '@paldock/domain';
@@ -107,6 +107,8 @@ export class MemoryService {
   private readonly notWritten = new Map<string, number>();
   /** 问过垫片是好的、只剩最后一次的那几步（重启后没有了，多试一次）。 */
   private readonly lastTry = new Set<number>();
+  /** 从备份恢复以后还没和记忆文件对过的项目（第一次用到时从库里读）：对完之前不查、不列、不写。 */
+  private toCheck?: Set<string>;
   /** 正在清掉记忆的项目：队列停着，不收新的写入。 */
   private readonly clearing = new Map<string, Promise<{ count: number } | { unavailable: string }>>();
   private lastUncleanRetry = 0;
@@ -203,7 +205,9 @@ export class MemoryService {
 
   /** 晚于这几条里最早那条记下的备份还在：换版本时留的写哪天自动清掉（V20），他手动做的写要自己删。 */
   private backupNote(workspaceId: string, ids: readonly string[]): string {
-    const since = ids.map((id) => this.store.memory.getItem(id)?.createdAt ?? '').filter(Boolean).sort()[0];
+    // 恢复时补回来的不知道原来哪天记的：哪份备份里都可能有
+    const items = ids.map((id) => this.store.memory.getItem(id)).filter((item) => item !== undefined);
+    const since = items.map((item) => (item.source === 'recovered' ? new Date(0).toISOString() : item.createdAt)).sort()[0];
     if (!since) return '';
     const manual = this.deps.manualBackup?.(workspaceId, since) ? '你手动做的备份里也有，要清就删那份备份。' : '';
     const later = this.deps.engine.backups(workspaceId).filter((b) => b.at > since);
@@ -218,7 +222,7 @@ export class MemoryService {
   async recall(workspaceId: string, query: string, limit = MEMORY_RECALL_LIMIT): Promise<{ items: RecalledMemory[] } | { unavailable: string } | { tooShort: true }> {
     const reason = this.unavailableReason(workspaceId);
     if (reason) return { unavailable: reason };
-    if (!this.store.memory.hasActive(workspaceId) && this.store.memory.pendingOps(workspaceId).length === 0) return { items: [] };
+    if (!this.unchecked().has(workspaceId) && !this.store.memory.hasActive(workspaceId) && this.store.memory.pendingOps(workspaceId).length === 0) return { items: [] };
     if (!(await this.drain(workspaceId))) return { unavailable: MEMORY_UNREADABLE };
     // 筛几个共有词只在垫片里定（默认至少 1 个，监督审 f4387e6 D3），这里不传
     const reply = await this.deps.engine.call('recall', { project: workspaceId, query, limit });
@@ -231,6 +235,7 @@ export class MemoryService {
   async list(workspaceId: string): Promise<{ items: ListedMemory[] } | { unavailable: string }> {
     const reason = this.unavailableReason(workspaceId);
     if (reason) return { unavailable: reason };
+    if (this.unchecked().has(workspaceId) && !(await this.drain(workspaceId))) return { unavailable: MEMORY_UNREADABLE };
     const rows = this.store.memory.itemsOf(workspaceId).filter((r) => !this.store.memory.isTombstoned(r.id));
     if (rows.length === 0) return { items: [] };
     const queued = new Map(this.store.memory.pendingOps(workspaceId).flatMap((op) => (op.payload && op.payload.op !== 'forget' && !op.payload.held ? [[op.memoryId, op.payload.text] as const] : [])));
@@ -326,6 +331,10 @@ export class MemoryService {
   private async drainLoop(workspaceId: string): Promise<boolean> {
     for (;;) {
       if (this.stopping || this.clearing.has(workspaceId)) return false;
+      if (this.unchecked().has(workspaceId)) {
+        if (!(await this.reconcile(workspaceId))) return false;
+        continue;
+      }
       const op = this.store.memory.pendingOps(workspaceId)[0];
       if (!op) {
         this.tellNotWritten(workspaceId);
@@ -377,6 +386,48 @@ export class MemoryService {
     const events = [...this.dropped(op), ...this.store.memory.removeItems([op.memoryId], true)];
     this.notWritten.set(op.workspaceId, (this.notWritten.get(op.workspaceId) ?? 0) + 1);
     this.publish(events);
+    return true;
+  }
+
+  private unchecked(): Set<string> {
+    return (this.toCheck ??= new Set(this.store.restores.memoryToCheck()));
+  }
+
+  /**
+   * 数据从备份恢复过，记忆文件比数据库新（P6-02）：以文件里的为准对一遍，队列里的写入都排在这之后。
+   * 文件里有、库里没有的补一行，来源写 recovered；忘掉过的不补，接着清。库里有、文件里没有的去掉，留墓碑。
+   * 两边都有的，当前还是历史照文件里的。还排着写入、忘掉的那几条由队列管。读不到就先不对，回 false。
+   */
+  private async reconcile(workspaceId: string): Promise<boolean> {
+    const listed = await this.deps.engine.call('list', { project: workspaceId });
+    if (!listed.ok) this.deps.log?.(`memory: reconcile waits (${listed.code})`);
+    if (!listed.ok || this.stopping || this.clearing.has(workspaceId)) return false;
+    const { memory } = this.store;
+    const found = (listed.result.items as { mem_id: string; text: string; kind: MemoryKind; state: string; supersedes: string | null }[]) ?? [];
+    // 备份那时排着的改口（held）多半不会写：被它顶掉的那条照文件里的
+    const queued = new Set(memory.pendingOps(workspaceId).flatMap(({ memoryId, payload }) => (payload?.op === 'forget' ? payload.memoryIds : payload?.op === 'correct' && !payload.held ? [memoryId, payload.oldMemoryId] : [memoryId])));
+    const rows = new Map(memory.itemsOf(workspaceId).map((r) => [r.id, r]));
+    const upstream = new Set(found.map((i) => i.mem_id));
+    // 垫片说停用了的（disabled）分不清是忘到一半的，还是后一版忘掉以后留下的历史：不补，也不当成当前的
+    const statusOf = (state: string) => (state === 'current' ? 'active' : 'superseded');
+    const missing = found.filter((i) => i.state !== 'disabled' && !rows.has(i.mem_id) && !memory.isTombstoned(i.mem_id)).reverse();
+    // 列满了就可能还有没列出来的：不能说文件里没有
+    const forgotten = memory.uncleanTombstones().filter((t) => t.workspaceId === workspaceId).map((t) => t.memoryId);
+    const gone = found.length < ITEMS_MAX ? [...new Set([...rows.keys(), ...forgotten])].filter((id) => !upstream.has(id) && !queued.has(id)) : [];
+    const events = this.store.transaction(() => {
+      const out = memory.recover(workspaceId, missing.map((i): RecoveredMemory => ({ id: i.mem_id, kind: i.kind, supersedes: i.supersedes, status: statusOf(i.state), textHash: textHash(i.text) })));
+      for (const { mem_id: id, state } of found) {
+        const row = rows.get(id);
+        if (row && !queued.has(id) && !memory.isTombstoned(id) && row.status !== statusOf(state)) out.push(...memory.setStatus(id, statusOf(state)).events);
+      }
+      const removed = gone.filter((id) => !memory.isTombstoned(id)).length;
+      out.push(...memory.removeGone(workspaceId, gone), this.store.restores.memoryChecked({ workspaceId, added: missing.length, removed }));
+      this.store.audit.append('host', 'memory.reconcile', workspaceId, `added:${missing.length} removed:${removed}`);
+      return out;
+    });
+    this.unchecked().delete(workspaceId);
+    this.publish(events);
+    await this.retryUnclean(true);
     return true;
   }
 
@@ -494,7 +545,7 @@ export class MemoryService {
     }
     let cleaned = 0;
     for (const [op, { workspaceId, ids }] of groups) {
-      if (this.unavailableReason(workspaceId)) continue;
+      if (this.unavailableReason(workspaceId) || this.unchecked().has(workspaceId)) continue;
       const reply = await this.deps.engine.call('forget', { project: workspaceId, op_id: op, mem_ids: ids }, FORGET_MS);
       if (!reply.ok || reply.result.clean !== true) continue;
       this.publish(this.store.memory.removeItems(ids, true));
@@ -509,7 +560,7 @@ export class MemoryService {
   /** 启动时和定时：没走完的队列接着走，没清干净的重试，过期的候选删掉。 */
   async tick(): Promise<void> {
     this.pruneCandidates();
-    for (const workspaceId of this.store.memory.pendingWorkspaces()) {
+    for (const workspaceId of new Set([...this.unchecked(), ...this.store.memory.pendingWorkspaces()])) {
       if (!this.unavailableReason(workspaceId)) await this.drain(workspaceId);
     }
     await this.retryUnclean();
@@ -664,7 +715,7 @@ export class MemoryService {
   /** 回执里说是哪一条：哪天记的、哪一类。不带正文，不然忘掉的内容又留在对话里。 */
   private whatItWas(id: string): string {
     const item = this.store.memory.getItem(id);
-    return item ? `${recordedDay(item.createdAt)}${MEMORY_KIND_TEXT[item.kind]}` : '';
+    return item ? `${item.source === 'recovered' ? '恢复时补回来的' : recordedDay(item.createdAt)}${MEMORY_KIND_TEXT[item.kind]}` : '';
   }
 
   // ---- 项目页「记忆」块（你本人点的，设计 Q4）----
@@ -756,6 +807,7 @@ export class MemoryService {
 
   private sourceText(row: MemoryItemRecord): string {
     if (row.source === 'page') return '你在项目页写的';
+    if (row.source === 'recovered') return '恢复数据时从记忆文件里补回来的，原来在哪说的没有记下';
     if (row.source === 'confirmed') return '候选确认的（助手猜的，你确认了）';
     return row.sourceRunId ? '协调助手记的（你那一轮说的）' : `你在${CHANNEL_TEXT[row.channel ?? 'desk']}说的`;
   }
