@@ -97,6 +97,7 @@ describe('卸载时问数据', () => {
     await offerDataRemoval(root, userData, made);
     expect(asked[0]!.detail).toContain(root);
     expect(asked[0]!.detail).toContain('1.0 GB');
+    expect(asked[1]!.detail).toContain(root);
     const [gone, kept] = asked[1]!.detail.split('不删的：');
     expect(gone).toContain('• 手动备份 2 份\n');
     expect(gone).not.toContain('个人空间');

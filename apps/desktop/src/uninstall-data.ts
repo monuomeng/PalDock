@@ -38,7 +38,7 @@ const SHOWN = 5;
 const lines = (paths: readonly string[]) => [...paths.slice(0, SHOWN).map((path) => `    ${path}`), ...(paths.length > SHOWN ? [`    还有 ${paths.length - SHOWN} 个`] : [])];
 
 /** 第二问：删什么、不删什么都写全。 */
-export function confirmDelete(survey: DataSurvey): Question {
+export function confirmDelete(dataRoot: string, survey: DataSurvey): Question {
   const count = (kind: DataKind) => survey.items.filter((item) => item.kind === kind).length;
   const some = (kind: DataKind, text: string) => (count(kind) ? [`• ${text}`] : []);
   const gone = [
@@ -58,7 +58,7 @@ export function confirmDelete(survey: DataSurvey): Question {
     ...(survey.others.length ? ['• 不认得的，或者连到别处的：', ...lines(survey.others)] : []),
     '• 你的项目仓库，和里面 paldock/ 开头的分支',
   ];
-  return dialog('warning', '真的一起删？删了找不回来', `要删的：\n${gone.join('\n')}\n\n不删的：\n${kept.join('\n')}`, ['不删了', '删掉，找不回来']);
+  return dialog('warning', '真的一起删？删了找不回来', `数据文件夹：\n    ${dataRoot}\n\n要删的：\n${gone.join('\n')}\n\n不删的：\n${kept.join('\n')}`, ['不删了', '删掉，找不回来']);
 }
 
 export function outcome(result: DataRemoval, others: readonly string[]): Question | undefined {
@@ -84,7 +84,7 @@ export async function offerDataRemoval(dataRoot: string, userData: string, steps
     survey = await steps.survey(dataRoot);
     if (!survey.items.length) return 'kept';
     if (steps.ask(keepOrDelete(dataRoot, survey)) !== DELETE) return 'kept';
-    if (steps.ask(confirmDelete(survey)) !== DELETE) return 'kept';
+    if (steps.ask(confirmDelete(dataRoot, survey)) !== DELETE) return 'kept';
     credentials = steps.credentialNames(dataRoot);
   } catch {
     return 'kept';

@@ -7,7 +7,8 @@ import { acquireDataLock, isInside, LOCK_FILE, samePath } from '@paldock/platfor
 import { peek } from '@paldock/storage-sqlite';
 
 /**
- * 卸载时一起删数据（P6-08）。只认 PalDock 自己会放进数据目录的名字，候选从目录里现看，不认得的一律留着。
+ * 卸载时一起删数据（P6-08）。只认 PalDock 自己会放进数据目录的名字，候选从目录里现看，不认得的一律留着：
+ * logs、memory 这些名字谁都会用，所以看的是里面的每一样；一样只有 PalDock 才有的都没有，就不是数据目录，什么都不删。
  * 从不删：个人空间、清理工作目录时留的备份、有没提交的改动或者查不了的工作目录、里面有连到别处的链接的。
  */
 
@@ -32,16 +33,29 @@ export interface DataSurvey {
 }
 
 const STAMP = String.raw`[\dTZ-]{10,40}`;
+type Known = readonly [name: RegExp, shape: 'file' | 'folder', kind: DataKind];
 /** 数据目录第一层认得的。shape 对不上的（同名的链接、文件夹）不算。 */
-const TOP: readonly (readonly [name: RegExp, shape: 'file' | 'folder', kind: DataKind])[] = [
+const TOP: readonly Known[] = [
   [new RegExp(`^(${DB_FILES.map((name) => name.replaceAll('.', '\\.')).join('|')})$`), 'file', 'database'],
-  [/^memory$/, 'folder', 'memory'],
-  [/^artifacts$/, 'folder', 'artifacts'],
-  [/^logs$/, 'folder', 'logs'],
   [new RegExp(`^paldock-old-${STAMP}(\\.partial)?$`), 'folder', 'old_database'],
   [new RegExp(`^restore-${STAMP}\\.partial$`), 'folder', 'note'],
   [new RegExp(`^(${RESTORE_JOURNAL}|${RESTORE_UNOPENED}|restore-undone|upgrade-attempt\\.json)$`), 'file', 'note'],
 ];
+/** 这几个文件夹里认得的。 */
+const INSIDE: Readonly<Record<string, readonly Known[]>> = {
+  memory: [
+    [/^proj-.+\.db(-wal|-shm)?$/, 'file', 'memory'],
+    [/^(engine-version|memshim\.pid)$/, 'file', 'memory'],
+    [/^backups$/, 'folder', 'memory'],
+  ],
+  artifacts: [[/^(checks|outputs)$/, 'folder', 'artifacts']],
+  logs: [
+    [/^(service|desktop)-\d{4}-\d\d-\d\d\.log$/, 'file', 'logs'],
+    [/^hosted$/, 'folder', 'logs'],
+  ],
+};
+/** 只有 PalDock 才会放的：有一样，这里才是它的数据目录。 */
+const OWN: readonly DataKind[] = ['database', 'old_database', 'manual_backup', 'backup'];
 const ORDER: readonly DataKind[] = ['worktree', 'manual_backup', 'backup', 'old_database', 'memory', 'artifacts', 'logs', 'note', 'database'];
 
 /** backups 里认得的：做好的、做到一半的（.partial）、删到一半的（.removing-）、重建索引前抄的。 */
@@ -66,24 +80,24 @@ export async function surveyData(dataRoot: string): Promise<DataSurvey> {
     if (known) await take(known[2], path, known[1]);
     else if (name === PERSONAL_DATA_DIR) survey.personal = path;
     else if (name === 'cleanup-backups') survey.cleanupBackups = path;
-    else if (name === 'backups' || name === 'worktrees') {
-      if (!(await lstat(path)).isDirectory()) survey.others.push(path);
-      else if (name === 'backups') {
-        for (const child of (await readdir(path)).sort()) {
-          const kind = backupKind(child);
-          const at = join(path, child);
-          if (kind) await take(kind, at, (await lstat(at)).isDirectory() ? 'folder' : 'file');
-          else survey.others.push(at);
-        }
-      } else {
-        for (const child of (await readdir(path)).sort()) {
-          const at = join(path, child);
-          if (await nothingToLose(at)) await take('worktree', at, 'folder');
-          else survey.worktrees.push(at);
-        }
+    else if (name === 'backups' || name === 'worktrees' || Object.hasOwn(INSIDE, name)) {
+      if (!(await lstat(path)).isDirectory()) {
+        survey.others.push(path);
+        continue;
+      }
+      for (const child of (await readdir(path)).sort()) {
+        const at = join(path, child);
+        const backup = name === 'backups' ? backupKind(child) : undefined;
+        const inside = INSIDE[name]?.find(([pattern]) => pattern.test(child));
+        if (backup) await take(backup, at, (await lstat(at)).isDirectory() ? 'folder' : 'file');
+        else if (inside) await take(inside[2], at, inside[1]);
+        else if (name !== 'worktrees') survey.others.push(at);
+        else if (await nothingToLose(at)) await take('worktree', at, 'folder');
+        else survey.worktrees.push(at);
       }
     } else if (!name.startsWith(LOCK_FILE) && name !== 'paldock.sock') survey.others.push(path);
   }
+  if (!survey.items.some((item) => OWN.includes(item.kind))) survey.others.push(...survey.items.splice(0).map((item) => item.path));
   survey.items.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
   return survey;
 }
@@ -155,7 +169,7 @@ export async function removeData(dataRoot: string, agreed: DataSurvey, remove: (
   } finally {
     lock.release();
   }
-  for (const name of ['backups', 'worktrees', PERSONAL_DATA_DIR]) await rmdirEmpty(join(dataRoot, name));
+  for (const name of ['backups', 'worktrees', ...Object.keys(INSIDE), PERSONAL_DATA_DIR]) await rmdirEmpty(join(dataRoot, name));
   await rmdirEmpty(dataRoot);
   return { done: true, left, databaseGone: !DB_FILES.some((name) => existsSync(join(dataRoot, name))) };
 }
