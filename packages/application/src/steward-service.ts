@@ -50,18 +50,21 @@ import {
   ruleLine,
   ruleText,
   shortWhen,
+  taskRef,
   STAGE_TEXT,
   stageText,
   tellWhat,
   passedText,
   withLate,
   type CommitLine,
+  type RepoState,
   type Evidence,
   type LocalDate,
   type RepoRef,
 } from '@paldock/domain';
 import { CALL_KEY, INSPECT_KEY, type DeliveryService } from './delivery.js';
 import { git } from './git.js';
+import { repoStateOf } from './repo-state.js';
 import type { InspectionService, TroubleKind } from './inspection-service.js';
 import { HOST_SOURCE } from './stop-service.js';
 
@@ -79,6 +82,8 @@ export interface StewardDeps {
   log(message: string): void;
   /** 项目目录最近的提交，新的在前（最多 200 条）；读不到为 null。缺省跑 `git log`。 */
   commits?(rootPath: string): Promise<CommitLine[] | null>;
+  /** 项目目录有没有没合完的（只读）；缺省见 repo-state.ts。 */
+  repoState?(rootPath: string): Promise<RepoState>;
   /** 投递（接线后才有）：巡检命中、巡检出事、本地检查规则叫的交给它。 */
   delivery?: () => Pick<DeliveryService, 'watch' | 'acknowledge'> | undefined;
   /** 这个项目的看板、近况、规则变了（页面据此重画；只带项目号，不带外面来的字）。 */
@@ -97,6 +102,12 @@ export interface WatchCall {
   /** call：没过叫你；recovered：叫过以后通过了，说一次。 */
   tier: 'call' | 'recovered';
   text: string;
+}
+
+/** 叫他的那次检查是哪个任务、什么时候出的结果。 */
+export interface LocalCheckRun {
+  taskId: string;
+  at: string;
 }
 
 const DAY_MS = 86_400_000;
@@ -200,6 +211,7 @@ export function hitText(hit: InspectionHitRecord): string {
 export class StewardService {
   private readonly now: () => Date;
   private readonly commitCache = new Map<string, { at: number; value: Promise<CommitLine[] | null> }>();
+  private readonly repoCache = new Map<string, { at: number; value: Promise<RepoState> }>();
   private gitRunning = 0;
   private readonly gitWaiting: (() => void)[] = [];
 
@@ -426,7 +438,7 @@ export class StewardService {
    * 这个项目记下了一次检查结果：本地那一类没暂停的规则，上着膛、没过就叫一次并卸掉，通过了再上膛。
    * 连着失败只叫一次；叫过以后通过了说一次「恢复了」（和 Actions 那一类一样），没叫过的通过不说。只产出清单（投递等接线）。
    */
-  localCheckRecorded(workspaceId: string, exitCode: number): WatchCall[] {
+  localCheckRecorded(workspaceId: string, exitCode: number, run: LocalCheckRun | null = null): WatchCall[] {
     const w = this.projectOf(workspaceId);
     if (!w) return [];
     return this.store.transaction(() => {
@@ -440,7 +452,7 @@ export class StewardService {
         }
         if (!rule.armed) continue;
         this.store.inspection.updateRule(rule.id, { armed: false });
-        calls.push({ ruleId: rule.id, workspaceId, tier: 'call', text: `「${w.name}」本地检查没过（退出码 ${exitCode}）。${LOCAL_CALL_WHY}` });
+        calls.push({ ruleId: rule.id, workspaceId, tier: 'call', text: `${this.localFailedWhat(w, exitCode, run)}。${LOCAL_CALL_WHY}` });
       }
       return calls;
     });
@@ -489,14 +501,15 @@ export class StewardService {
       const run = exitCode === null || exitCode === undefined ? undefined : this.store.runs.getRun(event.aggregateId);
       const subtask = run && this.store.tasks.getSubtask(run.subtaskId);
       const task = subtask && this.store.tasks.getTask(subtask.taskId);
-      if (task) this.localCheckFinished(task.workspaceId, exitCode!);
+      const at = this.store.runs.getResult(event.aggregateId)?.collectedAt ?? this.now().toISOString();
+      if (task) this.localCheckFinished(task.workspaceId, exitCode!, { taskId: task.id, at });
     }
   }
 
   /** 本地检查有了结果：规则要叫的每条一件「叫你」（没有外部文字，单聊卡片也只有宿主的话）。 */
-  localCheckFinished(workspaceId: string, exitCode: number): void {
+  localCheckFinished(workspaceId: string, exitCode: number, run: LocalCheckRun | null = null): void {
     this.deps.changed?.(workspaceId);
-    const calls = this.localCheckRecorded(workspaceId, exitCode);
+    const calls = this.localCheckRecorded(workspaceId, exitCode, run);
     const delivery = this.deps.delivery?.();
     const w = this.projectOf(workspaceId);
     if (!delivery || !w) return;
@@ -509,11 +522,17 @@ export class StewardService {
         delivery.watch({ key: `${INSPECT_KEY}local:${call.ruleId}:${at}`, tier: 'recovered', workspaceId, what, body: LOCAL_RECOVERED_WHY }, () => card);
         continue;
       }
-      const what = `「${w.name}」本地检查没过（退出码 ${exitCode}）`;
-      // 标题已经说了哪个项目、退出码几，正文只留为什么叫他
+      const what = this.localFailedWhat(w, exitCode, run);
+      // 标题已经说了哪个项目、退出码几、哪个任务、几点，正文只留为什么叫他
       const card: Card = { title: `要叫你：${what}`, tone: 'warning', lines: [LOCAL_CALL_WHY], buttons: [] };
       delivery.watch({ key: `${CALL_KEY}rule:${call.ruleId}:${at}`, tier: 'call', workspaceId, what, body: LOCAL_CALL_WHY }, () => card);
     }
+  }
+
+  /** 「「R」本地检查没过（退出码 1，任务 #a1b2c3，14:05）」：任务编号是任务页上的那个，时刻是那次检查出结果的本机时间。 */
+  private localFailedWhat(w: WorkspaceRecord, exitCode: number, run: LocalCheckRun | null): string {
+    const where = run ? `，任务 #${taskRef(run.taskId)}，${shortWhen(run.at, this.now())}` : '';
+    return `「${w.name}」本地检查没过（退出码 ${exitCode}${where}）`;
   }
 
   /**
@@ -651,6 +670,16 @@ export class StewardService {
   private reply(sessionId: string, text: string, deskOnly: boolean): void {
     const change = deskOnly ? this.store.messages.append(sessionId, 'system', text, null, null, null, 'paldock') : this.store.messages.append(sessionId, 'system', text, null, null, HOST_SOURCE);
     this.deps.publish(change.events);
+  }
+
+  /** 项目目录有没有没合完的（给巡检服务算健康用）：和提交记录一样在内存里留 30 秒、占同一组 git 位子。 */
+  repoState(rootPath: string): Promise<RepoState> {
+    const at = this.now().getTime();
+    const hit = this.repoCache.get(rootPath);
+    if (hit && at - hit.at < COMMIT_CACHE_MS) return hit.value;
+    const value = this.gitSlot(() => (this.deps.repoState ?? repoStateOf)(rootPath)).catch((): RepoState => ({ readable: false, conflicts: [], inProgress: null }));
+    this.repoCache.set(rootPath, { at, value });
+    return value;
   }
 
   private commits(rootPath: string): Promise<CommitLine[] | null> {

@@ -70,18 +70,19 @@ function sourceKind(source) {
   return 'other';
 }
 
-/** 一段正文里能报的三样：有没有标题、出现的 mem_ 编号、那句话的前几个字在不在。 */
-const facts = (body, title, quote) => ({
-  hasTitle: body.includes(title),
+/** 一段正文里能报的三样：有没有标题（titles 里任何一个，新旧标题都认）、出现的 mem_ 编号、那句话的前几个字在不在。 */
+export const promptFacts = (body, titles, quote) => ({
+  hasTitle: titles.some((title) => body.includes(title)),
   memIds: [...new Set(body.match(MEM_ID) ?? [])],
   ...(quote ? { quoteSeen: body.includes(quote) } : {}),
 });
 
 /**
- * 核对一个数据目录。titles 是 domain 包里的 MEMORY_LAYER_TITLE、MEMORY_BACKGROUND_TITLE（命令行取构建产物，用例取源码）。
+ * 核对一个数据目录。titles 是 domain 包里的 MEMORY_LAYER_TITLE、MEMORY_BACKGROUND_TITLE，加上 0.5.0-p5.8 及以前的
+ * MEMORY_LAYER_TITLE_OLD（可以不给；命令行取构建产物，用例取源码）。
  * 名字对上 0 个或多个项目就报错停下。返回的对象只有编号、状态、计数和布尔值。
  */
-export function inspect(dataRoot, { projects, since: sinceText, until: untilText, runs = [], quote = '' }, { MEMORY_LAYER_TITLE, MEMORY_BACKGROUND_TITLE }) {
+export function inspect(dataRoot, { projects, since: sinceText, until: untilText, runs = [], quote = '' }, { MEMORY_LAYER_TITLE, MEMORY_LAYER_TITLE_OLD, MEMORY_BACKGROUND_TITLE }) {
   const span = windowOf(sinceText, untilText);
   const { since, until } = span;
   const before = look(dataRoot);
@@ -136,9 +137,9 @@ export function inspect(dataRoot, { projects, since: sinceText, until: untilText
         createdAt: row.createdAt,
         segments: segments.map((s) => ({ kind: s.kind, source: sourceKind(s.source), hash: s.hash ?? null, ref: Boolean(s.ref), hasBody: Boolean(s.hash) })),
         // 协调那一轮：整段发出去的提示词里有没有「项目记忆」那一层
-        sent: facts(blob(sent?.hash), MEMORY_LAYER_TITLE, head),
+        sent: promptFacts(blob(sent?.hash), [MEMORY_LAYER_TITLE, MEMORY_LAYER_TITLE_OLD].filter(Boolean), head),
         // 成员那一步：单看项目背景那一段（只看整段分不清编号是哪一段的）
-        ...(background ? { background: facts(blob(background.hash), MEMORY_BACKGROUND_TITLE, '') } : {}),
+        ...(background ? { background: promptFacts(blob(background.hash), [MEMORY_BACKGROUND_TITLE], '') } : {}),
       };
     });
     const dbVersion = db.prepare('SELECT max(version) AS v FROM schema_migrations').get().v;

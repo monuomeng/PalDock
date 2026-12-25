@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { PersistentEvent, RuntimeAdapter } from '@paldock/contracts';
 import { IpcClient, createIpcPath, createToken, readFrames, writeFrame } from '@paldock/platform';
-import { DataDamagedError, DataMissingError } from '@paldock/storage-sqlite';
+import { INDEX_PAUSE } from '@paldock/domain';
+import { DataDamagedError, DataMissingError, MIGRATIONS, openStore } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DataRootLockedError, LocalService } from './service.js';
 
@@ -227,6 +228,68 @@ describe('本地服务 IPC', () => {
     rmSync(join(data, 'paldock.db'));
     await expect(LocalService.start({ dataRoot: data, ipcPath, token, runtime: offlineRuntime })).rejects.toBeInstanceOf(DataMissingError);
     expect(readdirSync(data).filter((name) => name.startsWith('paldock.'))).toEqual([]);
+  });
+
+  it('数据比程序新（P5.10）：服务不启动，报两个版本号；不留锁、不留半份文件，库改回认得的版本后照常启动', async () => {
+    const latest = MIGRATIONS.at(-1)!.version;
+    const newer = join(dir, 'newer');
+    mkdirSync(newer);
+    const first = await LocalService.start({ dataRoot: newer, ipcPath: createIpcPath(newer), token, runtime: offlineRuntime });
+    await first.stop();
+    const raw = new DatabaseSync(join(newer, 'paldock.db'));
+    raw.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(latest + 1, 'newer', '2026-12-24T08:00:00Z');
+    raw.close();
+    const files = readdirSync(newer).sort();
+
+    const start = () => LocalService.start({ dataRoot: newer, ipcPath: createIpcPath(newer), token, runtime: offlineRuntime });
+    await expect(start()).rejects.toMatchObject({ name: 'NewerDataError', found: latest + 1, supported: latest });
+    // 第二次还是同一个原因，不是「数据目录被占用」：锁放掉了
+    await expect(start()).rejects.toMatchObject({ name: 'NewerDataError' });
+    // 没有锁文件、没有只读看版本时 SQLite 建的空 -wal 和 -shm，也没有对外 MCP 的端点文件
+    expect(readdirSync(newer).sort()).toEqual(files);
+    expect(existsSync(join(newer, 'backups'))).toBe(false);
+
+    const back = new DatabaseSync(join(newer, 'paldock.db'));
+    back.prepare('DELETE FROM schema_migrations WHERE version = ?').run(latest + 1);
+    back.close();
+    const ok = await start();
+    await ok.stop();
+  });
+
+  it('启动时收尾上次没执行完的 Git 卡片：一次就起来，两张都记失败，暂停原因换成到项目页继续，被打断的运行不丢（P5.10，独立审查）', async () => {
+    const data = join(dir, 'unfinished');
+    mkdirSync(data);
+    const store = await openStore(data);
+    const ws = store.tasks.ensureWorkspace('demo', repo);
+    for (const kind of ['push', 'index']) {
+      const op = store.git.proposeOp({ workspaceId: ws.id, sessionId: null, runId: null, request: { kind } as never }).record;
+      store.git.confirmOp(op.id, op.version);
+    }
+    store.tasks.setPaused(ws.id, `${INDEX_PAUSE}，请在卡片上点`);
+    const { subtask, session } = store.tasks.createTask({
+      workspaceId: ws.id,
+      title: '做到一半',
+      goal: '做到一半',
+      role: 'developer',
+      checkCommand: null,
+      checkConfirmed: true,
+      idempotencyKey: 'unfinished-1',
+    }).record;
+    store.runs.createRun({ subtaskId: subtask.id, sessionId: session.id, runtime: 'offline' });
+    store.close();
+
+    const logs: string[] = [];
+    const started = await LocalService.start({ dataRoot: data, ipcPath: createIpcPath(data), token, runtime: offlineRuntime, log: (m) => void logs.push(m) });
+    expect(started.interruptedRuns).toBe(1);
+    await started.stop();
+
+    const after = await openStore(data);
+    expect(after.db.all(`SELECT kind, status FROM git_ops ORDER BY kind`)).toEqual([
+      { kind: 'index', status: 'failed' },
+      { kind: 'push', status: 'failed' },
+    ]);
+    expect(after.tasks.getWorkspace(ws.id)!.pausedReason).toContain('再到「项目」页点继续');
+    after.close();
   });
 
   it('同一数据根不能启动第二个服务', async () => {

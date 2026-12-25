@@ -1799,3 +1799,70 @@ Willem 12-14 07:51Z 转来，监督线程在 b2b38bf 上用临时用例复现了
 ## 评估前要定（第二段定；2026-12-16 记）
 
 - **开关打开、单人模式下协调助手那一轮用 Claude 且设置是默认（worktree_auto）时，`pnpm test` 这类测试命令直接放行**：宿主先走工作目录内自动批准（allow:run_command_in_worktree），轮不到 ac8bda6 的「协调助手不跑测试」（deny:coordinator_test）；同一轮库里是 all 时，或用 Codex 时，测试命令被拒（eval-on 补丁里 stored-strictness 那条用例的期望就是这样，开关关着不受影响）。监督线程 2026-12-16 的看法：单人模式下那个助手本来就该能跑测试，「协调不跑测试」不该管到单人模式；这次不改，第二段定。
+
+## 0.4.0 验收：从备份恢复演练（验收 10.3，2026-12-18，Willem 打字同意后在他电脑上做，数据副本，通过）
+
+- **做法**：拿 ux.9 安装时自动生成的升级前备份 `paldock-v65-2026-12-17T06-04-18-847Z.db`（3,551,232 字节），放到临时目录 `%TEMP%\pd-restore-<随机>` 里当数据库用。他装着的 PalDock 一直开着，原数据目录只是复制文件，从没打开过。
+- **结果**：
+  - 库是 65 版，quick_check ok。75 张表的行数都和开始前记下的一致：项目 4 个、个人空间 1 个、任务 32 个、对话 29 个、审批 39 条、运行记录 204 条。
+  - 在这份副本上跑升级核对，65 → 66 没有报错，变了的只有记录版本号的那张表。
+  - 全程约 29 秒，没弹窗口，没用模型额度。做完副本删掉了，原数据目录的文件名、大小、修改时间前后一样。
+- **结果文件**：在他电脑上，`D:\PalDock-verify\e2e-results-8853\restore-drill\restored.json` 和 `reopen.json`。
+
+## 隐藏窗口下的冒烟每张截图要等满 30 秒（候选，0.4.0 不改；2026-12-17 记）
+
+- **事实**：设备上打包前的冒烟用隐藏窗口跑。截图拿不到（Page.captureScreenshot 不返回）时，harness.mjs 的 send 要等满 30 秒才放弃，记成警告。ux.9 打包前连跑 3 次，警告 7、7、6 条，都是这种，一次冒烟要多花 3 分钟左右（一次总共 219 到 249 秒）。不算失败，结果也没错，只是慢。
+- **两种改法，都还没做**：隐藏窗口时干脆不截图，报告里写明「隐藏窗口，没截图」；或者截图的超时缩到几秒。截图本来就是给人看的，结果判定不看它。
+- 监督线程 2026-12-18 定：先记在这里，以后动 harness.mjs 的时候再改。
+
+## 正常退出也写一行日志（0.4.0 验收修正，2026-12-18）
+
+- **为什么**：以前桌面和服务的日志里只有被强杀、崩溃、父进程没了这几种情况的记录。正常退出什么都不写，查「它怎么没了」的时候，分不清是正常退出还是没留下痕迹的意外。
+- **现在**：
+  - 桌面日志（desktop-日期.log）先写 `quit: <原因>, stopping local service`，等服务收完尾，再写 `quit: local service stopped after N ms`。
+  - 原因有这几种：tray-menu（托盘菜单「退出」）、window-closed（随界面退出模式下关窗口）、window-all-closed、system-shutdown（关机或注销；macOS、Linux 看 powerMonitor 的 shutdown，Windows 看窗口的 session-end）。都不是的写 other，比如系统信号。
+  - 服务日志（service-日期.log）写 `shutdown requested by desktop` 和 `stopped cleanly after N ms`。
+- **核过**：云上用测试环境起一次应用、发结束信号，两边日志都有这两行，原因是 other。没有加自动测试，因为桌面主进程没有单元测试，冒烟的条数也没动。Windows 上关机、注销那条没在真机上看过（未核实）。
+
+## 只读判定把路径里的 iex 当成命令（出厂规则，0.4.0 验收修正，2026-12-18）
+
+- **怎么发现的**：云上跑全量时，p4-task-grant「只读盘点照旧放行」挂过一次。那次的临时目录叫 `paldock-grant-iEX3g4`，命令 `git -C "/tmp/paldock-grant-iEX3g4/old-review" status --short` 被只读判定判成不是只读，宿主就拒了。不是超时，也不是负载的问题：只要随机的目录名以 iex 开头（大小写不论），每次都这样。监督线程要求查清。
+- **原因**：只读判定里拦「藏着别的动作」的那条规则（task-grant.ts 的 HIDDEN_ACTION），对 iex 和 New-、Set-、Remove- 这类改东西的 PowerShell 命令名，只看前面有没有断开，不看后面。路径里的 `-iEX3g4`、`x-New-y` 也被当成了命令。
+- **改法**：这些名字前面紧挨着字母数字、`-`、`.`、`/`、`\`、`:` 时，算路径或名字的一部分。iex 后面也要断开才算。单独成词的照旧拦，比如 `iex "…"`、`| iex`、`; New-Item`、`| Set-Content`、`(Remove-Item …)`。这是出厂规则，在评估开关外面，比原来宽了一点，只对上面这种情况放宽。
+- **用例**：domain 的 task-grant.test.ts 加了路径里带这些字样的 6 个目录，要判只读；单独成词的 7 条，照旧不是只读。p4-task-grant 那条测试失败时，会把命令原文、cwd、结果、全部审计代码和日志都打出来。改之前，这条测试在另一组集成测试同时跑的负载下连跑了 300 次都过：随机目录名正好以 iex 开头的机会很小。
+- 同样的修正跟 P5 分支下一次推送一起带上。
+
+## 只读判定把管道里 $_ 的任意方法调用当成只读（出厂规则，0.4.0 验收修正，2026-12-18）
+
+- **怎么发现的**：2026-12-18 监督线程复审 a546f48 时，在 8853bdc 上经宿主审批口实测（调研、开发两个角色，Codex、Claude 两种执行器都一样）。`Get-ChildItem "<别的登记目录或项目目录>" | ForEach-Object { $_.Delete() }` 被判成只读盘点，宿主按 `allow:grant:inventory_worktrees` 直接放行。`$_.Parent.Delete($true)`（连上一级整个删）、`$_.Create()`（清空文件）、`$_.CopyTo(…)`，写在 Where-Object、Sort-Object、Select-Object 的脚本块里的，包成 `powershell.exe -Command` 的，也都放行。「同仓库其他工作目录直接拒绝」那条也拦不到，因为这句先被当成只读盘点放了。
+- **影响的版本**：这条表达式（task-grant.ts 的 PIPELINE_EXPRESSION）是 12 月 1 日 P4-08 加的，之后的 ux 版本都有，包括 Willem 现在装着的 ux.9。它在评估开关外面。
+- **实测到什么程度**：只在宿主的审批判定上实测过，没在真执行器上跑过。PowerShell 里 `$_.Delete()` 会真删文件，是它本来的行为。
+- **改法**：`$_` / `$PSItem` 后面的方法调用只认一张写死的清单，都不改东西：ToString、Trim、TrimStart、TrimEnd、ToLower、ToUpper、Substring、Split、StartsWith、EndsWith、Contains、IndexOf、PadLeft、PadRight、GetType。不放 Replace，因为文件对象的 Replace 会替换文件；字符串替换用 `-replace` 运算符，那个本来就支持。括号里只许字符串（双引号里不许 `$`）、数字、`$true` / `$false` / `$null`，逗号分开。取属性不带括号的照旧。算出来的属性 `Select-Object @{Name=…;Expression={ … }}` 走同一条表达式。
+- **同类口子查过的**：比较、替换运算符的右边（OPERAND）不许括号，调不了方法；`$(`、`@(`、反引号整句先拦掉；`ForEach-Object Delete`、`% -MemberName` 这种按名字调方法的写法本来就不算只读；`$_.'Delete'()`、`$_.Delete ()` 也不是只读。
+- **用例**：domain 的 task-grant.test.ts 加了监督那 26 条里会改东西的 22 条，加上算出来的属性、`$PSItem`、清单里的方法后面再接别的、`Split("$x")`、`Replace`、包成 powershell.exe 的，共 33 条，都判不是只读、不算盘点；不改东西的 10 条照旧只读。集成测试：调研（Codex，越沙箱）发 `$_.Delete()`、`$_.Parent.Delete($true)`、算出来的属性三句，碰别的登记目录的宿主按受保护路径直接拒（`deny:protected_path`），碰自己目录的问你，审计里没有 allow。改之前这条集成测试是挂的。
+- 跟 P5 分支下一次推送一起带上。
+
+## 设备核对清会话那一步报错被吞掉（脚本，0.4.0 验收修正，2026-12-18）
+
+- device-checks.mjs 用了 sessionIdsOf 却没引入，清会话一进去就报错，被 try / catch 吃掉，会话一个没删，12 段照样全过（监督线程复审 a546f48 时发现）。补了引入。
+- 结果判定加了一条：清会话报错算没过；模拟跑时哪边有会话，哪边就得真删掉了文件。
+- 加这条以后发现，Codex 的模拟执行器原来不写 rollout 文件，只把 thread 存在 mock-threads 里，模拟跑删不到任何 Codex 文件。现在它像真 Codex 一样，在 CODEX_HOME/sessions/年/月/日/ 下留一份 rollout 记录（开头一行 + 每轮结束时的 token_count）。真 Codex 的 rollout 写法没核对过，这份只是照它的样子写的。
+
+## 只读判定、跑测试的判定只认直引号和减号（出厂规则，0.4.0 验收修正，2026-12-18）
+
+- **怎么发现的**：2026-12-18 监督线程复审 34f5ebc 时实测了判定这一侧。PowerShell 把弯引号当引号用：‘ ’ ‚ ‛ 当单引号，“ ” „ 当双引号，还能和直引号互相收尾；– — ― 当减号。判定只认直引号，所以它以为还在引号里的内容，PowerShell 其实已经出了引号，会当命令执行。比如 `Get-Content 'D:\proj\wt1\a.txt’ (del D:\proj\wt1\src -Recurse) ‘'` 被判成只读、算只读盘点；`Get-Content x –Wait` 也判只读；`cd "W” ; del x ; cd “" && npm test` 被认成跑测试。
+- **影响的版本**：8853bdc 和之前所有带只读盘点放行的版本。
+- **实测到什么程度**：只测了判定这一侧。PowerShell 那一侧是按它的词法规则推的，监督线程和我这里都没有 PowerShell，没实测。
+- **改法**：domain 加一个共用判断 hasConfusableChars（shell-words.ts）。命令里只要有 U+2018 到 U+201F、ASCII 减号以外的破折号类（\p{Pd}）、格式字符（\p{Cf}，零宽、改方向）、行或段分隔符、制表和换行以外的控制字符，就不走放行规则：readOnlyCheck 返回不是只读，testCommandOf 返回不是跑测试，交协调助手判的那条路（决定 83，评估开关后面）按看不见的字符不交。中文字和全角标点（，。（）「」）不受影响。破折号「——」也在拦的范围里，宁可多问。同一处把单独的 `\r` 当换行（readOnlyCheck；testCommandOf 原来就不认带 \r 的）。
+- **用例**：task-grant.test.ts 加了监督那 19 条，加上零宽、改方向、行分隔符、响铃字符、`git status\rgit tag v1`，都判不是只读、不算盘点；中文路径、中文 echo（直引号、全角逗号）、`\r` 隔开的两句只读照旧只读。command-policy.test.ts 加了 tc-probe 那几条和长横线、零宽、行分隔符、单独 \r，都不算跑测试；中文目录的 cd 照旧算。集成测试：调研 Codex 发弯引号收尾的两句，宿主问你或拒绝，审计里没有 allow。改之前这条是挂的。
+- **扫出来的拦截类规则**：classifyCommand、isGitWrite、remoteChangeOf 按原文读，引号一包就认不出，直引号也一样（`git 'push' origin main` 判成 worktree 里的普通命令，Claude 写角色直接放行）。监督线程当天定了改法，见下一节。
+
+## 拦截类规则按三种读法认（出厂规则，0.4.0 验收修正，2026-12-18 监督线程定）
+
+- **问题**：push、合并、改历史、装依赖、联网、大范围删除、碰项目外（classifyCommand）、git 写（isGitWrite）、远程变更（remoteChangeOf）都按命令原文认。引号包起来、转义拆开、续行拆开的就认不出：`git 'push' origin main`、`g'it' push`、`git pu""sh`、`git p\ush`、`git 'merge' feature`、`git 're'set --hard`，都判成 worktree 里的普通命令。Claude 写角色在自己目录里跑，宿主直接放行；当前工作区方式下 git 写的拒绝也拦不到。`git send-pack origin main` 也一样认不出。子命令位置是变量的（`G=push; git $G origin main`、`git ${X:-push}`、`$v="push"; git $v`）也认不出。弯引号、长横线写的（`git ‘push’`、`rm ‘/etc/x’`、`Remove-Item . –Recurse`）也认不出。影响 8853bdc 及之前所有版本，只在判定上测过；集成测试走了一遍 Claude 开发的审批口。
+- **改法**（监督线程定：只会多拦，不放行任何新东西）：三种读法取并集，任何一种读法命中就算命中。第一种是原文；第二种去引号（内容留下）、去转义（`\x`、反引号、`^`）、接上续行；第三种先把弯引号换成直引号、ASCII 以外的破折号类换成减号，再按第二种读。共用的 commandReadings 在 shell-words.ts。推送、合并、改历史、装依赖、联网、大范围删除、git 写按这三种读。碰项目外和远程变更这两条自己本来就会按 shell 规则去引号、去转义再看，只给它们原文和弯引号换直的两种读法（typographicReadings）：第一版也给了去过引号的文本，全量里探针回归集退了 8 条（node -e 脚本里的 `/\r?\n/` 被当成项目外的绝对路径），数据库清单退了 4 条（sqlcmd 的 `(localdb)\MSSQLLocalDB` 去掉反斜杠以后被当成别的机器），改成两种读法以后都回来了。碰项目外的原因码：原文没碰到、换过的才碰到的，记 dequoted。git 子命令位置是 `$`、`%` 开头的（变量或替换）按推送处理，isGitWrite 也算写；`-C $DIR`、`-c x=$P` 这种值在参数位置的照旧。PUSH 加了 send-pack，isGitWrite 的写子命令也加了它。
+- **不多拦的**：不是「有弯引号就整条问」。中文提交说明里的 “” 和 —— 不会多出卡片（`git commit -m "修复“今天”的判断 —— 见说明"` 照旧放行，有用例钉住）。
+- **提交说明开头的词**（bc5523c 修正）：第一版去引号那种读法会把引号里开头的词也读出来，`git commit -m "push later"`、`"merge 两处重复代码"`、`"reset 计数器"` 被判成推送 / 合并 / 改历史。现在去过引号的两种读法里，这三类只认 git 子命令位置上的词（跳过 -C 目录、-c 值、--参数），这三句回到 worktree 里的普通命令；拆开写、弯引号写的照拦。原文读法照旧宽松：`-m "fix push"`、`grep -rn "git push" docs` 和 ux.9 一样判推送，多一次审批，这次不动。装依赖、联网、大范围删除不动。
+- **全局参数带值又给子命令加引号的**（监督线程复审 71516fc）：上一条收窄放掉了 a231cd4 拦得住的一类：`git --git-dir .git 'push'`、`git -C 'sub dir' 'push'`、`git -c 'user.name=a b' 'push'`，merge、reset、rebase 同样（`"C:\Program Files\Git\cmd\git.exe" 'push'` a231cd4 也认不出）。自然会出现的样子是工具把每个参数都加引号：`& "git" "-C" "D:\My Projects\app" "push"`。补一种读法（shell-words.ts gitCallsOf，和别的读法取并集，别的读法不动）：按 shell 规则切成有顺序的词（两种反斜杠读法、弯引号换直的各走一遍），程序名是 git / git.exe 的词（带路径取最后一段）往后跳过全局参数（-C、-c、--git-dir、--work-tree、--namespace、--super-prefix、--config-env 不带 = 时连值一起跳，别的 - 开头的跳一个），停下的词就是子命令；带空白的词（sh -c "…"、powershell -Command "…"）再看一层，最多三层。classifyCommand 的推送 / 合并 / 改历史和 isGitWrite 都用它；子命令是 $ 或 % 开头的按推送 / 写。监督的探测 cc-probe3：messages 23 条、still 18 条一条没变，globals 29 条都拦住；79 条表不变。
+- **用例**：监督的探测表 79 条（cc-probe-8853bdc），原来认得出的一条没退步，认不出的 15 条现在都认得出。command-policy.test.ts 加了这些写法和弯引号、长横线写的，还有不多拦的那几条。remote-change.test.ts 加了弯引号、引号拆开的 gh、npm、curl。集成测试：Claude 开发在自己的 worktree 里发 `git 'push' origin main` 等 7 条，宿主都不直接放行，审计里没有 allow；中文提交说明那条照旧放行。改之前这条是挂的。
+- **已知限制**（判定上测过）：子命令拆成两半放进变量的（`a=pu; b=sh; git $a$b`）因为子命令位置是变量，按推送拦住了。认不出的：程序名本身放进变量的（`x=git; $x push`、`g=$(echo git); $g push`），用 `-c alias.p=push` 起别名再调的（`git -c alias.p=push p origin main`）。脚本、别的程序里再拼出来的照旧只看文本。
