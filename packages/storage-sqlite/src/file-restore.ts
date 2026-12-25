@@ -250,9 +250,11 @@ function replacedBy(dataRoot: string, fresh: readonly string[]): string[] {
   return names.filter((name) => existsSync(join(dataRoot, name)));
 }
 
+const linkError = (path: string) => new Error(`备份里的 ${path} 是一个链接，不能用`);
+
 function refuseLinks(path: string): void {
   const stat = lstatSync(path);
-  if (stat.isSymbolicLink()) throw new Error(`备份里的 ${path} 是一个链接，不能用`);
+  if (stat.isSymbolicLink()) throw linkError(path);
   if (stat.isDirectory()) for (const name of readdirSync(path)) refuseLinks(join(path, name));
 }
 
@@ -279,9 +281,11 @@ async function writeJournal(path: string, journal: Journal): Promise<void> {
   await renameWhenFree(`${path}.tmp`, path);
 }
 
-/** 一个一个拷：cpSync 拷文件夹时出错，Windows 上只报得出目标文件夹，错误码也不对。里面没有链接，前面查过。 */
+/** 一个一个拷：cpSync 拷文件夹时出错，Windows 上只报得出目标文件夹，错误码也不对。前面查过没有链接，查完到这里之间可能被换成了，拷每一个之前再认一遍。 */
 function copyIn(from: string, to: string): void {
-  if (!lstatSync(from).isDirectory()) return copyFileSync(from, to);
+  const stat = lstatSync(from);
+  if (stat.isSymbolicLink()) throw linkError(from);
+  if (!stat.isDirectory()) return copyFileSync(from, to);
   mkdirSync(to, { recursive: true });
   for (const name of readdirSync(from)) copyIn(join(from, name), join(to, name));
 }

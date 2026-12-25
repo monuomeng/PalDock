@@ -241,6 +241,27 @@ describe('从备份恢复：换文件', () => {
   });
 });
 
+describe('检查以后才换成链接的', () => {
+  it('拷的时候再认一遍：不跟着链接走，原来的不动', async () => {
+    const before = tree();
+    const outside = mkdtempSync(join(tmpdir(), 'paldock-outside-'));
+    writeFileSync(join(outside, 'x.txt'), '外面的');
+    // 看盘上还有多少地方这一步，正好在检查之后、拷之前
+    const swap = () => {
+      symlinkSync(outside, at('backups', MANUAL, 'artifacts', 'out'), 'junction');
+      return Infinity;
+    };
+    try {
+      const error = await failure(restoreBackup(dir, { backup: MANUAL, stamp: STAMP }, { free: swap }));
+      expect(error).toMatchObject({ untouched: true, message: expect.stringContaining('是一个链接') as string });
+      expect(tree()).toEqual(before);
+      expect(readdirSync(dir).filter((n) => n.startsWith('restore-'))).toEqual([]);
+    } finally {
+      rmSync(outside, { recursive: true });
+    }
+  });
+});
+
 describe('换到一半', () => {
   /** 第 n 次改名时出事；数一数一共改几次名。 */
   const counting = (failAt: number, how: () => never) => {
