@@ -199,7 +199,7 @@ describe('审阅放进一次性副本（review_copy）', () => {
     expect(existsSync(join(worktree, 'scratch'))).toBe(false);
     const [changed] = audit(review.request.runId, 'review_copy.changed');
     expect(changed).toMatchObject({ result: 'notice:review_copy_changed:tracked:1:added:1', target: '改了或删了已跟踪的文件：src/report.md；新建：scratch/try.js' });
-    await until(registered, (list) => !list.includes(copy), '登记清掉');
+    await until(registered, (list) => !list.includes(basename(copy)), '登记清掉');
   });
 
   it('改了已跟踪的文件还交「通过」：闸门不采纳，交给你（原因里列文件名）；只新建了文件的通过照常', async () => {
