@@ -29,6 +29,9 @@ jobs:
       - run: pnpm build
       - name: 造一年的数据
         run: node scripts/p6/year-data.mjs --out soak-data
+      # 只量不判：备份以后内存那一步是什么、项目看板的时间花在哪
+      - name: 备份和看板分开量
+        run: node scripts/p6/soak-probe.mjs --data soak-data
       # 5 小时加收尾；编译和造数据约 10 分钟，留着余量，免得到点被掐掉、看不到汇总
       - name: 长跑 5 小时
         run: node scripts/p6/soak.mjs --data soak-data --out soak-out --minutes 300

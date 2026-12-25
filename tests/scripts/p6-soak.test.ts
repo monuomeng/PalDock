@@ -69,6 +69,12 @@ describe('长跑的判断', () => {
     expect(judge(samples(() => 100, () => null), {}, []).checks.map((c) => c.name)).not.toContain('句柄数不涨');
   });
 
+  it('内存分项和线程只报不判；服务没报的不写', () => {
+    const { ok, parts } = judge(samples(() => 100).map((s, i) => ({ ...s, heapUsedMb: 20 + i, externalMb: null })), {}, []);
+    expect(ok).toBe(true);
+    expect(parts).toEqual({ heapUsedMb: { from: 29, to: 65 } });
+  });
+
   it('百分位', () => {
     expect(percentile([5, 1, 4, 2, 3], 0.95)).toBe(5);
     expect(percentile(Array.from({ length: 100 }, (_, i) => i + 1), 0.95)).toBe(96);
