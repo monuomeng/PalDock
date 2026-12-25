@@ -651,7 +651,7 @@ export class LocalService {
       log(`migration v${store.migration.from}→v${store.migration.to}, interrupted runs: ${interruptedRuns}`);
       if (process.env.PALDOCK_LOOP_MONITOR === '1') watchEventLoop(log);
       store.db.onDamaged = options.onDamaged;
-      restoreOpened(dataRoot);
+      if (!restoreOpened(dataRoot)) log('restore record is held by another program: kept until the next start');
       return service;
     } catch (raw) {
       const error = asDamage(raw);

@@ -1,5 +1,5 @@
-import { closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED, UnopenedRestore, type MemoryAfterRestore, type MemoryTombstone } from '@paldock/contracts';
 import { matchesManifest, MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
 import { assertSpace, sizeOf } from './disk-space.js';
@@ -57,7 +57,7 @@ export async function restoreBackup(dataRoot: string, { backup, stamp, broken }:
     mkdirSync(staging);
     for (const { from, to } of parts) {
       mkdirSync(dirname(join(staging, to)), { recursive: true });
-      cpSync(from, join(staging, to), { recursive: true });
+      copyIn(from, join(staging, to));
     }
     const brokenLinks = checkStaged(join(staging, 'paldock.db'));
     // 都落了盘才开始换：不然刚换完就断电，记录写着换好了，产物和记忆却是空的
@@ -68,16 +68,18 @@ export async function restoreBackup(dataRoot: string, { backup, stamp, broken }:
     const original = last ? { original: last.original, broken: last.broken } : { original: beforeRestoreName(stamp), broken };
     journal = { backup, stamp, ...original, ...(matchesManifest(source) ? {} : { altered: true }), ...(brokenLinks ? { brokenLinks } : {}), old: replacedBy(dataRoot, fresh), fresh };
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
-    throw new RepairFailedError(true, error);
+    remove(staging);
+    throw new RepairFailedError(true, naming(dataRoot, error));
   }
   try {
-    writeJournal(join(dataRoot, JOURNAL), journal);
+    await writeJournal(join(dataRoot, JOURNAL), journal);
     for (const name of journal.old) await move(join(dataRoot, name), join(aside, name), rename);
     for (const name of journal.fresh) await move(join(staging, name), join(dataRoot, name), rename);
     // 记录改了名才算换完
-    renameSync(join(dataRoot, JOURNAL), join(dataRoot, RESTORE_UNOPENED));
+    await renameWhenFree(join(dataRoot, JOURNAL), join(dataRoot, RESTORE_UNOPENED));
   } catch (error) {
+    // 换回去要时间，先看清现在是谁占着
+    const cause = naming(dataRoot, error);
     let back = true;
     try {
       await undoHalfRestore(dataRoot, rename);
@@ -85,14 +87,14 @@ export async function restoreBackup(dataRoot: string, { backup, stamp, broken }:
     } catch {
       back = false;
     }
-    throw new RepairFailedError(back, error, '文件换到一半，下次启动会先换回原来的');
+    throw new RepairFailedError(back, cause, '文件换到一半，下次启动会先换回原来的');
   }
-  rmSync(staging, { recursive: true, force: true });
+  remove(staging);
 }
 
 /**
  * 上次恢复换到一半（断电、被结束）：换回原来的，返回有没有换。没换到一半的只清掉拷到一半的备份。每一步都能重复做。
- * 临时文件夹里没有了的，就是已经放进数据目录的那份。记录读不懂抛 RestoreJournalError。
+ * 临时文件夹里没有了的，就是已经放进数据目录的那份。记录读不懂抛 RestoreJournalError；文件被占着、换不回来抛 RepairFailedError，记录留着，下次接着换。
  */
 export async function undoHalfRestore(dataRoot: string, rename: NonNullable<RestoreOptions['rename']> = renameWhenFree): Promise<boolean> {
   const path = join(dataRoot, JOURNAL);
@@ -101,13 +103,17 @@ export async function undoHalfRestore(dataRoot: string, rename: NonNullable<Rest
     const { stamp, old, fresh } = readJournal(path);
     const staging = join(dataRoot, stagingName(stamp));
     const aside = join(dataRoot, 'backups', beforeRestoreName(stamp));
-    for (const name of fresh) if (existsSync(join(dataRoot, name)) && !existsSync(join(staging, name))) await move(join(dataRoot, name), join(staging, name), rename);
-    for (const name of old) if (existsSync(join(aside, name))) await move(join(aside, name), join(dataRoot, name), rename);
-    renameSync(path, join(dataRoot, UNDONE));
+    try {
+      for (const name of fresh) if (existsSync(join(dataRoot, name)) && !existsSync(join(staging, name))) await move(join(dataRoot, name), join(staging, name), rename);
+      for (const name of old) if (existsSync(join(aside, name))) await move(join(aside, name), join(dataRoot, name), rename);
+      await renameWhenFree(path, join(dataRoot, UNDONE));
+    } catch (error) {
+      throw new RepairFailedError(false, naming(dataRoot, error), '上次恢复换到一半，要先换回原来的才能打开；数据都还在，再打开一次会接着换');
+    }
     for (const dir of [join(aside, 'memory'), aside]) removeEmpty(dir);
   }
-  rmSync(`${path}.tmp`, { force: true });
-  for (const name of existsSync(dataRoot) ? readdirSync(dataRoot).filter((n) => STAGING.test(n)) : []) rmSync(join(dataRoot, name), { recursive: true, force: true });
+  remove(`${path}.tmp`);
+  for (const name of existsSync(dataRoot) ? readdirSync(dataRoot).filter((n) => STAGING.test(n)) : []) remove(join(dataRoot, name));
   return half;
 }
 
@@ -115,13 +121,13 @@ export async function undoHalfRestore(dataRoot: string, rename: NonNullable<Rest
 export function restoreUndone(dataRoot: string): boolean {
   const path = join(dataRoot, UNDONE);
   if (!existsSync(path)) return false;
-  rmSync(path);
+  remove(path);
   return true;
 }
 
-/** 换进来的这份成功打开了：不用再记着。 */
-export function restoreOpened(dataRoot: string): void {
-  rmSync(join(dataRoot, RESTORE_UNOPENED), { force: true });
+/** 换进来的这份成功打开了：不用再记着。删不动回 false，下次打开再删。 */
+export function restoreOpened(dataRoot: string): boolean {
+  return remove(join(dataRoot, RESTORE_UNOPENED));
 }
 
 /** 换进来还没成功打开过的那份有什么要说的：和它自己的清单对不上、里面有几处互相对不上。 */
@@ -267,10 +273,52 @@ function checkStaged(file: string): number {
 }
 
 /** 写完整、落了盘才算有这份记录：半份的会读不懂，换不回来。 */
-function writeJournal(path: string, journal: Journal): void {
+async function writeJournal(path: string, journal: Journal): Promise<void> {
   writeFileSync(`${path}.tmp`, JSON.stringify(journal));
   flush(`${path}.tmp`);
-  renameSync(`${path}.tmp`, path);
+  await renameWhenFree(`${path}.tmp`, path);
+}
+
+/** 一个一个拷：cpSync 拷文件夹时出错，Windows 上只报得出目标文件夹，错误码也不对。里面没有链接，前面查过。 */
+function copyIn(from: string, to: string): void {
+  if (!lstatSync(from).isDirectory()) return copyFileSync(from, to);
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) copyIn(join(from, name), join(to, name));
+}
+
+/** 收拾用过的临时文件。Windows 上可能正被杀毒软件扫着：删不动就留给下次启动，数据已经换好（或换回来）了，不能为这个算没做成。 */
+function remove(path: string): boolean {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 动不了是因为被别的程序占着的，说清是哪一个文件；别的错误原样。 */
+function naming(dataRoot: string, error: unknown): unknown {
+  const { code, path } = error as NodeJS.ErrnoException;
+  if (!path || !(code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) return error;
+  // 文件夹里有文件开着时，系统只说改不了文件夹的名、没有权限
+  const folder = lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  const busy = folder ? busyIn(path) : code === 'EBUSY' ? path : undefined;
+  if (busy) return new Error(`${relative(dataRoot, busy)} 被别的程序占着，关掉那个程序再试。出错的原话：${(error as Error).message}`, { cause: error });
+  return folder ? new Error(`${relative(dataRoot, path)} 里有文件被别的程序开着，或者没有权限。出错的原话：${(error as Error).message}`, { cause: error }) : error;
+}
+
+/** 文件夹里第一个被占着的文件：改成它自己现在的名字，什么都不变，占着的会被拒。 */
+function busyIn(dir: string): string | undefined {
+  for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
+    const path = join(entry.parentPath, entry.name);
+    if (!entry.isFile()) continue;
+    try {
+      renameSync(path, path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EBUSY') return path;
+    }
+  }
+  return undefined;
 }
 
 /** 文件夹里每个文件都落盘。Windows 上只读的文件打不开来落盘，跳过：不能为这个恢复不了。 */
