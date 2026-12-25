@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { cleanCopies, IntegrationService, McpGateway, PlanService, outsideChanges, ReviewGate, RunSupervisor, setEvalGroups, TaskGraphScheduler, watchOutside } from '@paldock/application';
 import type { CheckCommand, EvalGroup, GitOpRecord, HostedProcessRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { linksInto } from '@paldock/platform';
@@ -176,6 +176,7 @@ function submitReview(run: FakeRun, decision: 'accept' | 'rework') {
 }
 const audit = (runId: string, action: string) => store.audit.ofActor(`run:${runId}`, action);
 const copyOf = (review: FakeRun) => join(dataRoot, 'copies', review.request.runId);
+/** 登记里写的是真实路径（Windows 的短名、macOS 的链接都解开了），按目录名认：副本的目录名就是 Run 的编号。 */
 const registered = () => git(repo, 'worktree', 'list', '--porcelain');
 const command = (cmd: string, cwd: string) => ({ kind: 'command' as const, summary: `运行：${cmd}`, command: cmd, cwd, detail: cmd });
 
@@ -187,7 +188,7 @@ describe('审阅放进一次性副本（review_copy）', () => {
     expect(review.request.cwd).toBe(copy);
     expect(readFileSync(join(copy, 'src/report.md'), 'utf8')).toBe('# 报告\n');
     expect(git(copy, 'rev-parse', 'HEAD').trim()).toBe(store.runs.getResult(store.runs.latestRun(dev.id)!.id)!.commitSha);
-    expect(registered()).toContain(copy);
+    expect(registered()).toContain(basename(copy));
     expect(audit(review.request.runId, 'review_copy.created')).toHaveLength(1);
 
     submitReview(review, 'rework');

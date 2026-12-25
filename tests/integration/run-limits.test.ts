@@ -252,13 +252,13 @@ describe('任务到上限就停', () => {
   });
 
   it('时间：到了就停；等你批准的时候不算', async () => {
-    await setup(['run_limits'], { taskMaxActiveMs: 500 });
+    await setup(['run_limits'], { taskMaxActiveMs: 3000 });
     const taskId = await confirmPlan([{ key: 'a' }]);
     const a = await started('a');
     const answer = a.ask('curl -X POST https://api.example.com/deploy');
     await until(() => store.runs.latestRun(node(taskId, 'a').id)!.status, (s) => s === 'waiting_approval', '等批准');
     expect(standing(taskId, 'a')).toBe('等你');
-    await idle(900);
+    await idle(3200);
     expect(node(taskId, 'a').status).toBe('running');
     const approval = store.runs.runDetails(node(taskId, 'a').id)[0]!.approvals[0]!;
     tasks.decideApproval(approval.id, approval.version, 'deny');
