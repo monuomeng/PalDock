@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -44,7 +44,8 @@ describe('认链接的复制和删除', () => {
     expect(await linksInto(copy, project)).toEqual([]);
     expect(readFileSync(join(copy, 'node_modules/a/index.js'), 'utf8')).toBe('module.exports = 1;\n');
     expect(readFileSync(join(copy, 'packages/p/node_modules/a/index.js'), 'utf8')).toBe('module.exports = 1;\n');
-    expect(resolve(copy, 'node_modules', readlinkSync(join(copy, 'node_modules/b')))).toBe(resolve(outside, 'store/b'));
+    // 改写成的是真实路径（临时目录在 Windows 上可能是 8.3 短名，在 macOS 上经过一层链接）
+    expect(resolve(copy, 'node_modules', readlinkSync(join(copy, 'node_modules/b')))).toBe(realpathSync.native(join(outside, 'store/b')));
     // 经副本里的链接写东西，写进副本，不写进来源
     writeFileSync(join(copy, 'node_modules/a/cache.txt'), 'c');
     expect(existsSync(join(project, 'node_modules/.pnpm/a@1/node_modules/a/cache.txt'))).toBe(false);

@@ -98,6 +98,8 @@ async function setup(mode: 'worktree' | 'current', groups: EvalGroup[] = ['revie
   mkdirSync(repo);
   mkdirSync(dataRoot);
   git(repo, 'init', '-q', '-b', 'main');
+  // Windows 上的 git 默认检出成 CRLF；这里比的是内容
+  git(repo, 'config', 'core.autocrlf', 'false');
   writeFileSync(join(repo, 'README.md'), '# demo\n');
   writeFileSync(join(repo, 'old.txt'), 'old\n');
   writeFileSync(join(repo, '.gitignore'), 'node_modules\n.env\n');
