@@ -53,10 +53,10 @@ export interface InspectionDeps {
   remoteOf?(rootPath: string): Promise<string | null>;
   /** 凭据库里那一项的令牌；没有为 null。 */
   token(credential: string): Promise<string | null>;
-  /** 项目目录最新一次提交（健康的证据）；读不到为 null。缺省跑 `git log -1`。 */
-  lastCommit?(rootPath: string): Promise<{ sha: string; at: string } | null>;
+  /** 项目目录最新一次提交（健康的证据）；读不到为 null。缺省跑 `git log -1`。board：看板在看的项目，可以先给上次读到的（见 StewardService.look）。 */
+  lastCommit?(rootPath: string, board?: string): Promise<{ sha: string; at: string } | null>;
   /** 项目目录有没有没合完的（健康的证据，只读）。缺省见 repo-state.ts。 */
-  repoState?(rootPath: string): Promise<RepoState>;
+  repoState?(rootPath: string, board?: string): Promise<RepoState>;
   /** 一次巡检的命中（底子那次不叫）。 */
   onHits?(workspaceId: string, hits: InspectionHitRecord[]): void;
   /**
@@ -305,8 +305,9 @@ export class InspectionService {
   /**
    * 健康和依据：检查线（带上一个状态；只算现在还盯着的分支）、最近一次检查退出码、处在阻塞的子任务、
    * 最近做成的任务、最新提交、他改阶段的时刻（监督定的读法 4）。
+   * onBoard：看板要的，git 那两样先用上次读到的，不等。
    */
-  async health(workspaceId: string): Promise<HealthView> {
+  async health(workspaceId: string, onBoard = false): Promise<HealthView> {
     const evidence: Evidence[] = [];
     const src = this.store.inspection.source(workspaceId);
     const watched = new Set(src ? this.branchesOf(src) : []);
@@ -323,9 +324,12 @@ export class InspectionService {
     for (const b of local.blocked) evidence.push({ kind: 'task', at: b.at, ref: b.subtaskId, line: `task:${b.subtaskId}`, signal: 'blocked', text: '子任务阻塞' });
     if (local.lastDoneTask) evidence.push({ kind: 'task', at: local.lastDoneTask.at, ref: local.lastDoneTask.taskId, line: 'task-done', signal: 'neutral', text: '任务完成' });
     const workspace = this.store.tasks.getWorkspace(workspaceId);
-    const head = workspace ? await (this.deps.lastCommit ?? headOf)(workspace.rootPath) : null;
+    const board = onBoard ? workspaceId : undefined;
+    const [head, repo] = workspace
+      ? await Promise.all([(this.deps.lastCommit ?? headOf)(workspace.rootPath, board), (this.deps.repoState ?? repoStateOf)(workspace.rootPath, board)])
+      : [null, null];
     if (head) evidence.push({ kind: 'commit', at: head.at, ref: head.sha, line: 'commit', signal: 'neutral', text: head.sha.slice(0, 7) });
-    if (workspace) evidence.push(...this.repoEvidence(workspaceId, await (this.deps.repoState ?? repoStateOf)(workspace.rootPath)));
+    if (repo) evidence.push(...this.repoEvidence(workspaceId, repo));
     const status = this.store.inspection.status(workspaceId);
     if (status?.stageChangedAt) evidence.push({ kind: 'stage', at: status.stageChangedAt, ref: `stage:${status.stage}`, line: 'stage', signal: 'neutral', text: status.stage });
     return healthOf(evidence, this.now());

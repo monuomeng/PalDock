@@ -127,6 +127,14 @@ const hitMatterKey = (hit: InspectionHitRecord) => `${tierOf(hit) === 'call' ? C
 const COMMIT_MAX = 200;
 /** git log 的结果每个项目在内存里留这么久（看板一开就是每个项目一次）。 */
 const COMMIT_CACHE_MS = 30_000;
+
+/** 一次 git 读取：什么时候开始的、结果。last：最近一次读完的（可能是上一次的）。boards：先拿了旧的给看板的项目，读完不一样要叫页面重画。 */
+interface GitLook<T> {
+  at: number;
+  value: Promise<T>;
+  last: { value: T } | undefined;
+  boards: Set<string>;
+}
 /** 同时最多跑几个 git（看板第一次打开时每个项目一次，监督审 5c84ae5 b）。 */
 const GIT_PARALLEL = 4;
 const RECENT_LIMIT = 20;
@@ -210,8 +218,8 @@ export function hitText(hit: InspectionHitRecord): string {
 
 export class StewardService {
   private readonly now: () => Date;
-  private readonly commitCache = new Map<string, { at: number; value: Promise<CommitLine[] | null> }>();
-  private readonly repoCache = new Map<string, { at: number; value: Promise<RepoState> }>();
+  private readonly commitCache = new Map<string, GitLook<CommitLine[] | null>>();
+  private readonly repoCache = new Map<string, GitLook<RepoState>>();
   private gitRunning = 0;
   private readonly gitWaiting: (() => void)[] = [];
 
@@ -231,10 +239,13 @@ export class StewardService {
 
   // ---- 看板和项目页 ----
 
-  /** 看板：每个项目一行（不列个人空间），阻塞、有风险、等跟进多的在前，再按名字。 */
+  /**
+   * 看板：每个项目一行（不列个人空间），阻塞、有风险、等跟进多的在前，再按名字。
+   * 不等 git（Windows 上起一个进程就要几十毫秒，一个项目三个）：提交和合并冲突先用上次读到的，读完变了经 changed 叫页面重画；从来没读过的才等。
+   */
   async board(): Promise<StewardBoard> {
     const projects = this.projects();
-    const rows: BoardRow[] = await Promise.all(projects.map(async (w) => ({ ...(await this.head(w)), waiting: this.waiting(w.id).length, inspect: this.inspectColumn(w.id) })));
+    const rows: BoardRow[] = await Promise.all(projects.map(async (w) => ({ ...(await this.head(w, true)), waiting: this.waiting(w.id).length, inspect: this.inspectColumn(w.id) })));
     const rank = (r: BoardRow) => (r.health === 'blocked' ? 0 : r.health === 'risk' ? 1 : 2);
     rows.sort((a, b) => rank(a) - rank(b) || b.waiting - a.waiting || a.name.localeCompare(b.name, 'zh-CN'));
     const count = (h: string) => rows.filter((r) => r.health === h).length;
@@ -250,8 +261,8 @@ export class StewardService {
   }
 
   /** 最新一次提交（给巡检服务算健康用，和近况共用一次 git 调用）。 */
-  async headCommit(rootPath: string): Promise<{ sha: string; at: string } | null> {
-    const first = (await this.commits(rootPath))?.[0];
+  async headCommit(rootPath: string, board?: string): Promise<{ sha: string; at: string } | null> {
+    const first = (await this.commits(rootPath, board))?.[0];
     return first ? { sha: first.sha, at: first.at } : null;
   }
 
@@ -673,22 +684,38 @@ export class StewardService {
   }
 
   /** 项目目录有没有没合完的（给巡检服务算健康用）：和提交记录一样在内存里留 30 秒、占同一组 git 位子。 */
-  repoState(rootPath: string): Promise<RepoState> {
-    const at = this.now().getTime();
-    const hit = this.repoCache.get(rootPath);
-    if (hit && at - hit.at < COMMIT_CACHE_MS) return hit.value;
-    const value = this.gitSlot(() => (this.deps.repoState ?? repoStateOf)(rootPath)).catch((): RepoState => ({ readable: false, conflicts: [], inProgress: null }));
-    this.repoCache.set(rootPath, { at, value });
-    return value;
+  repoState(rootPath: string, board?: string): Promise<RepoState> {
+    return this.look(this.repoCache, rootPath, () => (this.deps.repoState ?? repoStateOf)(rootPath), { readable: false, conflicts: [], inProgress: null }, board);
   }
 
-  private commits(rootPath: string): Promise<CommitLine[] | null> {
+  private commits(rootPath: string, board?: string): Promise<CommitLine[] | null> {
+    return this.look(this.commitCache, rootPath, () => (this.deps.commits ?? gitCommits)(rootPath), null, board);
+  }
+
+  /**
+   * 30 秒内读过的不再读。board（看板在看的项目）：有上次读完的就先给它，不等；读完不一样再叫这个项目重画。
+   * 读不出来的算 failed。
+   */
+  private look<T>(cache: Map<string, GitLook<T>>, rootPath: string, read: () => Promise<T>, failed: T, board: string | undefined): Promise<T> {
     const at = this.now().getTime();
-    const hit = this.commitCache.get(rootPath);
-    if (hit && at - hit.at < COMMIT_CACHE_MS) return hit.value;
-    const value = this.gitSlot(() => (this.deps.commits ?? gitCommits)(rootPath)).catch(() => null);
-    this.commitCache.set(rootPath, { at, value });
-    return value;
+    let look = cache.get(rootPath);
+    if (!look || at - look.at >= COMMIT_CACHE_MS) {
+      const last = look?.last;
+      const inSlot = () => this.gitSlot(read).catch(() => failed);
+      // Windows 上起进程那一下整个服务都停着：看板不等它的话，先让这次的回答发出去
+      const value = board !== undefined && last ? new Promise<void>((resolve) => setImmediate(resolve)).then(inSlot) : inSlot();
+      const started: GitLook<T> = { at, value, last, boards: new Set() };
+      void value.then((fresh) => {
+        started.last = { value: fresh };
+        if (last && JSON.stringify(last.value) !== JSON.stringify(fresh)) for (const id of started.boards) this.deps.changed?.(id);
+        started.boards.clear();
+      });
+      cache.set(rootPath, started);
+      look = started;
+    }
+    if (board === undefined || !look.last) return look.value;
+    look.boards.add(board);
+    return Promise.resolve(look.last.value);
   }
 
   /** 同时最多 GIT_PARALLEL 个；跑完的那个把位子直接交给排着的下一个。 */
@@ -704,11 +731,11 @@ export class StewardService {
     }
   }
 
-  private async head(w: WorkspaceRecord): Promise<StewardHead> {
+  private async head(w: WorkspaceRecord, onBoard = false): Promise<StewardHead> {
     const now = this.now();
     const status = this.store.inspection.status(w.id);
     const stage = status?.stage ?? 'iterating';
-    const view = await this.deps.inspection.health(w.id);
+    const view = await this.deps.inspection.health(w.id, onBoard);
     const title = status?.milestoneTitle ?? null;
     const on = status?.milestoneOn ?? null;
     return {

@@ -163,6 +163,9 @@ function watchEventLoop(log: (message: string) => void): void {
   setInterval(() => {
     perfLog(log, `loop delay max ${Math.round(histogram.max / 1e6)}ms p99 ${Math.round(histogram.percentile(99) / 1e6)}ms`);
     histogram.reset();
+    const { heapUsed, external, arrayBuffers } = process.memoryUsage();
+    const mb = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
+    perfLog(log, `memory heapUsed ${mb(heapUsed)}MB external ${mb(external)}MB arrayBuffers ${mb(arrayBuffers)}MB`);
   }, 5000).unref();
 }
 
@@ -429,8 +432,8 @@ export class LocalService {
         store,
         reader: new GithubReader(options.githubFetch ? { fetch: options.githubFetch } : {}),
         token: (name) => tokens.read(name),
-        lastCommit: (rootPath) => service.steward.headCommit(rootPath),
-        repoState: (rootPath) => service.steward.repoState(rootPath),
+        lastCommit: (rootPath, board) => service.steward.headCommit(rootPath, board),
+        repoState: (rootPath, board) => service.steward.repoState(rootPath, board),
         onHits: (workspaceId, hits) => service.steward.hitsFound(workspaceId, hits),
         // 打开巡检那一次的出事不另说：回执已经说了
         onTrouble: (workspaceId, kind, reason) => void (enabling.has(workspaceId) || service.steward.inspectionTrouble(workspaceId, kind, reason)),
