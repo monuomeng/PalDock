@@ -39,9 +39,9 @@
 | ID | 优先 | 状态 | 要点 | 落点 | 备注 |
 |---|---|---|---|---|---|
 | P6-01 | 高 | 🧪 | 升级护栏：升级前检查、备份、失败整体退回、旧版拒绝打开新数据 | `storage-sqlite`、`recovery.ts` | 真实数据副本升级没试 |
-| P6-02 | 高 | 🧪 | 从备份恢复：界面上选、换到一半断电能退回、恢复后不自动接着跑 | `restore*`、`backup-list.ts` | Windows 上占着文件时没试 |
+| P6-02 | 高 | 🧪 | 从备份恢复：界面上选、换到一半断电能退回、恢复后不自动接着跑 | `restore*`、`backup-list.ts`、`scripts/p6/restore-check.mjs` | Windows 上占着文件时的 10 种情形写成了脚本，由 CI 的 Windows 那边跑，还没跑过；他电脑上没试 |
 | P6-03 | 高 | 🧪 | 启动失败和崩溃：坏在哪说清楚、旧执行器没退就锁住目录 | `recovery.ts`、`old-runs.ts` | Windows 真实执行器没试 |
-| P6-04 | 中 | 🔄 | 长时间运行和数据保留：占多少、能清什么 | `old-files.ts`、`scripts/p6/soak.mjs` | 差 24 小时那一次 |
+| P6-04 | 中 | 🔄 | 长时间运行和数据保留：占多少、能清什么 | `old-files.ts`、`scripts/p6/soak.mjs` | 差 24 小时那一次。Windows 构建机上 5 小时的（`soak.yml`，提交说明带 [soak] 才跑，模拟执行器）还没跑过，跑了也不顶替它 |
 | P6-05 | 高 | 🧪 | 睡眠、时区、断网：提醒按当地时间，批准先看对应关系 | `answer-order.ts`、`channel-hub.ts` | 真机睡一夜没试 |
 | P6-06 | 中 | 🧪 | 诊断导出：先看全文再存 | `diagnostic-bundle.ts` | |
 | P6-07 | 高 | 🧪 | 隐私和依赖审查 | [内容会出现在哪](../../ops/where-content-shows.md) | |

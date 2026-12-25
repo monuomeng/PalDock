@@ -58,6 +58,12 @@ describe('长跑的判断', () => {
     expect(failed(samples(() => 100), {}, [{ at: '', name: 'task.get', message: 'x' }])).toEqual(['命令没有报错']);
   });
 
+  it('Windows：句柄平时几百个，涨 5% 以内算平；自己占的内存单独看；问不到的那几次不算', () => {
+    const windows = (own: (i: number) => number, handles: (i: number) => number) => samples(() => 100, handles).map((s, i) => (i % 7 === 3 ? { rssMb: null, privateMb: null, handles: null, children: null } : { ...s, privateMb: own(i) }));
+    expect(failed(windows(() => 80, (i) => 400 + i / 5), {}, [])).toEqual([]);
+    expect(failed(windows((i) => 80 + i, (i) => 400 + i), {}, [])).toEqual(['自己占的内存不持续涨', '句柄数不涨']);
+  });
+
   it('采样太少不下结论；读不到句柄的系统只看内存', () => {
     expect(failed(samples(() => 100).slice(0, 5), {}, [])).toContain('采样够不够判断');
     expect(judge(samples(() => 100, () => null), {}, []).checks.map((c) => c.name)).not.toContain('句柄数不涨');

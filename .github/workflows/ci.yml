@@ -40,6 +40,9 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' }}
       - run: node scripts/check-licenses.mjs
         if: ${{ !cancelled() }}
+      # 从备份恢复时，数据库、-wal、备份、记忆库、产物真被别的进程占着：要么整体换好，要么整体退回并说清是哪个文件（P6-02）；都在临时目录里
+      - run: node scripts/p6/restore-check.mjs
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
       # 强杀、只读、文件被别的程序占着时，服务停得对不对、动没动数据（P6-01、P6-02、P6-03）；都在临时目录里。Windows 上还没跑过，先放最后，不挡别的
       - run: node scripts/p6/startup-check.mjs
         if: ${{ !cancelled() }}
