@@ -190,6 +190,13 @@ export function gateReasonCodes(text) {
   return codes.length > 0 ? codes : ['other'];
 }
 
+/** from 以后的唤醒，按先后；carried：只记进度、没单开一轮的（攒着的和已经带给某一轮的）。 */
+export const wakeRows = (db, from) =>
+  db
+    .prepare(`SELECT trigger, dedupe_key AS key, summary, status, note, handling, run_id AS runId FROM wakes WHERE created_at >= ? ORDER BY id`)
+    .all(from)
+    .map(({ handling, ...w }) => ({ ...w, carried: handling === 'kept' || handling === 'told' }));
+
 /**
  * 协调助手每次唤醒是什么引起的（wakes 的去重键和摘要开头，摘要原文不记）：
  * 你的消息、外部渠道、@ 成员、@ 判成改要求、开工会作答、审批对话、交给你处理、步骤通过、退回重做、阻塞、任务收工、审批、请示、计划。

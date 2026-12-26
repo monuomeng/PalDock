@@ -56,10 +56,10 @@ function boot() {
   });
 }
 
-function finish(ok: boolean, how: 'failed' | 'cancelled' = 'failed') {
+function finish(ok: boolean, how: 'failed' | 'cancelled' = 'failed', reason = '断了') {
   const run = store.runs.getRun(live!)!;
   live = undefined;
-  publish(store.runs.transitionRun(run.id, run.version, ok ? 'succeeded' : how, ok ? undefined : '断了').events);
+  publish(store.runs.transitionRun(run.id, run.version, ok ? 'succeeded' : how, ok ? undefined : reason).events);
 }
 
 /** 先让协调助手忙着，再连着说这几句，然后让它空下来。 */
@@ -121,6 +121,20 @@ describe('连着说的几句合成一轮', () => {
     coordinator.start();
     await settle();
     expect(plans[3]!.prompt).toContain('1. 一\n2. 二');
+  });
+
+  it('说过停止以后续不上会话：几句照旧和最后那句一起重排，还是一轮；重来的那一轮没跑成，它们跟着记没做成', async () => {
+    await setup(['lean_rounds']);
+    await busyThen(['一', '二', '三']);
+    coordinator.stopSaid(sessionId);
+    finish(false, 'failed', '续做失败：会话没了');
+    await settle();
+    expect(plans).toHaveLength(3);
+    expect(plans[2]!.prompt).toContain('1. 一\n2. 二\n3. 三');
+    finish(false);
+    await settle();
+    expect(plans).toHaveLength(3);
+    expect(statuses()).toEqual(['done', 'failed', 'failed', 'failed']);
   });
 
   it('在合好的那一轮里点前一句的「叫停」：停的就是那一轮，不说还在排队', async () => {

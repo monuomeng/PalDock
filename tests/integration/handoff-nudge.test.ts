@@ -238,7 +238,7 @@ describe('交给你那次不单开一轮协调助手，只记进度（评估开�
     const { subtask } = await runTask();
     await until(subtask, handedToYou, '交给你');
     const handed = await until(wakes, (w) => w.some((x) => x.summary.includes('交给用户处理')), '交给你的唤醒');
-    expect(handed.find((x) => x.summary.includes('交给用户处理'))).toMatchObject({ status: 'dropped', note: CARRIED_NOTE });
+    expect(handed.find((x) => x.summary.includes('交给用户处理'))).toMatchObject({ status: 'dropped', note: CARRIED_NOTE, handling: 'kept' });
     // 协调助手只从待处理的唤醒开轮：没有待处理、也没有在跑的唤醒，就不会为它开轮（不靠等一段时间看会不会起来）
     expect(store.coordinator.nextPendingWake(sessionId)).toBeUndefined();
     expect(store.coordinator.runningWake(sessionId)).toBeUndefined();
@@ -250,7 +250,7 @@ describe('交给你那次不单开一轮协调助手，只记进度（评估开�
     expect(coordinatorPrompts[0]).toContain('那一步怎么了？');
     const asked = wakes().find((w) => w.trigger === 'user_message')!;
     await until(() => store.coordinator.getWake(asked.id)?.status, (s) => s === 'done', '这一轮结束');
-    expect(wakes().find((x) => x.summary.includes('交给用户处理'))!.note).toBe(`已带给唤醒 #${asked.id}`);
+    expect(wakes().find((x) => x.summary.includes('交给用户处理'))).toMatchObject({ note: `已带给唤醒 #${asked.id}`, handling: 'told', intoWake: asked.id });
     coordinator.send(sessionId, '好的', 'k-ok');
     await until(() => coordinatorPrompts.length, (n) => n === 2, '第二轮');
     expect(coordinatorPrompts[1]).not.toContain('只记下了');
@@ -280,7 +280,7 @@ describe('交给你那次不单开一轮协调助手，只记进度（评估开�
     coordinatorFails = 1;
     const first = coordinator.send(sessionId, '那一步怎么了？', 'k-1')!;
     await until(() => store.coordinator.getWake(first.wakeId)?.status, (s) => s === 'failed', '第一轮没跑成');
-    expect(wakes().find((x) => x.summary.includes('交给用户处理'))!.note).toBe(CARRIED_NOTE);
+    expect(wakes().find((x) => x.summary.includes('交给用户处理'))).toMatchObject({ note: CARRIED_NOTE, handling: 'kept' });
     coordinator.send(sessionId, '还在吗？', 'k-2');
     await until(() => coordinatorPrompts.length, (n) => n === 2, '第二轮');
     expect(coordinatorPrompts[1]).toContain('节点「核对报告」交给用户处理');
@@ -326,6 +326,6 @@ describe('交给你那次不单开一轮协调助手，只记进度（评估开�
     expect(coordinatorPrompts[0]).toContain('交给用户处理');
     expect(coordinatorPrompts[0]).not.toContain('只记下了');
     expect(coordinatorPrompts[0]).not.toContain('不用读文件核对');
-    expect(wakes().every((w) => w.note !== CARRIED_NOTE)).toBe(true);
+    expect(wakes().every((w) => w.note !== CARRIED_NOTE && w.handling === null)).toBe(true);
   });
 });

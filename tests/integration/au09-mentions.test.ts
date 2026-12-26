@@ -191,11 +191,11 @@ describe('Codex 成员：同一轮插话', () => {
       const { taskId, member } = await running();
       const m = say(taskId, member.id, '这份报告的数据从哪张表来？');
       await until(() => get(m.id).status, (s) => s === 'delivered', '送达');
-      const wake = () => store.db.get<{ sessionId: string; status: string; note: string | null }>(`SELECT session_id AS sessionId, status, note FROM wakes WHERE dedupe_key = ?`, `mention:${m.id}`)!;
+      const wake = () => store.db.get<{ sessionId: string; status: string; note: string | null; handling: string | null }>(`SELECT session_id AS sessionId, status, note, handling FROM wakes WHERE dedupe_key = ?`, `mention:${m.id}`)!;
       if (on) {
         // 唤醒和 @ 在同一个事务里就记成了 dropped。协调助手只从待处理的唤醒开轮（pump 取 nextPendingWake，开轮前先把它改成 running），
         // 所以这个会话没有待处理、也没有在跑的唤醒时，就不会再为它开轮：查库就够，不用等一段时间看会不会起来
-        expect(wake()).toMatchObject({ status: 'dropped', note: CARRIED_NOTE });
+        expect(wake()).toMatchObject({ status: 'dropped', note: CARRIED_NOTE, handling: 'kept' });
         expect(store.coordinator.nextPendingWake(wake().sessionId)).toBeUndefined();
         expect(store.coordinator.runningWake(wake().sessionId)).toBeUndefined();
       } else await until(() => runtime.runs.filter(isCoordinatorRun).length, (n) => n === 1, '开关关着：协调助手为 @ 开了一轮');

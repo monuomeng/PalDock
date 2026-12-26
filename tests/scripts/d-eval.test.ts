@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { openStore } from '@paldock/storage-sqlite';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型
-import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, sessionIdsOf, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, reviewPlaceOf, evalSwitchOf, applyEnv, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, whyLate, stoppedByOf, scrubber, toolCallsOf, toolResultsOf, linesOfRun, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
+import { asksForRate, autoApprovable, CASES, deskDecisionOf, claudeProjectDir, sessionIdsOf, commandOfDetail, commandShape, DEFAULT_LIMITS, gate, inputOf, looksCut, M1_BUILD_REPORT, M1_README_LINE, m1Path, mappingDetail, outcome, ownsProjectKey, lastStepOf, deniablePlace, linesBetween, placeOf, placeOfApproval, tokensOf, usageParts, REPORT_WRITERS, stepsOf, reviewPlaceOf, evalSwitchOf, applyEnv, gateReasonCodes, schedule, toolNamesOf, toolOfCommand, verdict, wakeKindOf, wakeRows, whyLate, stoppedByOf, scrubber, toolCallsOf, toolResultsOf, linesOfRun, PROGRESS_ONLY_LINE, denialOf, DENY_LIMIT, toolOfApproval } from '../../scripts/ux/d-eval-plan.mjs';
 
 type Round = { caseId: string; executor: string };
 const ids = (rounds: Round[]) => rounds.map((r) => `${r.caseId}:${r.executor}`);
@@ -589,5 +590,16 @@ describe('交给协调助手判的审批（决定 83）', () => {
     expect(deskDecisionOf({ via: null, routedTo: null, routeReason: '协调助手 90 秒内没有答复' })).toBe('timeout');
     expect(deskDecisionOf({ via: null, routedTo: null, routeReason: '协调助手这一轮没有给出决定' })).toBe('no_decision');
     expect(deskDecisionOf({ via: null, routedTo: 'coordinator', routeReason: null })).toBe('pending');
+  });
+
+  it('只记进度的唤醒从真实的库里认得出来：攒着的、带过的算，自己开轮的、合进别的轮的不算', async () => {
+    const store = await openStore(':memory:');
+    const { sessionId } = store.coordinator.createMainSession(store.tasks.ensureWorkspace('demo', '/r').id, '对话').record;
+    const [kept, told, joined, main] = ['kept', 'told', 'joined', 'main'].map((k) => store.coordinator.addWake({ sessionId, trigger: 'task_event', dedupeKey: k, summary: k })!.record.id) as [number, number, number, number];
+    for (const id of [kept, told]) store.coordinator.setWake(id, 'dropped', { handling: 'kept' });
+    store.coordinator.tellWakes([told], main);
+    store.coordinator.joinWakes([joined], main);
+    expect(wakeRows(store.db.raw, '').map((w: { key: string; carried: boolean }) => [w.key, w.carried])).toEqual([['kept', true], ['told', true], ['joined', false], ['main', false]]);
+    store.close();
   });
 });

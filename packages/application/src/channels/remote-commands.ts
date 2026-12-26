@@ -285,7 +285,7 @@ export class RemoteCommands implements InboundHandler {
     const workspace = this.defaultWorkspace(ctx.conversation) ?? fallback;
     if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const sessionId = coordinator.externalSession(ctx.conversation, workspace.id);
-    if (onlyStops(text)) this.dropEarlier(ctx, sessionId);
+    if (onlyStops(text)) this.dropEarlier(ctx, coordinator, sessionId);
     const summary = text;
     const received = coordinator.receiveExternal(sessionId, text, ctx.conversation.provider, ctx.eventId, summary, { sentAt: ctx.sentAt ?? null, order });
     // 宿主已经处理掉（叫停）：它的话会作为 PalDock 的消息转发到这里，不再回执
@@ -302,17 +302,16 @@ export class RemoteCommands implements InboundHandler {
    * 整句叫停：在它之前说、协调助手还没开始看的也不看了，免得叫停以后再去开工。过后才收到的叫停不碰，那些可能是后来说的。
    * 连同渠道那边作废的，在对话里说一声。
    */
-  private dropEarlier(ctx: Chat, sessionId: string): void {
+  private dropEarlier(ctx: Chat, coordinator: CoordinatorService, sessionId: string): void {
     const { store } = this.deps;
     const late = !!lateNote(ctx.sentAt === undefined ? undefined : new Date(ctx.sentAt), this.deps.now());
+    if (!late) coordinator.stopSaid(sessionId);
     const events = store.transaction(() => {
-      const earlier = late ? [] : store.coordinator.pendingWakes(sessionId).filter((w) => w.trigger === 'user_message');
-      const wakes = earlier.filter((w) => w.handling !== 'joined');
-      // 合在正在跑的那一轮里的：已经在看了，不说「没有处理」；那一轮没跑成也不再单开
-      const seen = earlier.filter((w) => w.handling === 'joined').flatMap((w) => store.coordinator.setWake(w.id, 'done', { note: '他叫停时，已经在和后面几句一起处理' }).events);
+      // 合在正在跑的那一轮里的已经在看了，不算没处理：跟那一轮走到底（stopSaid）
+      const wakes = late ? [] : store.coordinator.pendingWakes(sessionId).filter((w) => w.trigger === 'user_message' && w.handling !== 'joined');
       const count = wakes.length + (ctx.dropped ?? 0);
-      if (count === 0) return seen;
-      return [...seen, ...wakes.flatMap((w) => store.coordinator.setWake(w.id, 'dropped', { note: '他叫停了' }).events), ...store.messages.append(sessionId, 'system', `叫停之前发的 ${count} 条没有处理，需要的话请再发一次。`, null, null, HOST_SOURCE).events];
+      if (count === 0) return [];
+      return [...wakes.flatMap((w) => store.coordinator.setWake(w.id, 'dropped', { note: '他叫停了' }).events), ...store.messages.append(sessionId, 'system', `叫停之前发的 ${count} 条没有处理，需要的话请再发一次。`, null, null, HOST_SOURCE).events];
     });
     this.deps.publish(events);
   }

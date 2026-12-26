@@ -130,33 +130,82 @@ describe('攒着的一下子都来了', () => {
     expect(ai!.rounds.at(-1)!.request.prompt).toContain('看看日志');
   });
 
-  it('几句正合在一轮里处理时说停止（lean_rounds）：不说它们没有处理，那一轮没跑成也不再为它们开轮', async () => {
-    await start([18, 50]);
-    setEvalGroups(['lean_rounds']);
-    try {
+  describe('几句正合在一轮里处理时说停止（lean_rounds）：不算没处理，回执跟那一轮走到底，不再为它们开轮', () => {
+    const texts = ['导出加上日期', '格式用 CSV', '不对，用 xlsx'];
+    let cards: Map<number, string>;
+    /** 三句合在第 2 轮里跑着；说停止。cards：每句的回执现在写的是什么。 */
+    async function stopMerged(solo: boolean) {
+      await start([18, 50]);
+      setEvalGroups(['lean_rounds']);
       // 个人空间不合，换到一个代码项目
       const repo = join(day.dir, 'demo');
       mkdirSync(repo);
-      day.store.tasks.ensureWorkspace('demo', repo);
+      if (solo) {
+        const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: repo });
+        git('init', '-q');
+        git('commit', '-q', '--allow-empty', '-m', 'init');
+      }
+      const ws = day.store.tasks.ensureWorkspace('demo', repo);
+      if (solo) day.store.projectSettings.set(ws.id, day.store.projectSettings.get(ws.id).version, { mode: 'solo' });
       day.phone.say('/use 1', 'use', sent(Date.now()));
       await day.minutes(0.3);
+      // 回执原地更新：记住每张卡片最后写的
+      cards = new Map();
+      const edit = day.phone.edit.bind(day.phone);
+      vi.spyOn(day.phone, 'edit').mockImplementation(async (address, ref, card) => {
+        await edit(address, ref, card);
+        cards.set(Number(ref.slice(3)), card.title);
+      });
+      const send = day.phone.send.bind(day.phone);
+      vi.spyOn(day.phone, 'send').mockImplementation(async (address, card) => {
+        const ref = await send(address, card);
+        cards.set(Number(ref.slice(3)), card.title);
+        return ref;
+      });
       day.phone.say('看看日志', 'first', sent(Date.now()));
       const first = await turn(1);
-      for (const text of ['导出加上日期', '格式用 CSV', '不对，用 xlsx']) day.phone.say(text, text, sent(Date.now()));
+      for (const text of texts) day.phone.say(text, text, sent(Date.now()));
       await day.minutes(0.5);
       first.done();
       await turn(2);
-      const said = () => day.store.db.all<{ status: string; handling: string | null }>(`SELECT status, handling FROM wakes WHERE trigger = 'user_message' ORDER BY id`).slice(1, 4);
+      await day.minutes(0.5);
       expect(said().map((w) => [w.status, w.handling])).toEqual([['pending', 'joined'], ['pending', 'joined'], ['running', null]]);
       day.phone.say('停止', 'stop', sent(Date.now()));
       await day.minutes(0.5);
       expect(onPhone('没有处理')).toEqual([]);
-      expect(said().slice(0, 2).map((w) => w.status)).toEqual(['done', 'done']);
-      await day.minutes(3);
-      expect(ai!.rounds.slice(2).filter((r) => r.request.prompt.includes('导出加上日期') || r.request.prompt.includes('格式用 CSV'))).toEqual([]);
-    } finally {
-      setEvalGroups([]);
     }
+    const said = () => day.store.db.all<{ status: string; handling: string | null }>(`SELECT status, handling FROM wakes WHERE trigger = 'user_message' ORDER BY id`).slice(1, 4);
+    /** 三句的回执，按先后（第一句的回执、普通答复不算）。 */
+    const receipts = () => {
+      const ids = day.store.db.all<{ id: number }>(`SELECT id FROM wakes WHERE trigger = 'user_message' ORDER BY id`).slice(1, 4);
+      return ids.map(({ id }) => cards.get(Number(day.store.db.get<{ ref: string }>(`SELECT message_ref AS ref FROM channel_messages WHERE subject = ?`, `receipt:${id}`)!.ref.slice(3))));
+    };
+    afterEach(() => setEvalGroups([]));
+
+    it('团队模式，那一轮照旧跑：没跑完之前不写「已回复」，跑成了一起写', async () => {
+      await stopMerged(false);
+      expect(receipts()).toEqual([expect.stringContaining('一起处理'), expect.stringContaining('一起处理'), expect.stringContaining('协调助手已开始处理')]);
+      ai!.rounds[1]!.done('三件都看了');
+      await day.minutes(1);
+      expect(receipts()).toEqual(['已回复', '已回复', '已回复']);
+      expect(ai!.rounds).toHaveLength(2);
+    });
+
+    it('团队模式，那一轮自己没跑成：三句都写没做成，不再为它们开轮', async () => {
+      await stopMerged(false);
+      ai!.rounds[1]!.emit({ type: 'failed', message: '断了' });
+      await day.minutes(3);
+      const failed = expect.stringMatching(/^这一轮没做成：Claude Code 这一轮没做完/);
+      expect(receipts()).toEqual([failed, failed, failed]);
+      expect(ai!.rounds).toHaveLength(2);
+    });
+
+    it('单人模式，那一轮被停：前几句写你叫停了', async () => {
+      await stopMerged(true);
+      await day.minutes(3);
+      expect(receipts()).toEqual(['这一轮没做成：你叫停了', '这一轮没做成：你叫停了', expect.stringMatching(/^这一轮没做成：/)]);
+      expect(ai!.rounds).toHaveLength(2);
+    });
   });
 
   it('排满了、等着下一分钟的时候说停止：不等；没绑定的人说停止，清不掉排着的', async () => {

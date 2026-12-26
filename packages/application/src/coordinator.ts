@@ -176,6 +176,8 @@ export class CoordinatorService {
   private readonly memoryWaitMs: number;
   /** 正在跑的那一轮带着哪几条攒下的进度（唤醒编号 → 那几条的编号）：跑成了才记成带过，服务重启就当没带。 */
   private readonly carrying = new Map<number, number[]>();
+  /** 合在正在跑的一轮里、那期间他说过停止的几句：那一轮没跑成，它们也不再自己开一轮。服务重启就忘，它们本来就和那一轮一起重排。 */
+  private readonly stopped = new Set<number>();
   /** 每个主会话上次用的工作模式（团队 / 单人和隔离方式）；变了就新开会话，换一套角色说明。 */
   private readonly lastMode = new Map<string, string>();
   private readonly batch: MicroBatch<string>;
@@ -1315,10 +1317,21 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     return 'stopped';
   }
 
+  /** 他在外部聊天里说了停止：正在跑的那一轮里合着的几句，以后跟那一轮走到底。 */
+  stopSaid(sessionId: string): void {
+    const running = this.store.coordinator.runningWake(sessionId);
+    if (running) for (const id of this.store.coordinator.joinedInto(running)) this.stopped.add(id);
+  }
+
   /** 叫停的是合在一起的那一轮：前几句也不再处理，不然叫停以后又为它们开一轮。 */
   private stopJoined(wake: WakeRecord): void {
-    const { coordinator } = this.store;
-    this.deps.publish(coordinator.joinedInto(wake).flatMap((id) => coordinator.setWake(id, 'failed', { note: '你叫停了' }).events));
+    this.endJoined(this.store.coordinator.joinedInto(wake), '你叫停了');
+  }
+
+  /** 合在一轮里的这几句跟着没做成，不放回排队。 */
+  private endJoined(ids: readonly number[], note: string): void {
+    for (const id of ids) this.stopped.delete(id);
+    this.deps.publish(ids.flatMap((id) => this.store.coordinator.setWake(id, 'failed', { note }).events));
   }
 
   /** 唤醒的 Run 结束：成功记 done；原生会话续不上时放回队列（下次新开）；其余记 failed。 */
@@ -1328,19 +1341,24 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     this.carrying.delete(wake.id);
     // 续不上原生会话、放回队列重试的不算这一轮结束
     if (!isResumeFailure(reason)) this.deps.roundEnded?.(wake);
+    const joined = coordinator.joinedInto(wake);
     if (status === 'succeeded') {
+      for (const id of joined) this.stopped.delete(id);
       return this.deps.publish(
         this.store.transaction(() => [
           ...coordinator.setWake(wake.id, 'done').events,
           ...coordinator.tellWakes(carried, wake.id),
           // 这期间被宿主处理掉（叫停之类）的不再动
-          ...coordinator.joinedInto(wake).flatMap((id) => coordinator.setWake(id, 'done', { note: `和后面几句一起在唤醒 #${wake.id} 处理了` }).events),
+          ...joined.flatMap((id) => coordinator.setWake(id, 'done', { note: `和后面几句一起在唤醒 #${wake.id} 处理了` }).events),
         ]),
       );
     }
-    // 叫停的，合进来的几句也停；别的没跑成，它们照旧排队
+    // 叫停的，合进来的几句也停；说过停止的跟着这一轮没做成（续不上会话的还要重来，不算）；别的照旧排队
     if (status === 'cancelled') this.stopJoined(wake);
-    else this.deps.publish(coordinator.releaseJoined(wake));
+    else {
+      if (!isResumeFailure(reason)) this.endJoined(joined.filter((id) => this.stopped.has(id)), reason ?? status);
+      this.deps.publish(coordinator.releaseJoined(wake));
+    }
     if (isResumeFailure(reason)) return this.deps.publish(coordinator.setWake(wake.id, 'pending', { note: '原生会话续不上，新开会话重试' }).events);
     this.deps.publish(coordinator.setWake(wake.id, 'failed', this.endedNote(wake, `这一轮没跑成：${reason ?? status}`, reason ?? status)).events);
   }
