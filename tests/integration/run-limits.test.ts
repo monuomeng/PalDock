@@ -10,7 +10,7 @@ import { CLOSING_NOTE, CoordinatorService, IntegrationService, McpGateway, PlanS
 import type { EvalGroup, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { LIMIT_REACHED, NO_PROGRESS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
 
 interface FakeRun {
@@ -335,6 +335,47 @@ describe('任务到上限就停', () => {
     const blocked = node(taskId, 'a');
     tasks.recover(blocked.id, blocked.version, 'resume');
     await started('a', 2);
+  });
+
+  /** 让头一次停执行器出错（记退出状态那一步写库失败），把日志里预料中的那条拿掉。 */
+  const breakFirstStop = () => {
+    const spy = vi.spyOn(store.runs, 'markExitPending').mockImplementationOnce(() => {
+      throw new Error('写库出错');
+    });
+    return async () => {
+      await until(() => logs.findIndex((l) => l.includes('写库出错')), (i) => i >= 0, '记了日志').then((i) => logs.splice(i, 1));
+      spy.mockRestore();
+    };
+  };
+
+  it('停其中一个时出错：别的照停，排着的照样交回，话照说一次；出错的那个过一会儿再停', async () => {
+    await setup(['run_limits'], { taskMaxTokens: 1000, maxRunsPerTask: 2 });
+    const taskId = await confirmPlan([{ key: 'a' }, { key: 'b' }, { key: 'c' }]);
+    const a = await started('a');
+    await started('b');
+    const settled = breakFirstStop();
+    a.spend(1500);
+    for (const key of ['a', 'b', 'c']) expect((await reaches(taskId, key, 'blocked')).statusReason).toContain(LIMIT_REACHED);
+    await settled();
+    await idle();
+    expect(said(taskId)).toHaveLength(1);
+    expect(teamRuns()).toBe(2);
+    expect(store.runs.latestRun(node(taskId, 'a').id)).toMatchObject({ status: 'cancelled', endCode: 'limit_reached' });
+  });
+
+  it('派下一轮时才发现到了上限、停别的又出错：这一步照样交回，话照说一次', async () => {
+    await setup(['run_limits'], { taskMaxRounds: 2 });
+    const taskId = await confirmPlan([{ key: 'a' }, { key: 'b' }]);
+    const a = await started('a');
+    await started('b');
+    const settled = breakFirstStop();
+    a.succeed({ 'a.txt': 'a\n' });
+    expect((await until(() => node(taskId, 'a'), (s) => s.gateStage === 'human', '交给你')).statusReason).toContain('还没有审阅');
+    expect((await reaches(taskId, 'b', 'blocked')).statusReason).toContain(LIMIT_REACHED);
+    await settled();
+    await idle();
+    expect(said(taskId)).toHaveLength(1);
+    expect(teamRuns()).toBe(2);
   });
 
   it('到上限停下的那一轮，工具令牌照旧作废', async () => {

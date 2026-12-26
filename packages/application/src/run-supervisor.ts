@@ -357,6 +357,8 @@ interface LiveRun {
   correcting?: true;
   /** 任务到上限停下的（run_limits）：给人看的原因；和叫停一样停这一轮、核实退出，但这一步转阻塞、不取消。 */
   limited?: string;
+  /** 到上限时停它出了错：隔一会儿再停一次。 */
+  limitStopFailed?: boolean;
   /** 这一轮到现在用了多少 token（执行器边跑边报；结束后以库里的为准）。 */
   tokensSoFar?: number;
   /** 执行器根进程的创建时间（启动后马上采集，身份 = PID + 创建时间）。 */
@@ -972,7 +974,8 @@ export class RunSupervisor {
       markLimit(store, task.id, 'extend');
       return false;
     }
-    if (stopped === null) this.stopAtLimit(task, hits);
+    // 停别的、说一声出了错，这一步照样不开、照样交回
+    if (stopped === null) this.attempt(`stop task ${task.id} at limit`, () => this.stopAtLimit(task, hits));
     this.handBack(subtask.id, limitReason(hits));
     return true;
   }
@@ -984,7 +987,11 @@ export class RunSupervisor {
     for (const task of running.values()) {
       try {
         const state = limitState(store, task.id);
-        if (state.stopped !== null || this.stopRequested(task.id)) continue;
+        if (this.stopRequested(task.id)) continue;
+        if (state.stopped !== null) {
+          this.stopLimited(task.id, (l) => l.limitStopFailed === true);
+          continue;
+        }
         const spend = taskSpend(store, task.id, state.since, this.liveTokens());
         const hits = limitHits(spend, this.limits, false);
         if (hits !== null) this.stopAtLimit(task, hits);
@@ -1016,13 +1023,32 @@ export class RunSupervisor {
     this.deps.log(`task ${task.id} 到了上限：${hits}`);
     const waiting = this.queue.filter((q) => q.taskId === task.id && !q.plan.reply && !q.plan.kickoff);
     for (const q of waiting) this.queue.splice(this.queue.indexOf(q), 1);
-    for (const live of this.live.values()) {
-      if (live.task.id !== task.id || live.reply || live.cancelRequested || runMachine.isTerminal(live.run.status)) continue;
-      live.limited = reason;
-      this.cancel(live.subtask.id, 'limit_reached');
+    this.stopLimited(task.id, (l) => {
+      if (l.reply || l.cancelRequested) return false;
+      l.limited = reason;
+      return true;
+    });
+    for (const q of waiting) this.attempt(`hand back ${q.subtaskId}`, () => this.handBack(q.subtaskId, reason));
+    this.attempt(`limit note ${task.id}`, () => this.deps.onLimitReached?.(task.id, note));
+  }
+
+  /** 停这个任务里 which 说的那几轮。一个停出错不耽误别的，隔一会儿看上限时（checkLimits）再停它一次。 */
+  private stopLimited(taskId: string, which: (live: LiveRun) => boolean): void {
+    for (const live of [...this.live.values()]) {
+      if (live.task.id !== taskId || runMachine.isTerminal(live.run.status) || !which(live)) continue;
+      live.limitStopFailed = !this.attempt(`stop run ${live.run.id} at limit`, () => this.cancel(live.subtask.id, 'limit_reached'));
     }
-    for (const q of waiting) this.handBack(q.subtaskId, reason);
-    this.deps.onLimitReached?.(task.id, note);
+  }
+
+  /** 一步出错只记日志，后面的照做；做成了返回 true。 */
+  private attempt(what: string, run: () => void): boolean {
+    try {
+      run();
+      return true;
+    } catch (error) {
+      this.deps.log(`${what} failed: ${errorText(error)}`);
+      return false;
+    }
   }
 
   /** 没开成的这一步交回给你：在等审阅的停在验收上，其余转阻塞。 */
