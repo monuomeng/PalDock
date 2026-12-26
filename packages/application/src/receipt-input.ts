@@ -16,6 +16,9 @@ export function receiptInput(store: StorePort, supervisor: ReceiptSupervisor, wa
   // 没做成的原因会发到飞书 / Telegram：只要第一句（细节可能带路径、报错原文，在桌面看），再过一遍脱敏
   const failure = wake.status === 'failed' && wake.note ? redact(headline(wake.note)) : null;
   const base: ReceiptProgress = { receivedMs: Date.parse(wake.createdAt), wake: wake.status, ahead: 0, startedMs: null, waiting: null, last: null, failure };
+  // 合到后面那句的一轮里的（lean_rounds）：不是在排队，进度就是那一轮的
+  const into = wake.status === 'pending' && wake.handling === 'joined' ? store.coordinator.getWake(wake.intoWake!) : undefined;
+  if (into?.status === 'running') return { ...receiptInput(store, supervisor, into), receivedMs: base.receivedMs, joined: true };
   if (wake.status === 'pending') return { ...base, ahead: wakesAhead(store, wake) };
   if (wake.status !== 'running') return base;
   const subtaskId = store.coordinator.getMainSession(wake.sessionId)?.subtaskId;
@@ -32,7 +35,8 @@ export function lateWake(store: StorePort, wake: WakeRecord): string {
 
 /** 在处理时排在后面的：你的消息、任务动态各几条。 */
 function wakesBehind(store: StorePort, sessionId: string): { user: number; other: number } {
-  const pending = store.coordinator.pendingWakes(sessionId);
+  // 合在正在跑的那一轮里的不算排在后面
+  const pending = store.coordinator.pendingWakes(sessionId).filter((w) => w.handling !== 'joined');
   const user = pending.filter((w) => w.trigger === 'user_message').length;
   return { user, other: pending.length - user };
 }
@@ -40,7 +44,7 @@ function wakesBehind(store: StorePort, sessionId: string): { user: number; other
 /** 真的会排在它前面的：正在跑的那次，加编号更小、调度时不会被它越过的待处理唤醒（受频率限制的任务事件会让你的消息先跑）。 */
 function wakesAhead(store: StorePort, wake: WakeRecord): number {
   const running = store.coordinator.runningWake(wake.sessionId) ? 1 : 0;
-  const pending = store.coordinator.pendingWakesBefore(wake).filter((w) => wake.trigger !== 'user_message' || !gatedEventWake(w));
+  const pending = store.coordinator.pendingWakesBefore(wake).filter((w) => w.handling !== 'joined' && (wake.trigger !== 'user_message' || !gatedEventWake(w)));
   return running + pending.length;
 }
 

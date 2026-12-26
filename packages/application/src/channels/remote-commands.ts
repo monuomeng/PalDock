@@ -306,10 +306,13 @@ export class RemoteCommands implements InboundHandler {
     const { store } = this.deps;
     const late = !!lateNote(ctx.sentAt === undefined ? undefined : new Date(ctx.sentAt), this.deps.now());
     const events = store.transaction(() => {
-      const wakes = late ? [] : store.coordinator.pendingWakes(sessionId).filter((w) => w.trigger === 'user_message');
+      const earlier = late ? [] : store.coordinator.pendingWakes(sessionId).filter((w) => w.trigger === 'user_message');
+      const wakes = earlier.filter((w) => w.handling !== 'joined');
+      // 合在正在跑的那一轮里的：已经在看了，不说「没有处理」；那一轮没跑成也不再单开
+      const seen = earlier.filter((w) => w.handling === 'joined').flatMap((w) => store.coordinator.setWake(w.id, 'done', { note: '他叫停时，已经在和后面几句一起处理' }).events);
       const count = wakes.length + (ctx.dropped ?? 0);
-      if (count === 0) return [];
-      return [...wakes.flatMap((w) => store.coordinator.setWake(w.id, 'dropped', { note: '他叫停了' }).events), ...store.messages.append(sessionId, 'system', `叫停之前发的 ${count} 条没有处理，需要的话请再发一次。`, null, null, HOST_SOURCE).events];
+      if (count === 0) return seen;
+      return [...seen, ...wakes.flatMap((w) => store.coordinator.setWake(w.id, 'dropped', { note: '他叫停了' }).events), ...store.messages.append(sessionId, 'system', `叫停之前发的 ${count} 条没有处理，需要的话请再发一次。`, null, null, HOST_SOURCE).events];
     });
     this.deps.publish(events);
   }

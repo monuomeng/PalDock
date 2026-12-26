@@ -128,7 +128,7 @@ describe('从备份恢复：换文件', () => {
   it('页都好、表和表之间对不上的：照样换，记下几处；换之前数得出来，备份不动', async () => {
     const spoil = (file: string, version: number) => {
       const db = new DatabaseSync(file);
-      db.exec(`PRAGMA foreign_keys = OFF; INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at) VALUES ('t', '没有的项目', 'x', 'draft', 't', 't'); DELETE FROM schema_migrations WHERE version > ${version}`);
+      db.exec(`PRAGMA foreign_keys = OFF; INSERT INTO tasks (id, workspace_id, title, status, created_at, updated_at) VALUES ('t', '没有的项目', 'x', 'draft', 't', 't'); DROP INDEX wakes_kept; ALTER TABLE wakes DROP COLUMN handling; ALTER TABLE wakes DROP COLUMN into_wake; DELETE FROM schema_migrations WHERE version > ${version}`);
       db.close();
     };
     expect(brokenLinksIn(dir, MANUAL)).toBe(0);

@@ -74,6 +74,7 @@ import { briefsSchema } from './071-briefs.js';
 import { dayEndsSchema } from './072-day-ends.js';
 import { runFactsSchema } from './073-run-facts.js';
 import { memoryRecoveredSchema } from './074-memory-recovered.js';
+import { wakeHandlingSchema } from './075-wake-handling.js';
 
 export interface Migration {
   version: number;
@@ -157,6 +158,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 72, name: 'day_ends', sql: dayEndsSchema },
   { version: 73, name: 'run_facts', sql: runFactsSchema },
   { version: 74, name: 'memory_recovered', sql: memoryRecoveredSchema },
+  { version: 75, name: 'wake_handling', sql: wakeHandlingSchema },
 ];
 
 export interface MigrateResult {

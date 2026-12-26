@@ -2,8 +2,9 @@
  * 减少无效的轮（自主协作专项 AR-4，lean_rounds 组，评估开关后面）：协调助手忙的时候连着说的几句话合成一轮，原话一句不少；
  * 不该合的（群里、外部客户端、任务群里、在答问题的、别的渠道、个人空间）照旧各开各的。执行器是假的，不花额度。
  */
-import { CoordinatorService, setEvalGroups, type RunPlan } from '@paldock/application';
+import { CoordinatorService, receiptInput, setEvalGroups, type RunPlan } from '@paldock/application';
 import type { EvalGroup, PersistentEvent } from '@paldock/contracts';
+import { receiptStatus } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -84,16 +85,33 @@ describe('连着说的几句合成一轮', () => {
     expect(plans[1]!.prompt).toContain('1. 导出加上日期\n2. 格式用 CSV\n3. 不对，用 xlsx');
     expect(coordinator.ownWordsMessage(live!)!.body).toBe('不对，用 xlsx');
     expect(statuses()).toEqual(['done', 'pending', 'pending', 'running']);
+    const [, one, two, last] = store.coordinator.listWakes(sessionId, 20).reverse();
+    expect([one, two, last].map((w) => [w!.handling, w!.intoWake])).toEqual([['joined', last!.id], ['joined', last!.id], [null, null]]);
+    // 前几句的回执写的是那一轮的进度，不说在排队；那一轮也不说它们排在后面
+    const working = { progress: () => ({ state: 'running' as const, startedMs: 5, last: null }) };
+    const receipt = (id: number) => receiptInput(store, working, store.coordinator.getWake(id)!);
+    expect(receipt(one!.id)).toMatchObject({ wake: 'running', startedMs: 5, joined: true, receivedMs: Date.parse(one!.createdAt), behind: { user: 0, other: 0 } });
+    expect(receiptStatus({ ...receipt(one!.id), nowMs: Date.parse(one!.createdAt) }).text).toContain('和你后面说的几句一起处理');
+    expect(receipt(last!.id).joined).toBeUndefined();
+    // 又说一句：前面只有正在跑的那一轮
+    coordinator.send(sessionId, '再加个标题', 'k9');
+    const later = store.coordinator.listWakes(sessionId, 1)[0]!;
+    expect(receipt(later.id)).toMatchObject({ wake: 'pending', ahead: 1 });
+    expect(receipt(last!.id).behind).toEqual({ user: 1, other: 0 });
+    store.coordinator.setWake(later.id, 'dropped');
     finish(true);
     await settle();
-    expect(statuses()).toEqual(['done', 'done', 'done', 'done']);
+    expect(statuses()).toEqual(['done', 'done', 'done', 'done', 'dropped']);
     expect(plans).toHaveLength(2);
   });
 
   it('那一轮没跑成：前几句还在，接着处理；服务重启：几句重新合成一轮', async () => {
     await setup(['lean_rounds']);
     await busyThen(['一', '二', '三']);
+    const last = store.coordinator.runningWake(sessionId)!;
     finish(false);
+    // 回到排队，马上又重新合成一轮：不再指着没跑成的那次
+    expect(store.coordinator.joinedInto(last)).toEqual([]);
     await settle();
     expect(plans[2]!.prompt).toContain('1. 一\n2. 二');
     const run = store.runs.getRun(live!)!;

@@ -24,6 +24,10 @@ export const WAKE_STATUSES = ['pending', 'running', 'done', 'failed', 'dropped']
 export const WakeStatus = z.enum(WAKE_STATUSES);
 export type WakeStatus = z.infer<typeof WakeStatus>;
 
+/** 没有自己开一轮的唤醒是怎么处理的（迁移 075）：kept 只记了进度、等下一轮带上；told 已经带给了那一轮；joined 和那一轮的话合在一起处理。 */
+export const WAKE_HANDLINGS = ['kept', 'told', 'joined'] as const;
+export type WakeHandling = (typeof WAKE_HANDLINGS)[number];
+
 export const NOTICE_KINDS = ['info', 'question'] as const;
 export const NoticeKind = z.enum(NOTICE_KINDS);
 export type NoticeKind = z.infer<typeof NoticeKind>;
@@ -84,6 +88,10 @@ export interface WakeRecord {
   endedAt: string | null;
   /** 触发这次唤醒的那条用户消息（0.3.9；任务事件唤醒为 null）。 */
   messageId: number | null;
+  /** 没有自己开一轮时是怎么处理的；照常自己开一轮的为 null。 */
+  handling: WakeHandling | null;
+  /** 带给了、合到了哪一次唤醒（handling 是 told、joined 时）。 */
+  intoWake: number | null;
 }
 
 /** 协调助手发给你的通知；编号（Q + id）就是问题编号，外部回复时带上它。 */
@@ -163,6 +171,8 @@ export interface ReceiptProgress {
   receivedMs: number;
   /** pending 排队、running 在处理、done 已回复、failed / dropped 没做成。 */
   wake: WakeStatus;
+  /** 和你后面说的几句合在一轮里处理：进度是那一轮的。旧版本没有。 */
+  joined?: true;
   /** 前面还有几件（真的会先跑的）。 */
   ahead: number;
   /** 执行器开这一轮的时间（离开启动）；还没开为 null。 */

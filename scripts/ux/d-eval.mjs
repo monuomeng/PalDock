@@ -51,7 +51,7 @@ import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { harness, leftAfterStop, processTree, removeTemp, request, root, sleep, stopApp, waitFor } from './harness.mjs';
 import { applyEnv, autoApprovable, CASES, denialOf, evalSwitchOf, deskDecisionOf, DENY_LIMIT, toolOfApproval, commandOfDetail, commandShape, DEFAULT_LIMITS, FIXED_RESULT, gate, linesOfRun, looksCut, M1_BUILD_REPORT, M1_README_LINE, M1_REPLY, asksForRate, m1Path, mappingDetail, outcome, placeOf, reviewPlaceOf, schedule, lastStepOf, REPORT_WRITERS, PROGRESS_ONLY_LINE, scrubber, stepsOf, userName, stoppedByOf, STOPPED_TEXT, toolCallsOf, toolResultsOf, toolNamesOf, toolOfCommand, tokensOf, usageParts, verdict, wakeKindOf, whyLate, WRITERS } from './d-eval-plan.mjs';
-import { CARRIED_NOTE, isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
+import { isSensitiveFor, readOnlyRejection } from '../../packages/application/dist/index.js';
 import { EVAL_GROUPS } from '../../packages/contracts/dist/index.js';
 import { outsideReason } from '../../packages/domain/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
@@ -529,7 +529,7 @@ function wakesOf(from, detail = false) {
       .map((w) => ({
         kind: wakeKindOf(w.trigger, w.key, w.summary),
         status: w.status,
-        carried: w.note === CARRIED_NOTE || (w.note ?? '').startsWith('已带给唤醒'),
+        carried: w.handling === 'kept' || w.handling === 'told',
         run: w.runId ? order.indexOf(w.runId) : null,
         ...(detail ? { summary: scrub(w.summary), progressOnly: (w.summary ?? '').includes(PROGRESS_ONLY_LINE), note: scrub(w.note) } : {}),
       }));

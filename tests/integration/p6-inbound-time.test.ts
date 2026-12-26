@@ -3,7 +3,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
-import type { McpCaller } from '@paldock/application';
+import { join } from 'node:path';
+import { setEvalGroups, type McpCaller } from '@paldock/application';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FakeAssistant, fakeDay, type FakeDay } from './fake-day.js';
 
@@ -127,6 +128,35 @@ describe('攒着的一下子都来了', () => {
     day.phone.say('看看日志', 'after', { sentAt: new Date().toISOString() });
     await day.when('之后说的照常', () => ai!.rounds.length === begun + 1);
     expect(ai!.rounds.at(-1)!.request.prompt).toContain('看看日志');
+  });
+
+  it('几句正合在一轮里处理时说停止（lean_rounds）：不说它们没有处理，那一轮没跑成也不再为它们开轮', async () => {
+    await start([18, 50]);
+    setEvalGroups(['lean_rounds']);
+    try {
+      // 个人空间不合，换到一个代码项目
+      const repo = join(day.dir, 'demo');
+      mkdirSync(repo);
+      day.store.tasks.ensureWorkspace('demo', repo);
+      day.phone.say('/use 1', 'use', sent(Date.now()));
+      await day.minutes(0.3);
+      day.phone.say('看看日志', 'first', sent(Date.now()));
+      const first = await turn(1);
+      for (const text of ['导出加上日期', '格式用 CSV', '不对，用 xlsx']) day.phone.say(text, text, sent(Date.now()));
+      await day.minutes(0.5);
+      first.done();
+      await turn(2);
+      const said = () => day.store.db.all<{ status: string; handling: string | null }>(`SELECT status, handling FROM wakes WHERE trigger = 'user_message' ORDER BY id`).slice(1, 4);
+      expect(said().map((w) => [w.status, w.handling])).toEqual([['pending', 'joined'], ['pending', 'joined'], ['running', null]]);
+      day.phone.say('停止', 'stop', sent(Date.now()));
+      await day.minutes(0.5);
+      expect(onPhone('没有处理')).toEqual([]);
+      expect(said().slice(0, 2).map((w) => w.status)).toEqual(['done', 'done']);
+      await day.minutes(3);
+      expect(ai!.rounds.slice(2).filter((r) => r.request.prompt.includes('导出加上日期') || r.request.prompt.includes('格式用 CSV'))).toEqual([]);
+    } finally {
+      setEvalGroups([]);
+    }
   });
 
   it('排满了、等着下一分钟的时候说停止：不等；没绑定的人说停止，清不掉排着的', async () => {

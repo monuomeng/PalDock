@@ -1,4 +1,4 @@
-import { WAKE_STATUSES } from '@paldock/contracts';
+import { WAKE_HANDLINGS, WAKE_STATUSES } from '@paldock/contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openStore, type Store } from './index.js';
 
@@ -122,10 +122,38 @@ describe('协调助手主会话的存储', () => {
     expect(store.coordinator.recentMessages(sid, 2).map((m) => m.body)).toEqual(['二', '三']);
   });
 
+  it('没有自己开一轮的唤醒：攒着的带过一次就不再带；合进去的跟着那一轮，没跑成、重启都回到排队', () => {
+    const { session } = seed();
+    const sid = session.sessionId;
+    const c = store.coordinator;
+    const add = (n: number, trigger: 'user_message' | 'task_event' = 'user_message') => c.addWake({ sessionId: sid, trigger, dedupeKey: `h${n}`, summary: `第 ${n} 件` })!.record;
+    const [kept, a, b, main] = [add(1, 'task_event'), add(2), add(3), add(4)];
+    expect([kept.handling, kept.intoWake]).toEqual([null, null]);
+    c.setWake(kept.id, 'dropped', { note: '只记进度', handling: 'kept' });
+    expect(c.keptWakes(sid, 10).map((w) => w.id)).toEqual([kept.id]);
+    expect(c.tellWakes([kept.id, a.id], main.id)).toHaveLength(1);
+    expect(c.getWake(kept.id)).toMatchObject({ status: 'dropped', handling: 'told', intoWake: main.id });
+    expect(c.keptWakes(sid, 10)).toEqual([]);
+
+    expect(c.joinWakes([kept.id, a.id, b.id], main.id)).toHaveLength(2);
+    expect(c.joinedInto(main)).toEqual([a.id, b.id]);
+    c.setWake(a.id, 'done');
+    expect(c.releaseJoined(main)).toHaveLength(1);
+    expect(c.getWake(a.id)).toMatchObject({ status: 'done', handling: 'joined', intoWake: main.id });
+    expect(c.getWake(b.id)).toMatchObject({ status: 'pending', handling: null, intoWake: null });
+
+    c.joinWakes([b.id], main.id);
+    c.setWake(main.id, 'running');
+    c.requeueRunningWakes('重启');
+    expect([b.id, main.id].map((id) => c.getWake(id))).toEqual([expect.objectContaining({ status: 'pending', handling: null }), expect.objectContaining({ status: 'pending', handling: null })]);
+    expect(queryPlan(`SELECT id FROM wakes WHERE session_id = ? AND handling = 'kept' ORDER BY id LIMIT ?`, 's', 1)).toContain('wakes_kept');
+  });
+
   it('status 的 CHECK 列表与契约一致；查询走索引', () => {
     const sql = store.db.get<{ sql: string }>(`SELECT sql FROM sqlite_master WHERE name = 'wakes'`)!.sql;
     const list = /status\s+TEXT NOT NULL DEFAULT 'pending' CHECK \(status IN \(([^)]*)\)\)/.exec(sql)![1]!;
     expect(list.split(',').map((s) => s.trim().replace(/'/g, ''))).toEqual([...WAKE_STATUSES]);
+    expect(/handling TEXT CHECK \(handling IN \(([^)]*)\)\)/.exec(sql)![1]!.split(',').map((s) => s.trim().replace(/'/g, ''))).toEqual([...WAKE_HANDLINGS]);
     expect(queryPlan(`SELECT id FROM wakes WHERE session_id = ? AND status = 'pending' ORDER BY id LIMIT 1`, 's')).toContain('wakes_pending');
     expect(queryPlan(`SELECT id FROM wakes WHERE session_id = ? AND status = 'running'`, 's')).toContain('wakes_running');
     expect(queryPlan(`SELECT count(*) FROM wakes WHERE session_id = ? AND trigger = 'task_event' AND started_at >= ?`, 's', 'x')).toContain('wakes_event_starts');

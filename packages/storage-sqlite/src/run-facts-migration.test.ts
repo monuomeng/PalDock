@@ -44,7 +44,7 @@ describe('迁移 073 run_facts', () => {
     expect(store.migration.backupPath).toBeTruthy();
     expect(rows(store.db, 'runs')).toEqual(before.runs.map((r) => ({ ...r, end_code: null })));
     expect(rows(store.db, 'run_launches')).toEqual(before.launches.map((l) => ({ ...l, runtime_version: null, app_version: null })));
-    expect(store.db.all(`SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name`)).toEqual(before.indexes);
+    expect(store.db.all(`SELECT name FROM sqlite_master WHERE type = 'index' AND name <> 'wakes_kept' ORDER BY name`)).toEqual(before.indexes);
     expect(store.runs.runDetails('s1').map((d) => [d.run.id, d.run.endCode, d.launch])).toEqual([
       ['r1', null, { dispatch: null, modelReported: 'm-1', runtimeVersion: null, appVersion: null }],
       ['r2', null, { dispatch: null, modelReported: 'm-1', runtimeVersion: null, appVersion: null }],

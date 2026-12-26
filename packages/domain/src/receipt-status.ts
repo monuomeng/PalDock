@@ -144,7 +144,7 @@ export function receiptStatus(input: ReceiptInput): ReceiptStatus {
   }
   const state = workState({ startedMs: input.startedMs, last: input.last, command: input.command ?? null, retry: input.retry ?? null, waitingFor: input.waitingFor ?? null }, nowMs);
   const text = state.text.startsWith('已开始处理') ? `协调助手${state.text}` : state.text;
-  return { stage: 'working', text: `${text}${behindText(input.behind)}`, reason: null, stalled: state.stalled, stallText: state.stallText };
+  return { stage: 'working', text: `${text}${input.joined ? ' · 和你后面说的几句一起处理' : ''}${behindText(input.behind)}`, reason: null, stalled: state.stalled, stallText: state.stallText };
 }
 
 /** 「 · 后面还有 3 条在等：你的消息 1 条、任务动态 2 条」；没有在等的为空（长调研时你能看出自己的话在排队，research-task-analysis.md 2.4.1）。 */

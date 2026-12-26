@@ -328,7 +328,15 @@ export interface CoordinatorStorePort {
   wakeTask(wakeId: number): string | undefined;
   /** 有待处理唤醒的会话。 */
   sessionsWithPendingWakes(): string[];
-  setWake(id: number, status: WakeStatus, fields?: { runId?: string; note?: string }): Change<WakeRecord>;
+  setWake(id: number, status: WakeStatus, fields?: { runId?: string; note?: string; /** 只记进度、等下一轮带上。 */ handling?: 'kept' }): Change<WakeRecord>;
+  /** 攒着的这几条已经带给了 intoWake 那一轮（它跑成了）。 */
+  tellWakes(ids: readonly number[], intoWake: number): PersistentEvent[];
+  /** 还在排的这几句合到 intoWake 那一轮里处理。 */
+  joinWakes(ids: readonly number[], intoWake: number): PersistentEvent[];
+  /** 合到这一轮里、还没了结的几句，按先后。 */
+  joinedInto(wake: Pick<WakeRecord, 'id' | 'sessionId'>): number[];
+  /** 那一轮没跑成：合进去的几句照旧排队，各开各的（或重新合）。 */
+  releaseJoined(wake: Pick<WakeRecord, 'id' | 'sessionId'>): PersistentEvent[];
   /** 唤醒里的一次工具调用，返回累计次数。 */
   countRequest(wakeId: number): number;
   /** 叫停的任务还没开始的任务事件唤醒标为 dropped（P4-21）。 */
@@ -339,22 +347,22 @@ export interface CoordinatorStorePort {
   eventWakesSince(sessionId: string, sinceIso: string, excludePrefix?: string): { count: number; lastStartedAt: string | null };
   doneWakes(sessionId: string): number;
   listWakes(sessionId: string, limit: number): WakeRecord[];
-  /** 说明以 notePrefix 开头、已经不跑的唤醒（没开成轮或那一轮没跑成），按先后：攒着等下一轮带上的进度。 */
-  wakesNoted(sessionId: string, notePrefix: string, limit: number): WakeRecord[];
+  /** 攒着等下一轮带上的进度（没开成轮，或那一轮没跑成），按先后。 */
+  keptWakes(sessionId: string, limit: number): WakeRecord[];
   getWake(id: number): WakeRecord | undefined;
   /** 按去重键找唤醒（开工会作答那次：重启后看它还在不在跑）。 */
   wakeByKey(dedupeKey: string): WakeRecord | undefined;
   /** 同一会话里编号比这次小、还在待处理的唤醒（回执算排在第几个，AU-15；哪些真的会先跑由用例层按调度规则筛）。 */
-  pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary'>[];
+  pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary' | 'handling'>[];
   /** 这个会话里所有待处理的唤醒，按编号（排队提示、合并进度唤醒用）。 */
-  pendingWakes(sessionId: string): Pick<WakeRecord, 'id' | 'trigger' | 'summary'>[];
+  pendingWakes(sessionId: string): Pick<WakeRecord, 'id' | 'trigger' | 'summary' | 'handling'>[];
   /**
    * 服务重启：正在处理他的一句话，那一轮建出来的任务已经被他叫停了，这句不放回队列（放回去会重新建一遍）。
    * 那一轮还给别的没叫停的任务提过计划的、是协调助手自己停的，照旧放回。返回收掉的唤醒和那些任务；
    * joined 是和它合成一轮的前几句（lean_rounds），一起收掉。
    */
   dropStoppedMessages(): Change<{ wake: WakeRecord; tasks: { id: string; title: string }[]; joined: number }[]>;
-  /** 服务重启：正在跑的唤醒放回队列（对应的 Run 已中断），开始时间保留，频率计数照旧。 */
+  /** 服务重启：正在跑的唤醒放回队列（对应的 Run 已中断），开始时间保留，频率计数照旧；合到里面的几句也各自回到排队。 */
   requeueRunningWakes(note: string): Change<WakeRecord[]>;
   /** 你在这个对话里说的第一句（对话从什么时候、从哪个外部聊天开始，AU-17）。 */
   firstUserMessage(sessionId: string): MessageRecord | undefined;

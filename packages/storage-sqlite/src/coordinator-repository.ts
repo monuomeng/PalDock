@@ -1,6 +1,5 @@
 import {
   CodedError,
-  joinedNote,
   type Change,
   type ChannelProvider,
   type CoordinatorStorePort,
@@ -92,9 +91,9 @@ const SQL = {
   // 唯一索引（dedupe_key）
   wakeByKey: `SELECT ${COLUMNS.wake()} FROM wakes WHERE dedupe_key = ?`,
   // 同一会话里编号更小的待处理唤醒（按会话的索引）
-  pendingWakesBefore: `SELECT trigger, summary FROM wakes WHERE session_id = ? AND status = 'pending' AND id < ? ORDER BY id`,
+  pendingWakesBefore: `SELECT trigger, summary, handling FROM wakes WHERE session_id = ? AND status = 'pending' AND id < ? ORDER BY id`,
   // 按会话走索引（wakes_by_session 或 wakes_pending，规划器按排序选）
-  pendingWakes: `SELECT id, trigger, summary FROM wakes WHERE session_id = ? AND status = 'pending' ORDER BY id`,
+  pendingWakes: `SELECT id, trigger, summary, handling FROM wakes WHERE session_id = ? AND status = 'pending' ORDER BY id`,
   insertWake: `
     INSERT INTO wakes (session_id, trigger, dedupe_key, summary, created_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (dedupe_key) DO NOTHING
@@ -106,7 +105,7 @@ const SQL = {
   dedupeKey: `SELECT dedupe_key AS key FROM wakes WHERE id = ?`,
   sessionsPending: `SELECT DISTINCT session_id AS sessionId FROM wakes WHERE status = 'pending'`,
   setWake: `
-    UPDATE wakes SET status = ?2, run_id = coalesce(?3, run_id), note = coalesce(?4, note),
+    UPDATE wakes SET status = ?2, run_id = coalesce(?3, run_id), note = coalesce(?4, note), handling = coalesce(?6, handling),
            started_at = CASE WHEN ?2 = 'running' THEN ?5 ELSE started_at END,
            ended_at = CASE WHEN ?2 IN ('done', 'failed', 'dropped') THEN ?5 ELSE ended_at END
      WHERE id = ?1
@@ -132,8 +131,18 @@ const SQL = {
      WHERE status = 'running' AND trigger = 'task_event'
        AND EXISTS (SELECT 1 FROM tasks t WHERE t.stop_requested_at IS NOT NULL AND wakes.dedupe_key LIKE 'evt:%:task:' || t.id)
     RETURNING ${COLUMNS.wake()}`,
-  // wakes_by_session
-  joinedTo: `SELECT id FROM wakes WHERE session_id = ? AND status = 'pending' AND note = ? ORDER BY id`,
+  tellWake: `
+    UPDATE wakes SET handling = 'told', into_wake = ?2, note = ?3 WHERE id = ?1 AND handling = 'kept'
+    RETURNING ${COLUMNS.wake()}`,
+  joinWake: `
+    UPDATE wakes SET handling = 'joined', into_wake = ?2, note = ?3 WHERE id = ?1 AND status = 'pending'
+    RETURNING ${COLUMNS.wake()}`,
+  // wakes_pending（合进去的在那一轮了结之前一直是待处理）
+  joinedInto: `SELECT id FROM wakes INDEXED BY wakes_pending WHERE session_id = ? AND status = 'pending' AND handling = 'joined' AND into_wake = ? ORDER BY id`,
+  releaseJoined: `
+    UPDATE wakes INDEXED BY wakes_pending SET handling = NULL, into_wake = NULL, note = '合在一起的那一轮没跑成，照旧排队'
+     WHERE session_id = ? AND status = 'pending' AND handling = 'joined' AND into_wake = ?
+    RETURNING ${COLUMNS.wake()}`,
   runningMessages: `SELECT ${COLUMNS.wake()} FROM wakes WHERE status = 'running' AND trigger = 'user_message' AND run_id IS NOT NULL ORDER BY id`,
   // 这一轮提过计划的任务（plans_by_proposer）：created 是这一轮建的（第一版就是它提的），stopped 是他叫停的（协调助手自己停的不算）
   plannedInRun: `
@@ -141,10 +150,8 @@ const SQL = {
       FROM plans p JOIN tasks t ON t.id = p.task_id
      WHERE p.proposed_by_run_id = ?
      GROUP BY t.id ORDER BY t.created_at`,
-  // wakes_by_session；每开一轮查一次
-  wakesNoted: `
-    SELECT ${COLUMNS.wake()} FROM wakes
-     WHERE session_id = ?1 AND status IN ('dropped', 'failed') AND substr(note, 1, length(?2)) = ?2 ORDER BY id LIMIT ?3`,
+  // wakes_kept；每开一轮查一次
+  keptWakes: `SELECT ${COLUMNS.wake()} FROM wakes WHERE session_id = ? AND handling = 'kept' ORDER BY id LIMIT ?`,
   requeueRunning: `
     UPDATE wakes SET status = 'pending', note = ?, run_id = NULL WHERE status = 'running'
     RETURNING ${COLUMNS.wake()}`,
@@ -355,12 +362,33 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     return this.db.all<{ sessionId: string }>(SQL.sessionsPending).map((r) => r.sessionId);
   }
 
-  setWake(id: number, status: WakeStatus, fields: { runId?: string; note?: string } = {}): Change<WakeRecord> {
+  setWake(id: number, status: WakeStatus, fields: { runId?: string; note?: string; handling?: 'kept' } = {}): Change<WakeRecord> {
     return this.db.transaction(() => {
-      const record = this.db.get<WakeRecord>(SQL.setWake, id, status, fields.runId ?? null, fields.note?.slice(0, 500) ?? null, this.clock.iso());
+      const record = this.db.get<WakeRecord>(SQL.setWake, id, status, fields.runId ?? null, fields.note?.slice(0, 500) ?? null, this.clock.iso(), fields.handling ?? null);
       if (!record) throw new CodedError('not_found', '唤醒不存在');
       return { record, events: [this.wakeEvent(record)] };
     });
+  }
+
+  /** 逐条改（一次最多几百条，按主键），改到了的各发一条事件。 */
+  private eachWake(sql: string, ids: readonly number[], intoWake: number, note: string): PersistentEvent[] {
+    return this.db.transaction(() => ids.flatMap((id) => this.db.all<WakeRecord>(sql, id, intoWake, note)).map((w) => this.wakeEvent(w)));
+  }
+
+  tellWakes(ids: readonly number[], intoWake: number): PersistentEvent[] {
+    return this.eachWake(SQL.tellWake, ids, intoWake, `已带给唤醒 #${intoWake}`);
+  }
+
+  joinWakes(ids: readonly number[], intoWake: number): PersistentEvent[] {
+    return this.eachWake(SQL.joinWake, ids, intoWake, `合到唤醒 #${intoWake} 一起处理`);
+  }
+
+  joinedInto(wake: Pick<WakeRecord, 'id' | 'sessionId'>): number[] {
+    return this.db.all<{ id: number }>(SQL.joinedInto, wake.sessionId, wake.id).map((r) => r.id);
+  }
+
+  releaseJoined(wake: Pick<WakeRecord, 'id' | 'sessionId'>): PersistentEvent[] {
+    return this.db.transaction(() => this.db.all<WakeRecord>(SQL.releaseJoined, wake.sessionId, wake.id).map((w) => this.wakeEvent(w)));
   }
 
   dropTaskWakes(taskId: string, note: string): PersistentEvent[] {
@@ -391,12 +419,12 @@ export class CoordinatorRepository implements CoordinatorStorePort {
     return this.db.get<WakeRecord>(SQL.getWake, id);
   }
 
-  pendingWakes(sessionId: string): Pick<WakeRecord, 'id' | 'trigger' | 'summary'>[] {
-    return this.db.all<Pick<WakeRecord, 'id' | 'trigger' | 'summary'>>(SQL.pendingWakes, sessionId);
+  pendingWakes(sessionId: string): Pick<WakeRecord, 'id' | 'trigger' | 'summary' | 'handling'>[] {
+    return this.db.all<Pick<WakeRecord, 'id' | 'trigger' | 'summary' | 'handling'>>(SQL.pendingWakes, sessionId);
   }
 
-  pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary'>[] {
-    return this.db.all<Pick<WakeRecord, 'trigger' | 'summary'>>(SQL.pendingWakesBefore, wake.sessionId, wake.id);
+  pendingWakesBefore(wake: Pick<WakeRecord, 'id' | 'sessionId'>): Pick<WakeRecord, 'trigger' | 'summary' | 'handling'>[] {
+    return this.db.all<Pick<WakeRecord, 'trigger' | 'summary' | 'handling'>>(SQL.pendingWakesBefore, wake.sessionId, wake.id);
   }
 
   listWakes(sessionId: string, limit: number): WakeRecord[] {
@@ -412,23 +440,24 @@ export class CoordinatorRepository implements CoordinatorStorePort {
         const tasks = planned.filter((t) => t.created);
         if (tasks.length === 0 || planned.some((t) => !t.stopped)) continue;
         const { record: wake, events: changed } = this.setWake(running.id, 'dropped', { note: '它建的任务已叫停' });
-        const joined = this.db.all<{ id: number }>(SQL.joinedTo, running.sessionId, joinedNote(running.id));
+        const joined = this.joinedInto(running);
         record.push({ wake, tasks: tasks.map(({ id, title }) => ({ id, title })), joined: joined.length });
-        events.push(...changed, ...joined.flatMap(({ id }) => this.setWake(id, 'dropped', { note: '它建的任务已叫停' }).events));
+        events.push(...changed, ...joined.flatMap((id) => this.setWake(id, 'dropped', { note: '它建的任务已叫停' }).events));
       }
       return { record, events };
     });
   }
 
-  wakesNoted(sessionId: string, notePrefix: string, limit: number): WakeRecord[] {
-    return this.db.all<WakeRecord>(SQL.wakesNoted, sessionId, notePrefix, limit);
+  keptWakes(sessionId: string, limit: number): WakeRecord[] {
+    return this.db.all<WakeRecord>(SQL.keptWakes, sessionId, limit);
   }
 
   requeueRunningWakes(note: string): Change<WakeRecord[]> {
     return this.db.transaction(() => {
       const dropped = this.db.all<WakeRecord>(SQL.dropStopped, this.clock.iso());
       const record = this.db.all<WakeRecord>(SQL.requeueRunning, note);
-      return { record, events: [...dropped, ...record].map((w) => this.wakeEvent(w)) };
+      const released = record.flatMap((w) => this.releaseJoined(w));
+      return { record, events: [...[...dropped, ...record].map((w) => this.wakeEvent(w)), ...released] };
     });
   }
 

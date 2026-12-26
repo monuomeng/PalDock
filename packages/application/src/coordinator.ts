@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto';
 import {
   AgentRole,
   CodedError,
-  joinedNote,
   noticeRef,
   SESSION_TITLE_MAX,
   type AgentRequestRecord,
@@ -82,7 +81,7 @@ function readonlyCommandText(detail: string): string {
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
 import { MEMORY_WAIT_MS, type MemoryService } from './memory-service.js';
 import { lateWake, receiptInput } from './receipt-input.js';
-import { CARRIED_NOTE, carriedBecause, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
+import { carriedBecause, carryWake, gatedEventWake, PROGRESS_WAKE_MARK } from './wake-marks.js';
 import { evalOn } from './coordinator-eval.js';
 import { HOST_FACTS_CHARS, hostFacts } from './host-facts.js';
 import { stoppedAtLimit } from './run-limits.js';
@@ -177,8 +176,6 @@ export class CoordinatorService {
   private readonly memoryWaitMs: number;
   /** 正在跑的那一轮带着哪几条攒下的进度（唤醒编号 → 那几条的编号）：跑成了才记成带过，服务重启就当没带。 */
   private readonly carrying = new Map<number, number[]>();
-  /** 合在一轮里的几句话（lean_rounds）：开轮的那次唤醒 → 前几句的唤醒。 */
-  private readonly joined = new Map<number, number[]>();
   /** 每个主会话上次用的工作模式（团队 / 单人和隔离方式）；变了就新开会话，换一套角色说明。 */
   private readonly lastMode = new Map<string, string>();
   private readonly batch: MicroBatch<string>;
@@ -936,7 +933,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     // 会记这种唤醒的：交给你处理（team_finish）、群里 @（requirement_change，判定以后另有真的唤醒）、普通进度（host_progress）
     const digested = evalOn('host_progress');
     if (!digested && !evalOn('team_finish') && !evalOn('requirement_change')) return '';
-    const carried = this.store.coordinator.wakesNoted(sessionId, CARRIED_NOTE, CARRY_TAKE);
+    const carried = this.store.coordinator.keptWakes(sessionId, CARRY_TAKE);
     if (digested) {
       const digest = progressDigest(this.store, carried, wake);
       if (!digest) return '';
@@ -996,7 +993,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
         const gate = this.eventGate(session);
         if (gate === 'drop') {
           const note = `今天的自动唤醒已达 ${this.limits.eventWakesPerDay} 次`;
-          this.deps.publish(coordinator.setWake(wake.id, 'dropped', { note: this.keptFor(wake, note) ?? note }).events);
+          this.deps.publish(coordinator.setWake(wake.id, 'dropped', this.endedNote(wake, note, note)).events);
           this.recordDecision(session, 'wake_dropped', `${note}，跳过：${wake.summary}`);
           continue;
         }
@@ -1054,9 +1051,8 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const last = batch.at(-1);
     if (!last || batch.length === 1) return wake;
     const earlier = batch.slice(0, -1).map((w) => w.id);
-    this.joined.set(last.id, earlier);
-    // 记在库里：他叫停了这一轮建的任务、接着重启，这几句也不再处理
-    this.deps.publish(earlier.flatMap((id) => store.coordinator.setWake(id, 'pending', { note: joinedNote(last.id) }).events));
+    // 记在库里：回执跟着这一轮走；他叫停了这一轮建的任务、接着重启，这几句也不再处理
+    this.deps.publish(store.coordinator.joinWakes(earlier, last.id));
     const said = (w: WakeRecord) => {
       const late = lateWake(store, w);
       return `${late ? `（${late}；话里的「今天」「多久以后」按发的时候算）` : ''}${w.summary}`;
@@ -1148,7 +1144,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const said = handOverSaid(store, handOvers, randomBytes(6).toString('hex'));
     const prompt = wakePrompt({
       project,
-      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}), ...(wake.trigger === 'user_message' && !this.joined.has(wake.id) ? { late: lateWake(store, wake) } : {}) },
+      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}), ...(wake.trigger === 'user_message' && store.coordinator.joinedInto(wake).length === 0 ? { late: lateWake(store, wake) } : {}) },
       board: boardChanged ? board : null,
       ...(said ? { handOverSaid: said } : {}),
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake, ownWords, handOvers) }),
@@ -1307,23 +1303,22 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   stopRound(wakeId: number): 'stopped' | 'ended' | 'queued' {
     const { coordinator } = this.store;
     // 合在一轮里的那几句：叫停的就是那一轮
-    const main = [...this.joined].find(([, ids]) => ids.includes(wakeId))?.[0];
-    const wake = coordinator.getWake(main ?? wakeId);
+    const asked = coordinator.getWake(wakeId);
+    const wake = asked?.status === 'pending' && asked.handling === 'joined' ? coordinator.getWake(asked.intoWake!) : asked;
     if (wake?.status === 'pending') return 'queued';
     if (wake?.status !== 'running') return 'ended';
     const session = coordinator.getMainSession(wake.sessionId);
     if (session && this.deps.supervisor.cancel(session.subtaskId)) return 'stopped';
-    this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: this.keptFor(wake, '你叫停了') ?? '你叫停了' }).events);
-    this.stopJoined(this.joined.get(wake.id) ?? []);
-    this.joined.delete(wake.id);
+    this.deps.publish(coordinator.setWake(wake.id, 'failed', this.endedNote(wake, '你叫停了', '你叫停了')).events);
+    this.stopJoined(wake);
     this.schedule(wake.sessionId);
     return 'stopped';
   }
 
   /** 叫停的是合在一起的那一轮：前几句也不再处理，不然叫停以后又为它们开一轮。 */
-  private stopJoined(ids: readonly number[]): void {
+  private stopJoined(wake: WakeRecord): void {
     const { coordinator } = this.store;
-    this.deps.publish(ids.filter((id) => coordinator.getWake(id)?.status === 'pending').flatMap((id) => coordinator.setWake(id, 'failed', { note: '你叫停了' }).events));
+    this.deps.publish(coordinator.joinedInto(wake).flatMap((id) => coordinator.setWake(id, 'failed', { note: '你叫停了' }).events));
   }
 
   /** 唤醒的 Run 结束：成功记 done；原生会话续不上时放回队列（下次新开）；其余记 failed。 */
@@ -1331,31 +1326,31 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const { coordinator } = this.store;
     const carried = this.carrying.get(wake.id) ?? [];
     this.carrying.delete(wake.id);
-    const joined = this.joined.get(wake.id) ?? [];
-    this.joined.delete(wake.id);
     // 续不上原生会话、放回队列重试的不算这一轮结束
     if (!isResumeFailure(reason)) this.deps.roundEnded?.(wake);
     if (status === 'succeeded') {
       return this.deps.publish(
         this.store.transaction(() => [
           ...coordinator.setWake(wake.id, 'done').events,
-          ...carried.flatMap((id) => coordinator.setWake(id, 'dropped', { note: `已带给唤醒 #${wake.id}` }).events),
+          ...coordinator.tellWakes(carried, wake.id),
           // 这期间被宿主处理掉（叫停之类）的不再动
-          ...joined.filter((id) => coordinator.getWake(id)?.status === 'pending').flatMap((id) => coordinator.setWake(id, 'done', { note: `和后面几句一起在唤醒 #${wake.id} 处理了` }).events),
+          ...coordinator.joinedInto(wake).flatMap((id) => coordinator.setWake(id, 'done', { note: `和后面几句一起在唤醒 #${wake.id} 处理了` }).events),
         ]),
       );
     }
+    // 叫停的，合进来的几句也停；别的没跑成，它们照旧排队
+    if (status === 'cancelled') this.stopJoined(wake);
+    else this.deps.publish(coordinator.releaseJoined(wake));
     if (isResumeFailure(reason)) return this.deps.publish(coordinator.setWake(wake.id, 'pending', { note: '原生会话续不上，新开会话重试' }).events);
-    if (status === 'cancelled') this.stopJoined(joined);
-    this.deps.publish(coordinator.setWake(wake.id, 'failed', { note: this.keptFor(wake, `这一轮没跑成：${reason ?? status}`) ?? reason ?? status }).events);
+    this.deps.publish(coordinator.setWake(wake.id, 'failed', this.endedNote(wake, `这一轮没跑成：${reason ?? status}`, reason ?? status)).events);
   }
 
-  /** host_progress 开着时，没开成或没跑成的任务事件留给下一轮带上（返回要写的说明）；别的唤醒返回 undefined，照旧。 */
-  private keptFor(wake: WakeRecord, why: string): string | undefined {
+  /** 没开成或没跑成的唤醒写什么：host_progress 开着时任务事件留给下一轮带上（写为什么没跑成），别的照旧只写 plain。 */
+  private endedNote(wake: WakeRecord, why: string, plain: string): { note: string; handling?: 'kept' } {
     const { coordinator } = this.store;
-    if (!evalOn('host_progress') || wake.trigger !== 'task_event' || !coordinator.wakeTask(wake.id)) return undefined;
+    if (!evalOn('host_progress') || wake.trigger !== 'task_event' || !coordinator.wakeTask(wake.id)) return { note: plain };
     // 代批席位每次都是新的一轮，不带攒下的进度
-    return coordinator.getMainSession(wake.sessionId)?.lane === 'chat' ? carriedBecause(why) : undefined;
+    return coordinator.getMainSession(wake.sessionId)?.lane === 'chat' ? { note: carriedBecause(why), handling: 'kept' } : { note: plain };
   }
 
   // ---- MCP 工具的后端 ----

@@ -604,7 +604,7 @@ describe('从备份恢复以后', () => {
     copyFileSync(db(), join(source, 'paldock.db'));
     // 退回第 72 版：换进来以后还要升级，升级也是会断的一步
     const old = new DatabaseSync(join(source, 'paldock.db'));
-    old.exec(`ALTER TABLE run_launches DROP COLUMN runtime_version; ALTER TABLE run_launches DROP COLUMN app_version; ALTER TABLE runs DROP COLUMN end_code; DELETE FROM schema_migrations WHERE version > 72`);
+    old.exec(`DROP INDEX wakes_kept; ALTER TABLE wakes DROP COLUMN handling; ALTER TABLE wakes DROP COLUMN into_wake; ALTER TABLE run_launches DROP COLUMN runtime_version; ALTER TABLE run_launches DROP COLUMN app_version; ALTER TABLE runs DROP COLUMN end_code; DELETE FROM schema_migrations WHERE version > 72`);
     old.close();
     // 现在用的这份：没有欠着的事，多一条备份以后才记的
     copyFileSync(join(root, 'clean.db'), db());
