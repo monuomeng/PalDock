@@ -21,7 +21,7 @@ import { oldFiles } from './old-files.js';
 import { bridge, call, type BackupEntry, type DesktopView, type LifecycleMode, type PetSettings } from '../api.js';
 import { field, h, revealButton, scrollTable, type Child } from '../dom.js';
 import { shortTime, sizeText, time } from '../format.js';
-import { projectLink, settingsLink } from '../router.js';
+import { attentionLink, projectLink, settingsLink } from '../router.js';
 import { modelLists } from './model-picker.js';
 import { approveBlock, block, disturbBlock, executorBlock, kv, opsBlock, type Act } from './settings-home.js';
 
@@ -110,7 +110,7 @@ async function normalBlocks(act: Act, rerender: () => void): Promise<HTMLElement
 
 /** 高级档：原来设置页上的各节原样搬进来，加只读的「每类操作现在怎么走」、准备命令、外部 MCP 和诊断。 */
 async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLElement[]> {
-  const [overview, pairings, accounts, groups, workspaces, grants, externalClients] = await Promise.all([
+  const [overview, pairings, accounts, groups, workspaces, grants, externalClients, restored] = await Promise.all([
     call('channel.overview', {}),
     call('channel.pairings', {}),
     call('channel.accounts', {}),
@@ -118,6 +118,7 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
     call('workspace.list', {}),
     call('project.grants', {}),
     call('external.list', {}),
+    call('restore.notice', {}).catch(() => null),
   ]);
   const [sessions, externalConfig, status, diag] = await Promise.all([
     call('chat.overview', {}).catch(() => [] as SessionOverview[]),
@@ -135,7 +136,7 @@ async function advancedBlocks(act: Act, rerender: () => void): Promise<HTMLEleme
       '凭据保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不会显示或写入日志。',
       ...overview.map((item) => channelForm(item, act)),
       pairingSection(pairings, act),
-      accountSection(accounts, act),
+      accountSection(accounts, new Set(restored?.accounts.map((a) => a.id)), act),
       groupSection(groups, act),
     ),
     block({ id: 'pet' }, '桌宠和启动', '', desktop ? lifecycleSection(desktop, act) : null, desktop ? petSection(desktop, act) : h('p', { class: 'empty' }, '读不到这台电脑上的设置。')),
@@ -348,7 +349,7 @@ function pairingSection(pairings: PairingRecord[], act: Act): HTMLElement {
 
 const ACCOUNT_LABEL = { unbound: '未绑定', active: '已绑定', revoked: '已解绑' } as const;
 
-function accountSection(accounts: ChannelAccountRecord[], act: Act): HTMLElement {
+function accountSection(accounts: ChannelAccountRecord[], waiting: ReadonlySet<string>, act: Act): HTMLElement {
   const known = accounts.filter((a) => a.status !== 'unbound');
   return h(
     'div',
@@ -370,13 +371,15 @@ function accountSection(accounts: ChannelAccountRecord[], act: Act): HTMLElement
                   {},
                   h('td', { class: 'nowrap' }, PROVIDER_LABEL[a.provider]),
                   h('td', { class: 'mid' }, a.displayName),
-                  h('td', { class: `nowrap status account-${a.status}` }, ACCOUNT_LABEL[a.status]),
+                  h('td', { class: `nowrap status account-${a.status}` }, waiting.has(a.id) ? '停用，等你确认' : ACCOUNT_LABEL[a.status]),
                   h(
                     'td',
                     { class: 'nowrap' },
-                    a.status === 'active'
-                      ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('channel.setAccountStatus', { accountId: a.id, expectedVersion: a.version, status: 'revoked' })) }, '解绑')
-                      : h('button', { type: 'button', onclick: act(() => call('channel.setAccountStatus', { accountId: a.id, expectedVersion: a.version, status: 'unbound' })) }, '允许重新配对'),
+                    waiting.has(a.id)
+                      ? h('a', { href: attentionLink() }, '去「待我处理」确认')
+                      : a.status === 'active'
+                        ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('channel.setAccountStatus', { accountId: a.id, expectedVersion: a.version, status: 'revoked' })) }, '解绑')
+                        : h('button', { type: 'button', onclick: act(() => call('channel.setAccountStatus', { accountId: a.id, expectedVersion: a.version, status: 'unbound' })) }, '允许重新配对'),
                   ),
                 ),
               ),

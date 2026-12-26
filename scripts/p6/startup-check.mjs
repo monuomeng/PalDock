@@ -6,98 +6,13 @@
  * 起的是产品自己的服务进程（apps/local-service/dist/main.js），数据都在新建的临时目录里，跑完删掉；只结束这个脚本自己带起来的进程。
  * 「占着」两种只在 Windows 上有：别的系统上开着的文件照样读得了、改得了名。只读目录以 root 跑时跳过（权限拦不住它）。
  */
-import { execFileSync, fork, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { boot, checkBeforeOpen, encoded, gone, hold, IpcClient, openStore, runCases, same, say, seed, shot, stop, until, windows } from './service-kit.mjs';
 import { buildYear, YEAR } from './year-data.mjs';
 
-const load = (path) => import(new URL(`../../${path}/dist/index.js`, import.meta.url).href);
-const { openStore, checkBeforeOpen } = await load('packages/storage-sqlite');
-const { createIpcPath, createToken, IpcClient } = await load('packages/platform');
-const MAIN = fileURLToPath(new URL('../../apps/local-service/dist/main.js', import.meta.url));
-const windows = process.platform === 'win32';
-/** 整段编码后交给 PowerShell：引号、换行都不用再转。 */
-const encoded = (script) => ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
-const out = process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : undefined;
-const say = (value) => {
-  const line = typeof value === 'string' ? value : JSON.stringify(value);
-  console.log(line);
-  if (out) appendFileSync(out, `${line}\n`);
-};
-
-const children = new Set();
-const track = (child) => (children.add(child), child.once('exit', () => children.delete(child)), child);
-const gone = (child) => child.exitCode !== null || child.signalCode !== null;
-async function until(ready, ms) {
-  for (const end = performance.now() + ms; performance.now() < end; await sleep(25)) if (await ready()) return true;
-  return ready();
-}
-
-/** 起服务，等到它说好了、或停下了。extra：随 init 带的（repair、restore）。 */
-async function boot(dataRoot, extra = {}) {
-  const init = { type: 'init', dataRoot, ipcPath: createIpcPath(dataRoot), token: createToken(), ...extra };
-  const child = track(fork(MAIN, [], { silent: true, windowsHide: true }));
-  const run = { child, init, said: [], out: '', ms: 0 };
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', (d) => (run.out += d));
-  child.on('message', (m) => run.said.push(m));
-  const from = performance.now();
-  child.send(init);
-  const settled = () => run.said.find((m) => m.type === 'ready' || m.type === 'fatal');
-  await until(() => settled() || gone(child), 120_000);
-  run.ms = Math.round(performance.now() - from);
-  run.end = settled() ?? { type: '什么都没说', code: child.exitCode, tail: run.out.slice(-600) };
-  run.checked = run.said.some((m) => m.type === 'checking');
-  if (run.end.type !== 'ready') await until(() => gone(child), 10_000);
-  return run;
-}
-const stop = async ({ child }) => {
-  if (!gone(child)) child.send({ type: 'shutdown' });
-  if (!(await until(() => gone(child), 20_000))) throw new Error('服务 20 秒没退');
-};
-
-/** 目录里每个文件的大小、修改时间、摘要。日志不算。 */
-function shot(dir, at = '') {
-  return readdirSync(join(dir, at), { withFileTypes: true }).filter((e) => at || e.name !== 'logs').flatMap((e) => {
-    const name = at ? `${at}/${e.name}` : e.name;
-    if (e.isDirectory()) return [name, ...shot(dir, name)];
-    const { size, mtimeMs } = statSync(join(dir, name));
-    return [`${name} ${size} ${mtimeMs} ${createHash('sha256').update(readFileSync(join(dir, name))).digest('hex').slice(0, 12)}`];
-  });
-}
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-
-/** Windows：另一个程序开着这个文件。none：谁都打不开；rw：别人能读能写，但不能改名、删除（杀毒、备份软件常这样）。 */
-async function hold(file, share) {
-  const mode = { none: 'None', rw: 'ReadWrite' }[share];
-  const script = `$f=[IO.File]::Open('${file.replaceAll("'", "''")}','Open','Read','${mode}'); Write-Output HELD; [Console]::In.ReadLine() | Out-Null; $f.Close()`;
-  const child = track(spawn('powershell.exe', encoded(script), { windowsHide: true }));
-  let text = '';
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', (d) => (text += d));
-  if (!(await until(() => text.includes('HELD') || gone(child), 30_000)) || gone(child)) throw new Error(`没占住：${text}`);
-  return async () => {
-    child.stdin.write('\n');
-    await until(() => gone(child), 10_000);
-  };
-}
-
-/** 一份正常退出过的小数据：几条待办、一份手动备份、一个产物。 */
-async function seed(dataRoot) {
-  mkdirSync(dataRoot);
-  const run = await boot(dataRoot);
-  if (run.end.type !== 'ready') throw new Error(`第一次就没起来：${JSON.stringify(run.end)}`);
-  await stop(run);
-  mkdirSync(join(dataRoot, 'artifacts'), { recursive: true });
-  writeFileSync(join(dataRoot, 'artifacts', 'a.txt'), '产物');
-  const store = await openStore(dataRoot);
-  const { path } = await store.backup();
-  store.close();
-  return path;
-}
 const STAMP = '2026-12-24T00-00-00-000Z';
 
 const CASES = {
@@ -270,23 +185,4 @@ async function big(root) {
   }
 }
 
-const root = mkdtempSync(join(tmpdir(), 'paldock-startup-'));
-let failed = 0;
-try {
-  say({ platform: process.platform, node: process.versions.node, at: new Date().toISOString() });
-  let i = 0;
-  for (const [name, run] of Object.entries(CASES)) {
-    const seen = {};
-    const problems = [];
-    const skipped = await run(join(root, `c${++i}`), seen, (ok, text) => void (ok || problems.push(text))).catch((error) => void problems.push(error.message));
-    say({ case: name, ...(skipped ? { 跳过: skipped } : { ...seen, problems }) });
-    if (problems.length) failed++;
-  }
-  if (process.argv.includes('--big')) await big(root);
-} finally {
-  for (const child of children) child.kill('SIGKILL');
-  await sleep(500);
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-}
-say(failed ? `${failed} 种没达到预期` : '都达到预期');
-process.exitCode = failed ? 1 : 0;
+await runCases('paldock-startup-', CASES, { after: async (root) => void (process.argv.includes('--big') && (await big(root))) });

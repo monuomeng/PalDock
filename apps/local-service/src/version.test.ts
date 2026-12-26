@@ -10,7 +10,7 @@ describe('版本号（AU-12）', () => {
     expect(SERVICE_VERSION).toBe(desktop.version);
   });
 
-  it('这一版比装过的 0.4.0-p4.24.3、0.4.0-ux.2、0.4.0-ux.8、0.4.0-ux.9、0.5.0-p5.1、0.5.0-p5.2、0.5.0-p5.3、0.5.0-p5.4、0.5.0-p5.5、0.5.0-p5.6 和上一个安装包 0.5.0-p5.7 都新，也比正式版 0.4.0 新，装上去不算降级；比正式版 0.5.0 早', () => {
+  it('这一版比装过的 0.4.0-p4.24.3、0.4.0-ux.2、0.4.0-ux.8、0.4.0-ux.9、0.5.0-p5.1、0.5.0-p5.2、0.5.0-p5.3、0.5.0-p5.4、0.5.0-p5.5、0.5.0-p5.6、0.5.0-p5.7、打好没装的 0.5.0-p5.8，和 0.5.0-p5.9、0.5.0-p5.10 都新，也比正式版 0.4.0、0.5.0 新，装上去不算降级；比候选版 0.6.0-p6.1 和正式版 0.6.0 早', () => {
     expect(compare(desktop.version, '0.4.0-p4.24.3')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.4.0-ux.2')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.4.0-ux.8')).toBeGreaterThan(0);
@@ -23,6 +23,11 @@ describe('版本号（AU-12）', () => {
     expect(compare(desktop.version, '0.5.0-p5.5')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.5.0-p5.6')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.5.0-p5.7')).toBeGreaterThan(0);
-    expect(compare(desktop.version, '0.5.0')).toBeLessThan(0);
+    expect(compare(desktop.version, '0.5.0-p5.8')).toBeGreaterThan(0);
+    expect(compare(desktop.version, '0.5.0-p5.9')).toBeGreaterThan(0);
+    expect(compare(desktop.version, '0.5.0-p5.10')).toBeGreaterThan(0);
+    expect(compare(desktop.version, '0.5.0')).toBeGreaterThan(0);
+    expect(compare(desktop.version, '0.6.0-p6.1')).toBeLessThan(0);
+    expect(compare(desktop.version, '0.6.0')).toBeLessThan(0);
   });
 });

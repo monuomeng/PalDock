@@ -98,6 +98,30 @@ describe('卸载时一起删数据', () => {
     expect(git(repo, 'branch', '--list', 'paldock/clean')).toContain('paldock/clean');
   });
 
+  it('让 git 别看的文件改过，status 里看不出：工作目录留着', async () => {
+    for (const flag of ['skip-worktree', 'assume-unchanged']) {
+      const at = worktree(flag);
+      git(at, 'update-index', `--${flag}`, '.gitignore');
+      writeFileSync(join(at, '.gitignore'), '他改的\n');
+      expect(git(at, 'status', '--porcelain')).toBe('');
+    }
+    expect(names((await surveyData(root)).worktrees)).toEqual(['assume-unchanged', 'skip-worktree']);
+  });
+
+  it('看和删都不跑仓库里配的监视程序', async () => {
+    worktree('clean');
+    const ran = join(dir, 'ran');
+    const hook = join(dir, 'monitor.sh');
+    writeFileSync(hook, `#!/bin/sh\necho x >> '${ran.replaceAll('\\', '/')}'\n`, { mode: 0o755 });
+    git(repo, 'config', 'core.fsmonitor', hook.replaceAll('\\', '/'));
+    // 先看平时的 git 会跑它，不然这条测试什么都没量到
+    git(join(root, 'worktrees', 'clean'), 'add', '-A');
+    expect(existsSync(ran)).toBe(true);
+    rmSync(ran);
+    expect(await removeData(root, await surveyData(root))).toMatchObject({ left: [] });
+    expect([existsSync(join(root, 'worktrees')), existsSync(ran)]).toEqual([false, false]);
+  });
+
   it('项目仓库不在了：查不了，工作目录留着', async () => {
     worktree('orphan');
     renameSync(repo, `${repo}-moved`);

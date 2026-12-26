@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import type { McpCaller } from '@paldock/application';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FakeAssistant, fakeDay, type FakeDay } from './fake-day.js';
 
 let day: FakeDay;
@@ -46,6 +46,56 @@ async function asked(first = {}): Promise<{ approvalId: string; questionId: stri
   return { approvalId, questionId };
 }
 
+describe('点了按钮等他的下一句，又没和平台对过钟（独立审查第 10 条）', () => {
+  /** 对过的钟过期了、又问不到：之后收到的都分不清先后。 */
+  const lostClock = async () => {
+    day.phone.fast = null;
+    await day.minutes(2);
+  };
+
+  it('「回复这个问题」：分不清的不当成答复，请他再说一次；对上了再说的才算', async () => {
+    await start();
+    const { id: conversationId, mainSessionId } = await (async () => {
+      day.phone.say('你好', 'hi', { sentAt: new Date().toISOString() });
+      (await turn(1)).done();
+      await day.minutes(0.5);
+      return day.store.channels.activeDirectConversations()[0]!;
+    })();
+    const { id } = day.store.coordinator.addNotice({ sessionId: mainSessionId!, runId: day.store.runs.latestRun(main().subtaskId)!.id, kind: 'question', body: '用哪个库？' }).record;
+    const { token } = day.store.channels.createAction({ conversationId, kind: 'reply_question', targetId: `notice:${id}@${conversationId}`, ttlMs: HOUR });
+    await lostClock();
+    day.phone.click(token, 'c');
+    await day.minutes(0.1);
+    day.phone.say('用旧的那个', 'old', { sentAt: new Date(Date.now() - HOUR).toISOString() });
+    await day.minutes(0.5);
+    expect(onPhone('分不清这句是点按钮之前还是之后发的')).toHaveLength(1);
+    expect(day.store.coordinator.getNotice(id)!.answeredAt).toBeNull();
+    expect(ai!.rounds).toHaveLength(1);
+    day.phone.fast = 0;
+    await day.minutes(1.5);
+    day.phone.say('用新的', 'new', { sentAt: new Date().toISOString() });
+    await day.minutes(0.5);
+    expect(day.store.coordinator.getNotice(id)!.answeredAt).not.toBeNull();
+  });
+
+  it('「换个做法」：分不清的不交给那一步；「取消」照样认', async () => {
+    await start();
+    const conversation = day.store.channels.activeDirectConversations()[0]!;
+    const { commands } = day.s.channels as unknown as { commands: { reworking: Map<string, object>; deps: { tasks: { decideReview: () => Promise<void> } } } };
+    const asked = vi.spyOn(commands.deps.tasks, 'decideReview').mockResolvedValue();
+    await lostClock();
+    commands.reworking.set(`${conversation.id}|${conversation.ownerAccountId}`, { subtaskId: 's', version: 1, atMs: Date.now(), untilMs: Date.now() + HOUR });
+    day.phone.say('把登录页改了', 'old', { sentAt: new Date(Date.now() - HOUR).toISOString() });
+    await day.minutes(0.5);
+    expect(onPhone('没有交给这一步')).toHaveLength(1);
+    expect(asked).not.toHaveBeenCalled();
+    expect(ai!.rounds).toEqual([]);
+    day.phone.say('取消', 'cancel');
+    await day.minutes(0.5);
+    expect(onPhone('这一步还在等你决定')).toHaveLength(1);
+  });
+});
+
 describe('攒着的一下子都来了', () => {
   it('12 条都处理、按原来的次序；超出一分钟 10 条的等下一分钟，不丢', async () => {
     await start([18, 50], true);
@@ -58,6 +108,54 @@ describe('攒着的一下子都来了', () => {
     await turn(12);
     await day.minutes(1);
     expect(ai!.rounds).toHaveLength(12);
+  });
+
+  it('连发 12 条再说停止：停止马上生效，前面没处理的都不再处理，说清几条；之后说的照常（独立审查第 11 条）', async () => {
+    await start([18, 50]);
+    for (let i = 0; i < 12; i++) day.phone.say(`新任务：第 ${i} 件`, `m${i}`, { sentAt: new Date(Date.now() - 1000).toISOString() });
+    day.phone.say('停止', 'stop', { sentAt: new Date().toISOString() });
+    await day.minutes(0.5);
+    const last = day.store.db.get<{ body: string }>(`SELECT body FROM messages WHERE role = 'user' ORDER BY id DESC LIMIT 1`)!;
+    expect(last.body).toBe('停止');
+    const begun = ai!.rounds.length;
+    expect(begun).toBeLessThanOrEqual(1);
+    for (const r of ai!.rounds) r.done();
+    await day.minutes(5);
+    expect(ai!.rounds).toHaveLength(begun);
+    expect(day.on('phone', `叫停之前发的 ${12 - begun} 条没有处理，需要的话请再发一次`)).toHaveLength(1);
+    expect(day.store.tasks.listTasks(50).filter((t) => t.task.kind !== 'conversation')).toEqual([]);
+    day.phone.say('看看日志', 'after', { sentAt: new Date().toISOString() });
+    await day.when('之后说的照常', () => ai!.rounds.length === begun + 1);
+    expect(ai!.rounds.at(-1)!.request.prompt).toContain('看看日志');
+  });
+
+  it('排满了、等着下一分钟的时候说停止：不等；没绑定的人说停止，清不掉排着的', async () => {
+    await start([18, 50]);
+    for (let i = 0; i < 12; i++) day.phone.say(`第 ${i} 件`, `m${i}`, { sentAt: new Date().toISOString() });
+    await day.minutes(0.3);
+    const open = () => day.store.db.get<{ n: number }>(`SELECT count(*) AS n FROM inbox WHERE status IN ('pending', 'processing')`)!.n;
+    expect(open()).toBe(2);
+    day.phone.sink!.inbound({ eventId: 'x', address: day.phone.address(), sender: { externalId: 'ou_other', displayName: '别人' }, body: { kind: 'text', text: '停止', mentionsBot: false } });
+    await day.calm();
+    expect(open()).toBeGreaterThanOrEqual(2);
+    day.phone.say('停止', 'stop', { sentAt: new Date().toISOString() });
+    await day.minutes(0.2);
+    expect(day.store.db.get(`SELECT 1 AS yes FROM inbox WHERE event_id = 'stop' AND status = 'done'`)).toBeDefined();
+    const begun = ai!.rounds.length;
+    for (const r of ai!.rounds) r.done();
+    await day.minutes(3);
+    expect(ai!.rounds).toHaveLength(begun);
+    // 第一条在处理；另外 11 条加上别人那句
+    expect(day.on('phone', '叫停之前发的 12 条没有处理')).toHaveLength(1);
+  });
+
+  it('过后才补投来的停止：它之后说的照样处理', async () => {
+    await start([18, 50], true);
+    const old = Date.now() - 30 * 60_000;
+    for (let i = 0; i < 12; i++) day.phone.say(`第 ${i} 件`, `m${i}`, { sentAt: new Date().toISOString() });
+    day.phone.say('停止', 'stop', { sentAt: new Date(old).toISOString() });
+    await turn(12);
+    expect(day.on('phone', '叫停之前发的')).toEqual([]);
   });
 
   it('一个会话最多攒 100 条，多的不收、记审计', async () => {

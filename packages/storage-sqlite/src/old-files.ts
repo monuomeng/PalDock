@@ -1,6 +1,6 @@
 import { lstat, readdir, readFile, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import { backupNameOf, beforeRestoreName, HOSTED_ACTIVE, RESTORE_JOURNAL, RESTORE_UNOPENED, type HostedStatus, type KeptOldFile, type OldFile, type OldFileKind, type OldFilesRemoved, type PickedOldFile, type TaskStatus } from '@paldock/contracts';
+import { dirname, join } from 'node:path';
+import { backupNameOf, beforeRestoreName, HOSTED_ACTIVE, RESTORE_JOURNAL, RESTORE_UNOPENED, type HostedStatus, type KeptOldFile, type OldFile, type OldFileKind, type OldFilesFound, type OldFilesRemoved, type PickedOldFile, type TaskStatus } from '@paldock/contracts';
 import { taskMachine } from '@paldock/domain';
 import type { AuditLog } from './audit-log.js';
 import type { Database } from './database.js';
@@ -37,18 +37,25 @@ class UnreadableNote extends Error {}
 
 /**
  * 能清的旧文件（P6-04）：现看目录和数据库，每次都重新算，不存清单。只认名字对得上的普通文件和我们自己的两种文件夹；
- * 链接不跟。清的时候重新看一遍，只删还在清单里、大小和修改时间没变的。
+ * 链接不跟：日志和检查输出的文件夹自己是链接就不看，只说一声；backups 他可能特意搬到了别的盘，照样看。清的时候重新看一遍，只删还在清单里、大小和修改时间没变的。
  */
 export class OldFiles {
+  private readonly hostedDir: string;
+  private readonly checksDir: string;
+
   constructor(
     private readonly db: Database,
     private readonly audit: AuditLog,
     private readonly dataRoot: string,
     private readonly now: () => Date,
-  ) {}
+  ) {
+    this.hostedDir = join(dataRoot, 'logs', 'hosted');
+    this.checksDir = join(dataRoot, 'artifacts', 'checks');
+  }
 
-  async list(): Promise<OldFile[]> {
-    return (await this.find()).map(({ paths: _, ...file }) => file);
+  async list(): Promise<OldFilesFound> {
+    const [found, ...links] = await Promise.all([this.find(), ...[this.hostedDir, this.checksDir].map(async (dir) => ((await throughLink(this.dataRoot, dir)) ? [dir] : []))]);
+    return { files: found.map(({ paths: _, ...file }) => file), links: links.flat() };
   }
 
   async remove(picked: readonly PickedOldFile[]): Promise<OldFilesRemoved> {
@@ -116,7 +123,8 @@ export class OldFiles {
 
   /** 结束满 14 天的。没有记录的不列：说不准还在不在跑。长任务发起它的任务还没结束的也不列，成员还要看完整输出。 */
   private async processLogs(): Promise<Found[]> {
-    const dir = join(this.dataRoot, 'logs', 'hosted');
+    const dir = this.hostedDir;
+    if (await throughLink(this.dataRoot, dir)) return [];
     const byId = grouped(await names(dir), (name) => PROCESS_FILE.exec(name)?.[1] ?? '');
     byId.delete('');
     return Promise.all(
@@ -133,7 +141,8 @@ export class OldFiles {
   /** 恢复时换下来的数据还在时不列：那份数据库可能还指着这几份，换回去就要看。 */
   private async looseChecks(backups: readonly string[]): Promise<Found[]> {
     if (backups.some((name) => backupNameOf(name)?.kind === 'replaced')) return [];
-    const dir = join(this.dataRoot, 'artifacts', 'checks');
+    const dir = this.checksDir;
+    if (await throughLink(this.dataRoot, dir)) return [];
     const used = new Set(this.db.all<{ ref: string }>(SQL.checks).map(({ ref }) => ref.split(/[\\/]/).at(-1)));
     const loose = (await names(dir)).filter((name) => CHECK_FILE.test(name) && !used.has(name));
     const files = await Promise.all(loose.map((name) => this.entry('loose_check', name, name, '', [join(dir, name)], 'file')));
@@ -175,6 +184,18 @@ async function names(dir: string): Promise<string[]> {
     if (isGone(error)) return [];
     throw error;
   }
+}
+
+/** 数据目录里的这个文件夹，它自己或者上一层是不是链接：是的话里面的东西不在数据目录里。 */
+async function throughLink(dataRoot: string, dir: string): Promise<boolean> {
+  for (let at = dir; at !== dataRoot && at !== dirname(at); at = dirname(at)) {
+    try {
+      if ((await lstat(at)).isSymbolicLink()) return true;
+    } catch (error) {
+      if (!isGone(error)) throw error;
+    }
+  }
+  return false;
 }
 
 /** 记着要留哪份备份的小文件；没有是 undefined。 */

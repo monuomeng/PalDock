@@ -262,7 +262,8 @@ export class OldRuns {
       for (const [runId, lock] of this.pending()) this.update(runId, { ...lock, state: 'unclear', processes: [], why: `列不出进程（${list.detail}）` });
       return;
     }
-    const ours = this.ours(list.processes);
+    const above = ancestorsOf(process.pid, list.processes);
+    const ours = this.ours(list.processes, above);
     for (const [runId, lock] of this.pending()) {
       const run = this.deps.store.runs.getRun(runId);
       if (!run) {
@@ -271,7 +272,7 @@ export class OldRuns {
       }
       const found = await findLeftBehind(
         { root: { pid: run.pid, startedAt: run.rootStartedAt, seenAt: lock.rootSeenAt }, known: lock.known, from: run.startedAt, until: lock.until, dir: lock.dir },
-        { processes: list.processes, ours, bootAt: (this.deps.bootAt ?? (() => Date.now() - uptime() * 1000))(), windows: this.windows, workingDirs: this.deps.workingDirs ?? workingDirs },
+        { processes: list.processes, ours, above, bootAt: (this.deps.bootAt ?? (() => Date.now() - uptime() * 1000))(), windows: this.windows, workingDirs: this.deps.workingDirs ?? workingDirs },
       );
       // 核实的这一会儿他点了「我看过了」
       if (!this.locks.has(runId)) continue;
@@ -280,15 +281,15 @@ export class OldRuns {
       else {
         const alive = found.state === 'alive';
         // 说不清的那几个不能当成它的，下次也不从它们往下找
-        this.update(runId, { ...lock, state: found.state, processes: found.processes, known: alive ? found.processes.map((p) => ({ ...p, seenAt })) : [], why: null, until: alive ? null : lock.until });
+        this.update(runId, { ...lock, state: found.state, processes: found.processes, known: alive ? found.processes.map((p) => ({ ...p, seenAt })) : [], why: found.why ?? null, until: alive ? null : lock.until });
       }
     }
   }
 
   /** PalDock 自己和父辈、它带起来的，还有托管着的进程：不是上次的执行器留下的。 */
-  private ours(processes: readonly ProcessInfo[]): Set<number> {
+  private ours(processes: readonly ProcessInfo[], above: ReadonlySet<number>): Set<number> {
     const hosted = this.deps.store.processes.active().flatMap((p) => [p.pid, p.childPid].filter((pid) => pid !== null));
-    return new Set([...ancestorsOf(process.pid, processes), ...withDescendants([process.pid, ...hosted], processes)]);
+    return new Set([...above, ...withDescendants([process.pid, ...hosted], processes)]);
   }
 
   private update(runId: string, lock: OldRunLock): void {

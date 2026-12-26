@@ -32,6 +32,9 @@ export const RestoreSummary = z.object({
   exceptions: z.number().int().nonnegative(),
   /** 重新打底的巡检。 */
   inspections: z.number().int().nonnegative(),
+  /** 先停用、等他在电脑上确认的手机账号，和作废了的对外接口令牌；以前的记录没有这两项。 */
+  accounts: z.number().int().nonnegative().optional(),
+  clients: z.number().int().nonnegative().optional(),
   /** 库里记着、盘上找不到的文件（检查输出、存下的文件）；以前的记录没有这一项。 */
   missingFiles: z.number().int().nonnegative().optional(),
   /** 选的那份备份和它自己的清单对不上：做完以后有人动过。 */
@@ -85,7 +88,19 @@ export interface RestoreRecord {
 export interface RestoreNotice {
   seq: number;
   at: string;
+  /** 点过「知道了」、只剩账号没确认时为空。 */
   lines: string[];
+  accounts: WaitingAccount[];
+}
+
+/** 数据换过以后停用着、等他说「还是我的」的手机账号。 */
+export interface WaitingAccount {
+  id: string;
+  version: number;
+  provider: ChannelProvider;
+  displayName: string;
+  /** 停用期间来过消息，回过那一句了。 */
+  told: boolean;
 }
 
 /** 拦下的话在渠道按钮里的目标：前缀加平台事件 ID。 */
@@ -110,11 +125,13 @@ export interface VoidedQueues {
   inbound: number;
   plans: number;
   inspections: number;
+  accounts: number;
+  clients: number;
   wakes: { sessionId: string; byUser: boolean }[];
 }
 
 export interface RestoreStorePort {
-  /** 等着自动往下走的几张队列一次作废（发件、收件、唤醒、回执、压着的通知、计划倒计时、巡检的底子、手机上的按钮、任务里的授权例外）。在作废的那个事务里调用。 */
+  /** 等着自动往下走的几张队列一次作废（发件、收件、唤醒、回执、压着的通知、计划倒计时、巡检的底子、手机上的按钮、任务里的授权例外、对外接口的令牌），绑定的手机账号停用、等他确认。在作废的那个事务里调用。 */
   voidQueues(reason: string): VoidedQueues;
   /** 从 since 起新添了多少，和现在在跑几个任务。 */
   lossSince(since: string): RestoreLoss;
@@ -139,6 +156,10 @@ export interface RestoreStorePort {
   memoryChecked(result: MemoryChecked): PersistentEvent;
   /** 这次恢复以后对完的几个项目。 */
   memoryResults(): MemoryChecked[];
+  /** 停用着、等他确认的手机账号；解绑、重新绑定以后就不在里面了。 */
+  waitingAccounts(): WaitingAccount[];
+  /** 这个账号在等确认、还没回过那一句：记下回过了，返回 true。 */
+  tellWaiting(accountId: string): boolean;
   /** 拦下的话变了，还有几句等他点。 */
   heldChanged(waiting: number): PersistentEvent;
 }

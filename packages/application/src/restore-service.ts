@@ -57,6 +57,8 @@ export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: stri
     buttons: queues.buttons,
     exceptions: queues.exceptions,
     inspections: queues.inspections,
+    accounts: queues.accounts,
+    clients: queues.clients,
     ...seen,
     ...(memory ? { memory: { forgotten, unsure: memory.unsure, strangers: strangers(store, memory.projects) } } : {}),
   });
@@ -188,11 +190,13 @@ function noteDropped(store: StorePort, sessionIds: readonly string[]): void {
   }
 }
 
-/** 「待我处理」最上面那张卡：点过「知道了」、没恢复过为 null。标题现查，已经删掉的不写。 */
+/** 「待我处理」最上面那张卡：没恢复过、点过「知道了」又没有账号在等确认的为 null。标题现查，已经删掉的不写。 */
 export function restoreNotice(store: StorePort): RestoreNotice | null {
   const [latest] = store.restores.list();
-  if (!latest || latest.acknowledgedAt) return null;
-  return { seq: latest.seq, at: latest.at, lines: [...noticeLines(store, latest.summary, new Date(latest.at)), ...(latest.summary.memory ? memoryLines(store, latest.summary.memory) : []), '项目仓库和分支没有动，个别任务的状态可能和代码对不上。'] };
+  if (!latest) return null;
+  const accounts = store.restores.waitingAccounts();
+  if (latest.acknowledgedAt) return accounts.length ? { seq: latest.seq, at: latest.at, lines: [], accounts } : null;
+  return { seq: latest.seq, at: latest.at, accounts, lines: [...noticeLines(store, latest.summary, new Date(latest.at)), ...(latest.summary.memory ? memoryLines(store, latest.summary.memory) : []), '项目仓库和分支没有动，个别任务的状态可能和代码对不上。'] };
 }
 
 export function acknowledgeRestore(store: StorePort, publish: (events: PersistentEvent[]) => void, seq: number): void {
@@ -218,6 +222,8 @@ function noticeLines(store: StorePort, s: RestoreSummary, at: Date): string[] {
     voided && `${voided}作废了，要的话让助手重新提。`,
     s.exceptions && `${s.exceptions} 条「这个任务里都允许」撤掉了，再用到时会重新问你。`,
     s.buttons && '手机上以前那些卡片的按钮都失效了。',
+    s.clients && `对外接口的 ${s.clients} 个令牌都作废了，还要用就到「设置 → 高级 → 对外接口」重新生成。`,
+    s.accounts !== undefined && '项目的授权、手机上能批到哪、能用的群，也回到了这份数据当时的样子。后来收紧过的要再改一次：前两样在「项目」页「授权」，群在「设置 → 高级 → 外部渠道」。',
     s.inspections && '巡检重新打底，这之前的变化不再报。',
     s.missingFiles && `有 ${s.missingFiles} 个文件找不到了（检查的输出、助手存下的文件），点开时会说文件不在，别的不受影响。`,
     s.brokenLinks && `这份数据里有 ${s.brokenLinks} 处记录互相对不上（指着已经没有的记录），个别地方可能显示不全。`,

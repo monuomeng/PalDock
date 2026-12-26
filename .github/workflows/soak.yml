@@ -1,0 +1,44 @@
+name: Windows 长跑
+
+# 只在推到 claude/p6-stability-release、且提交说明里带 [soak] 时运行（P6-04，部分）：Windows 构建机上连着用 5 小时，整个任务最长 5.5 小时。不顶替 24 小时那一次。
+# 执行器是模拟的，不调模型，不连渠道；数据是编的一年的量，在临时目录里。每分钟一行内存、句柄、数据库、日志大小，直接看日志。
+# 单独一个工作流，不设 concurrency：后面的推送不会取消它。
+on:
+  push:
+    branches: [claude/p6-stability-release]
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    if: contains(github.event.head_commit.message, '[soak]')
+    runs-on: windows-latest
+    timeout-minutes: 330
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: git config --global core.longpaths true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: 造一年的数据
+        run: node scripts/p6/year-data.mjs --out soak-data
+      # 只量不判：备份以后内存那一步是什么、项目看板的时间花在哪
+      - name: 备份和看板分开量
+        run: node scripts/p6/soak-probe.mjs --data soak-data
+      # 5 小时加收尾；编译和造数据约 10 分钟，留着余量，免得到点被掐掉、看不到汇总
+      - name: 长跑 5 小时
+        run: node scripts/p6/soak.mjs --data soak-data --out soak-out --minutes 300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PalDock-win-soak-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: soak-out/

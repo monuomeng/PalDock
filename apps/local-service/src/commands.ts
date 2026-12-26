@@ -42,6 +42,7 @@ export function createHandlers(
     'oldRun.clear': ({ runId }) => oldRuns.clear(runId),
     'restore.notice': () => restoreNotice(store),
     'restore.acknowledge': ({ seq }) => acknowledgeRestore(store, publish, seq),
+    'restore.keepAccounts': ({ accountIds }) => channels.keepAccounts(accountIds),
     'restore.held': () => channels.held(),
     'restore.settleHeld': ({ token, forward }) => channels.settleHeld(token, forward),
     'task.create': ({ rootPath, goal, check, checkConfirmed, idempotencyKey, continuedFromTaskId }) =>

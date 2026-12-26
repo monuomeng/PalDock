@@ -82,6 +82,15 @@ export const undeliveredCard = (title: string, why: string, text: string, token:
 export const heldCard = (text: string, token: string): Card =>
   card('这句没有照做', 'warning', ['这是恢复数据以前发的，不知道当时做过没有。', `你的原话：「${clip(text, 300)}」`], [button('再交给协调助手', token)]);
 
+/** 数据换过，账号停用着等他确认：每次恢复只回一次。 */
+export const waitingCard = (): Card =>
+  card('请先在电脑上确认这个账号', 'warning', [
+    '数据恢复过，请先在电脑上确认这个账号：打开 PalDock 的「待我处理」，点「都还是我的，继续用」。',
+    '确认之前从这里发的话、点的按钮都没有处理，也不会补上，要的话确认以后再发一次。',
+  ]);
+
+export const keptCard = (): Card => card('账号确认好了', 'success', ['可以接着用了。之前没处理的话，要的话再发一次。']);
+
 export function pairingCard(code: string): Card {
   return card('请在电脑上确认绑定', 'warning', [
     '这个账号还没有绑定到 PalDock。',

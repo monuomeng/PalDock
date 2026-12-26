@@ -23,6 +23,7 @@ import type { Clock } from './clock.js';
 import { COLUMNS } from './columns.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
+import { WAITING_ACCOUNT } from './restore-repository.js';
 import { newId } from './writes.js';
 
 const OWNER = 'principal_owner';
@@ -204,6 +205,8 @@ export class ChannelRepository implements ChannelStorePort {
         | ChannelAccountRecord
         | undefined;
       if (!record) throw new CodedError('conflict', '渠道账号已被修改，请刷新');
+      // 数据换过以后在等他确认的：绑回去、解绑、允许重新配对都算他选过了
+      this.db.run(`DELETE FROM deliveries WHERE matter_key = ?`, WAITING_ACCOUNT + id);
       const payload = { provider: record.provider, from: before.status, to };
       return { record, events: [this.events.append(id, { type: 'channel.account_changed', payload })] };
     });

@@ -21,7 +21,7 @@ import type { HostedProcessService } from '../hosted-processes.js';
 import type { CoordinatorService } from '../coordinator.js';
 import type { PlanService } from '../plan-service.js';
 import type { StewardService } from '../steward-service.js';
-import { isStopIntent, type StopService } from '../stop-service.js';
+import { HOST_SOURCE, isStopIntent, onlyStops, type StopService } from '../stop-service.js';
 import { personalSpaceOf } from '../personal-space.js';
 import type { CreateTaskInput, TaskService } from '../task-service.js';
 import {
@@ -98,16 +98,14 @@ const DM_ONLY_COMMANDS = new Set(['cancel', 'continue', 'done', 'dnd', 'stop']);
 const replyKey = (ctx: InboundContext) => `${ctx.conversation.id}|${ctx.account.id}`;
 
 /** 回话和交给协调助手只用得着这些。 */
-type Chat = Pick<InboundContext, 'conversation' | 'eventId' | 'sentAt'>;
-
-/** 整句只说了叫停，没带别的话。 */
-const onlyStops = (text: string) => isStopIntent(text) && text.split(/[，,。.;；!！\n]+/).filter((part) => part.trim() !== '').length === 1;
+type Chat = Pick<InboundContext, 'conversation' | 'eventId' | 'sentAt' | 'dropped'>;
 
 /** 一张确认卡片的编号：卡片上各按钮的共同目标，也是更新这张卡片的主题。 */
 const newProposalId = () => `prop_${randomBytes(9).toString('base64url')}`;
 
-/** 点按钮之前就发了、过后才补投来的：不是点了以后要说的那句。 */
-const saidBefore = (order: AnswerOrder, clickedMs: number) => order({ subjects: [], createdAt: new Date(clickedMs).toISOString() }) === 'before';
+/** 这句是不是点了按钮以后要说的那句：点之前就发了、过后才补投来的不是；分不清先后的请他再说一次。 */
+const sinceClick = (order: AnswerOrder, clickedMs: number) => order({ subjects: [], createdAt: new Date(clickedMs).toISOString() });
+const UNSURE_NEXT = '分不清这句是点按钮之前还是之后发的，没有处理，请再说一次。';
 
 type Outcome = InboundOutcome | Promise<InboundOutcome>;
 
@@ -166,6 +164,7 @@ export class RemoteCommands implements InboundHandler {
       this.reworking.delete(replyKey(ctx));
       return this.say(ctx, notice('已取消', '这一步还在等你决定；接下来的消息照常交给协调助手。'));
     }
+    if (rework?.unsure && !isStopIntent(trimmed)) return this.say(ctx, warning('没有交给这一步', UNSURE_NEXT));
     if (rework && !isStopIntent(trimmed)) {
       this.reworking.delete(replyKey(ctx));
       try {
@@ -177,7 +176,7 @@ export class RemoteCommands implements InboundHandler {
     }
     if (pending !== undefined && /^取消回复[。.!！]?$/.test(trimmed)) {
       this.replying.delete(replyKey(ctx));
-      return this.say(ctx, notice(`已取消回复 ${noticeRef(pending)}`, '接下来的消息照常交给协调助手。'));
+      return this.say(ctx, notice(`已取消回复 ${noticeRef(pending.noticeId)}`, '接下来的消息照常交给协调助手。'));
     }
     const current = ctx.conversation.kind === 'dm' ? this.detailOf(ctx.conversation.currentTaskId) : undefined;
     const coordinator = this.deps.coordinator;
@@ -188,7 +187,9 @@ export class RemoteCommands implements InboundHandler {
       this.replying.delete(replyKey(ctx));
       return this.toCoordinator(ctx, coordinator, trimmed, order);
     }
-    const question = pending !== undefined ? { noticeId: pending, text: trimmed } : this.questionOf(ctx, trimmed, replyTo);
+    const named = pending && !pending.unsure ? undefined : this.questionOf(ctx, trimmed, replyTo);
+    if (pending?.unsure && !named) return this.say(ctx, warning(`没有当成对 ${noticeRef(pending.noticeId)} 的回复`, UNSURE_NEXT));
+    const question = pending && !pending.unsure ? { noticeId: pending.noticeId, text: trimmed } : named;
     if (question) {
       this.replying.delete(replyKey(ctx));
       return this.answer(ctx, coordinator, question);
@@ -231,17 +232,23 @@ export class RemoteCommands implements InboundHandler {
   }
 
   /** 这个人在这个聊天里点了「换个做法」、还没发新做法的那一步。 */
-  private pendingRework(ctx: InboundContext, order: AnswerOrder): { subtaskId: string; version: number } | undefined {
+  private pendingRework(ctx: InboundContext, order: AnswerOrder): { subtaskId: string; version: number; unsure: boolean } | undefined {
     const pending = this.reworking.get(replyKey(ctx));
-    if (pending && pending.untilMs > this.deps.now().getTime()) return saidBefore(order, pending.atMs) ? undefined : pending;
+    if (pending && pending.untilMs > this.deps.now().getTime()) {
+      const since = sinceClick(order, pending.atMs);
+      return since === 'before' ? undefined : { ...pending, unsure: since === 'unsure' };
+    }
     this.reworking.delete(replyKey(ctx));
     return undefined;
   }
 
   /** 这个人在这个聊天里正在回复的问题编号（点了「回复这个问题」还没用掉、没过期）。 */
-  private pendingReply(ctx: InboundContext, order: AnswerOrder): number | undefined {
+  private pendingReply(ctx: InboundContext, order: AnswerOrder): { noticeId: number; unsure: boolean } | undefined {
     const pending = this.replying.get(replyKey(ctx));
-    if (pending && pending.untilMs > this.deps.now().getTime()) return saidBefore(order, pending.atMs) ? undefined : pending.noticeId;
+    if (pending && pending.untilMs > this.deps.now().getTime()) {
+      const since = sinceClick(order, pending.atMs);
+      return since === 'before' ? undefined : { noticeId: pending.noticeId, unsure: since === 'unsure' };
+    }
     this.replying.delete(replyKey(ctx));
     return undefined;
   }
@@ -278,6 +285,7 @@ export class RemoteCommands implements InboundHandler {
     const workspace = this.defaultWorkspace(ctx.conversation) ?? fallback;
     if (!workspace) return this.say(ctx, this.noProjectCard(ctx));
     const sessionId = coordinator.externalSession(ctx.conversation, workspace.id);
+    if (onlyStops(text)) this.dropEarlier(ctx, sessionId);
     const summary = text;
     const received = coordinator.receiveExternal(sessionId, text, ctx.conversation.provider, ctx.eventId, summary, { sentAt: ctx.sentAt ?? null, order });
     // 宿主已经处理掉（叫停）：它的话会作为 PalDock 的消息转发到这里，不再回执
@@ -288,6 +296,22 @@ export class RemoteCommands implements InboundHandler {
     }
     const where = workspace.kind === 'personal' ? `${personalWhere({ name: workspace.name, hasProjects: this.projects().length > 0 }, false)}。它会在这里回复你。` : `项目：${workspace.name}。它会在这里回复你；直接建任务请发 /new 内容。`;
     return this.say(ctx, notice('收到，已交给协调助手', where));
+  }
+
+  /**
+   * 整句叫停：在它之前说、协调助手还没开始看的也不看了，免得叫停以后再去开工。过后才收到的叫停不碰，那些可能是后来说的。
+   * 连同渠道那边作废的，在对话里说一声。
+   */
+  private dropEarlier(ctx: Chat, sessionId: string): void {
+    const { store } = this.deps;
+    const late = !!lateNote(ctx.sentAt === undefined ? undefined : new Date(ctx.sentAt), this.deps.now());
+    const events = store.transaction(() => {
+      const wakes = late ? [] : store.coordinator.pendingWakes(sessionId).filter((w) => w.trigger === 'user_message');
+      const count = wakes.length + (ctx.dropped ?? 0);
+      if (count === 0) return [];
+      return [...wakes.flatMap((w) => store.coordinator.setWake(w.id, 'dropped', { note: '他叫停了' }).events), ...store.messages.append(sessionId, 'system', `叫停之前发的 ${count} 条没有处理，需要的话请再发一次。`, null, null, HOST_SOURCE).events];
+    });
+    this.deps.publish(events);
   }
 
   /** 当前任务的详情；任务已不存在时当作没有当前任务。 */

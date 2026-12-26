@@ -26,7 +26,7 @@ import type { ExternalClientRecord } from './external.js';
 import type { HostedProcessView } from './hosted.js';
 import { TODO_ACTIONS, type PersonalDataExport, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
 import { PREFERENCE_PAGE_ACTIONS, type PreferencePage } from './preferences.js';
-import { PickedOldFile, type OldFile, type OldFilesRemoved } from './old-files.js';
+import { PickedOldFile, type OldFilesFound, type OldFilesRemoved } from './old-files.js';
 import { MEMORY_KINDS, type MemoryPage } from './memory.js';
 import type { HeldMessage, RestoreLoss, RestoreNotice } from './restore.js';
 import type { HandOverResult, InspectionSettingsView, ProjectSteward, StewardBoard } from './steward.js';
@@ -99,11 +99,13 @@ export const CommandArgs = {
   /** 从备份恢复以后给他看的那张卡（P6-02）；没有、点过「知道了」为 null。 */
   'restore.notice': z.object({}),
   'restore.acknowledge': z.object({ seq: z.number().int().positive() }),
-  /** 恢复数据以前发、又投来一次的话（没有照做的）；forward 为 false 是「不用了」。 */
+  /** 恢复数据以后停用着的手机账号，这几个「都还是我的，继续用」。 */
+  'restore.keepAccounts': z.object({ accountIds: z.array(Id).min(1).max(1000) }),
   /** 上次没退干净的执行器（P6-03）：end 是他点了「结束它们」，clear 是他看过、说没有在跑。 */
   'oldRun.list': z.object({}),
   'oldRun.end': z.object({ runId: Id }),
   'oldRun.clear': z.object({ runId: Id }),
+  /** 恢复数据以前发、又投来一次的话（没有照做的）；forward 为 false 是「不用了」。 */
   'restore.held': z.object({}),
   'restore.settleHeld': z.object({ token: z.string().min(1).max(100), forward: z.boolean() }),
   'task.create': z
@@ -505,13 +507,14 @@ export interface CommandResults {
   'service.status': { version: string; /** 数据库迁移到第几版。 */ dbVersion: number; startedAt: string; interruptedRuns: number; runtime: string; dataRoot: string };
   'service.diagnostics': ServiceDiagnostics;
   'service.diskUse': DiskUse;
-  'oldFiles.list': OldFile[];
+  'oldFiles.list': OldFilesFound;
   'oldFiles.remove': OldFilesRemoved;
   'service.diagnosticFacts': DiagnosticFacts;
   'project.grants': ProjectGrant[];
   'recovery.report': RecoveryItem[];
   'restore.notice': RestoreNotice | null;
   'restore.acknowledge': void;
+  'restore.keepAccounts': void;
   'oldRun.list': OldRunView[];
   /** 结束以后还在的说明；都没了为 null。 */
   'oldRun.end': { left: string | null };

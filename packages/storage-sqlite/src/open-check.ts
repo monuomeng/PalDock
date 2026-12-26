@@ -146,7 +146,8 @@ export function peek<T>(file: string, look: (db: DatabaseSync) => T): T {
     throw isDamage(error) ? new DataDamagedError('checked', error) : error;
   } finally {
     db?.close();
-    for (const path of left) rmSync(path, { force: true });
+    // -wal 里有东西的不是这里留下的（没加锁就调的脚本旁边，可能有别的连接刚写进去）
+    for (const path of left) if (path.endsWith('-shm') || fileSize(path) === 0) rmSync(path, { force: true });
   }
 }
 

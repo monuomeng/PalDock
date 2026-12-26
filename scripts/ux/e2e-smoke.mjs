@@ -178,7 +178,7 @@ try {
     plain.map((e) => e.name).join(',') === 'program.json,starts.json,data.json,settings.json,executors.json,runs.json' && diag.some((e) => e.log && e.name.startsWith('logs/service-')) && !diag.some((e) => e.text.includes(dataRoot)) && !plain.some((e) => e.text.includes(homedir())) && plain[1].text.includes('starting (pid '),
     JSON.stringify(plain.map((e) => [e.name, e.text.length])) + plain[1].text.slice(0, 600),
   );
-  await check('看看能清什么：新装的没有可清的，编的编号清不掉', (await page.evaluate(`Promise.all([window.paldock.request('oldFiles.list', {}), window.paldock.request('oldFiles.remove', { files: [{ id: 'upgrade_backup/../paldock.db', bytes: 1, changedAt: 1 }] })]).then(([l, r]) => l.value.length + ',' + r.value.removed + ',' + r.value.kept[0].why)`)) === '0,0,gone');
+  await check('看看能清什么：新装的没有可清的，编的编号清不掉', (await page.evaluate(`Promise.all([window.paldock.request('oldFiles.list', {}), window.paldock.request('oldFiles.remove', { files: [{ id: 'upgrade_backup/../paldock.db', bytes: 1, changedAt: 1 }] })]).then(([l, r]) => l.value.files.length + l.value.links.length + ',' + r.value.removed + ',' + r.value.kept[0].why)`)) === '0,0,gone');
   await check('存诊断只认刚才那几份的名字', (await page.evaluate(`Promise.all([[], ['../x'], 'program.json'].map((n) => window.paldock.saveDiagnostics(n).then(() => 'allowed', () => 'rejected'))).then((r) => r.join(','))`)) === 'rejected,rejected,rejected');
   await check('未登记的命令被拒绝', (await page.evaluate(`window.paldock.request('fs.deleteAll',{}).then((r) => r.ok ? 'allowed' : 'rejected', () => 'rejected')`)) === 'rejected');
   await check('页面经自定义协议加载', (await page.evaluate('location.protocol')) === 'paldock:');

@@ -30,10 +30,11 @@ function put(path: string, text = 'x', at = NOW): string {
   utimesSync(full, at, at);
   return full;
 }
-const listed = async () => (await store.oldFiles.list()).map((f) => f.id);
+const list = async () => (await store.oldFiles.list()).files;
+const listed = async () => (await list()).map((f) => f.id);
 const upgrade = (days: number, version = 60) => `paldock-v${version}-${stamp(ago(days))}.db`;
 const pick = ({ id, bytes, changedAt }: OldFile) => ({ id, bytes, changedAt });
-const clear = async (files?: OldFile[]) => store.oldFiles.remove((files ?? (await store.oldFiles.list())).map(pick));
+const clear = async (files?: OldFile[]) => store.oldFiles.remove((files ?? (await list())).map(pick));
 const backups = () => (existsSync(join(dir, 'backups')) ? readdirSync(join(dir, 'backups')).sort() : []);
 
 it('什么都没有时是空的；认不得的名字、手动备份、桌面上别的文件一律不列', async () => {
@@ -55,7 +56,7 @@ describe('升级前的自动备份', () => {
     put(`backups/${upgrade(9, 61)}`);
     expect(await listed()).toEqual([]);
     put(`backups/${upgrade(9, 60)}`);
-    expect(await store.oldFiles.list()).toMatchObject([{ id: `upgrade_backup/${upgrade(9, 60)}`, kind: 'upgrade_backup', label: '数据库第 60 版，升级前', at: ago(9).toISOString(), bytes: 1 }]);
+    expect(await list()).toMatchObject([{ id: `upgrade_backup/${upgrade(9, 60)}`, kind: 'upgrade_backup', label: '数据库第 60 版，升级前', at: ago(9).toISOString(), bytes: 1 }]);
   });
 
   it('要留的几份比什么都旧也不列：没升成要沿用的、恢复记录指着的、和现在同一版的最近一份', async () => {
@@ -85,7 +86,7 @@ it('重建索引前抄的满 14 天、恢复时换下来的满 30 天才列；�
       put(`backups/before-${kind}-${stamp(at)}/artifacts/checks/a.log`, '123');
     }
   }
-  expect((await store.oldFiles.list()).map((f) => [f.kind, f.id.endsWith(`${stamp(ago(30))}`) || f.id.endsWith(stamp(ago(14))), f.bytes >= 8])).toEqual([['replaced_data', true, true], ['before_rebuild', true, true]]);
+  expect((await list()).map((f) => [f.kind, f.id.endsWith(`${stamp(ago(30))}`) || f.id.endsWith(stamp(ago(14))), f.bytes >= 8])).toEqual([['replaced_data', true, true], ['before_rebuild', true, true]]);
 });
 
 describe('结束了的进程的日志', () => {
@@ -105,7 +106,7 @@ describe('结束了的进程的日志', () => {
   it('结束满 14 天的列；差一秒、还在跑、没确认停掉的不列。清掉连 .pid、.exit 一起', async () => {
     const old = ended('service', 'exited', ago(14));
     const kept = [ended('service', 'stopped', ago(14, 1000)), ended('service', 'running', null), ended('service', 'stopping', ago(20))];
-    expect(await store.oldFiles.list()).toMatchObject([{ id: `process_log/${old}`, label: '演示service', bytes: 6, at: ago(14).toISOString() }]);
+    expect(await list()).toMatchObject([{ id: `process_log/${old}`, label: '演示service', bytes: 6, at: ago(14).toISOString() }]);
     expect(await clear()).toEqual({ removed: 1, bytes: 6, kept: [] });
     expect(new Set(readdirSync(join(dir, 'logs/hosted')).map((n) => n.split('.')[0]))).toEqual(new Set(kept));
     expect(store.db.get(`SELECT actor, action, result FROM audit_log WHERE action = 'files.clear'`)).toEqual({ actor: 'user', action: 'files.clear', result: 'process_log:1:6' });
@@ -134,7 +135,7 @@ describe('清', () => {
   beforeEach(() => olds(3).forEach((name) => put(`backups/${name}`, '1234')));
 
   it('看过清单以后变大的、被删的、换成链接的：不删，写明；别的照删', async () => {
-    const seen = await store.oldFiles.list();
+    const seen = await list();
     expect(seen).toHaveLength(3);
     const [grown, gone, ok] = seen;
     const name = (f?: OldFile) => f!.id.slice('upgrade_backup/'.length);
@@ -145,7 +146,7 @@ describe('清', () => {
   });
 
   it('编号里带 ..、绝对路径、别的类的名字、清单里没有的：不删', async () => {
-    const [file] = await store.oldFiles.list();
+    const [file] = await list();
     const recent = olds(0)[0]!;
     const secret = put('paldock-config.txt');
     const ids = ['upgrade_backup/../paldock-config.txt', `upgrade_backup/${secret}`, secret, `before_rebuild/${file!.id.split('/')[1]}`, `upgrade_backup/${recent}`, 'x'];
@@ -163,7 +164,7 @@ describe('清', () => {
       // Windows 上建目录链接不用管理员
       symlinkSync(outside, join(dir, 'backups', folder, 'link'), 'junction');
       symlinkSync(outside, join(dir, 'backups', `before-rebuild-${stamp(ago(41))}`), 'junction');
-      const files = (await store.oldFiles.list()).filter((f) => f.kind === 'before_rebuild');
+      const files = (await list()).filter((f) => f.kind === 'before_rebuild');
       expect(files.map((f) => f.id)).toEqual([`before_rebuild/${folder}`]);
       expect((await clear(files)).removed).toBe(1);
       expect([existsSync(join(dir, 'backups', folder)), readdirSync(outside), lstatSync(join(dir, 'backups', `before-rebuild-${stamp(ago(41))}`)).isSymbolicLink()]).toEqual([false, ['别删我.txt'], true]);
@@ -175,14 +176,14 @@ describe('清', () => {
   it('上次删到一半的文件夹列出来接着删', async () => {
     const name = `.removing-before-restore-${stamp(ago(2))}`;
     put(`backups/${name}/paldock.db`);
-    const files = (await store.oldFiles.list()).filter((f) => f.kind === 'unfinished');
+    const files = (await list()).filter((f) => f.kind === 'unfinished');
     expect(files.map((f) => f.id)).toEqual([`unfinished/${name}`]);
     expect((await clear(files)).removed).toBe(1);
     expect(backups()).not.toContain(name);
   });
 
   it('正在备份时不清，正在清时不备份、也不清第二次；完了都照常', async () => {
-    const files = await store.oldFiles.list();
+    const files = await list();
     const backingUp = store.backup();
     await expect(clear(files)).rejects.toThrow('正在备份，过一会儿再清');
     await backingUp;
@@ -196,12 +197,12 @@ describe('清', () => {
 
   // 只有 Windows 上有「被占着就删不掉」
   it.runIf(process.platform === 'win32')('被占着的跳过，别的照删；放开以后再清就清掉', async () => {
-    const files = await store.oldFiles.list();
+    const files = await list();
     const folder = `before-rebuild-${stamp(ago(40))}`;
     const inside = put(`backups/${folder}/paldock.db`);
     const fd = openSync(inside, 'r');
     try {
-      const all = await store.oldFiles.list();
+      const all = await list();
       const result = await clear(all);
       expect(result).toMatchObject({ removed: files.length, kept: [{ why: 'busy' }] });
       expect(statSync(inside).size).toBe(1);
@@ -210,4 +211,26 @@ describe('清', () => {
     }
     expect((await clear()).removed).toBe(1);
   });
+});
+
+it('进程日志、检查输出的文件夹是链接（或者上一层是）就不看，只说一声；backups 连到别的盘照样看', async () => {
+  const outside = mkdtempSync(join(tmpdir(), 'pd-old-outside-'));
+  try {
+    const at = ago(40);
+    for (const name of ['checks/abc.log', `backups/${upgrade(9, 1)}`]) {
+      mkdirSync(dirname(join(outside, name)), { recursive: true });
+      writeFileSync(join(outside, name), 'x');
+      utimesSync(join(outside, name), at, at);
+    }
+    rmSync(join(dir, 'artifacts'), { recursive: true, force: true });
+    symlinkSync(outside, join(dir, 'artifacts'), 'junction');
+    rmSync(join(dir, 'backups'), { recursive: true, force: true });
+    symlinkSync(join(outside, 'backups'), join(dir, 'backups'), 'junction');
+    for (let i = 0; i < 5; i++) writeFileSync(join(outside, 'backups', upgrade(i, 50 + i)), 'x');
+    const { files, links } = await store.oldFiles.list();
+    expect(files.map((f) => f.id)).toEqual([`upgrade_backup/${upgrade(9, 1)}`]);
+    expect(links).toEqual([join(dir, 'artifacts', 'checks')]);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
 });

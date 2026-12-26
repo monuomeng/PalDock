@@ -4,10 +4,10 @@
  * 离线：真的库；GitHub 换成假的 fetch，git 换成假的提交列表，不连网、不跑 git。
  */
 import { DeliveryService, gatedEventWake, GithubReader, InspectionService, StewardService, TodoService, INSPECTION_OFF_TEXT, LOGIN_MISSING_TEXT, NO_PROJECTS, WATCH_NOT_SAVED, type GithubFetch } from '@paldock/application';
-import type { Card } from '@paldock/contracts';
-import type { CommitLine } from '@paldock/domain';
+import type { Card, PersistentEvent } from '@paldock/contracts';
+import { taskRef, type CommitLine, type RepoState } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const savedTz = process.env.TZ;
 beforeAll(() => {
@@ -66,7 +66,9 @@ beforeEach(async () => {
     reader: new GithubReader({ fetch, now: () => new Date(now) }),
     remoteOf: async () => 'git@github.com:acme/shop.git',
     token: async () => null,
-    lastCommit: (root) => steward.headCommit(root),
+    lastCommit: (root, board) => steward.headCommit(root, board),
+    // 和 service.ts 一样走管家的缓存和 git 位子
+    repoState: (root, board) => steward.repoState(root, board),
     log: () => {},
     now: () => new Date(now),
   });
@@ -81,10 +83,16 @@ beforeEach(async () => {
       if (c === 'throw') throw new Error('git 读不了');
       return c ?? null;
     },
+    // 项目目录是假的：当成干净的仓库（合并冲突的用例在 p5-inspection 和 repo-state.test）
+    repoState: async () => ({ readable: true, conflicts: [], inProgress: null }),
     now: () => new Date(now),
   });
 });
-afterEach(() => store.close());
+afterEach(async () => {
+  // 看板排在后台的那次读（假的 git 当场就回）做完再收，不串到下一条里
+  await new Promise((r) => setImmediate(r));
+  store.close();
+});
 
 const project = (name: string) => store.tasks.ensureWorkspace(name, `D:/${name}`).id;
 const commit = (minutesAgo: number, subject = '提交', sha = 'a'.repeat(40)): CommitLine => ({ sha, at: iso(now - minutesAgo * MIN), subject });
@@ -328,7 +336,8 @@ describe('项目页：带日期的近况', () => {
     expect(commitCalls.sort()).toEqual(['D:/商城后台', 'D:/报表'].sort());
     now += 31_000;
     const board = await steward.board();
-    expect(commitCalls).toHaveLength(4);
+    // 看板先给上次的，读在后台（P6-04）
+    await vi.waitFor(() => expect(commitCalls).toHaveLength(4));
     // 同样正常、没有等跟进的按名字（拼音）排
     expect(board.rows.map((r) => [r.name, r.health])).toEqual([
       ['报表', 'unknown'],
@@ -699,6 +708,112 @@ describe('监督审 5c84ae5 的 U2、U3、U5、b', () => {
     expect(most).toBe(4);
     expect(new Set(done).size).toBe(30);
   });
+
+  it('看合并冲突那一读和最新提交共用 30 秒缓存和 4 个位子：短时间连着看两次只读一次（监督审 c5d4f5b 第 1 条）', async () => {
+    let running = 0;
+    let most = 0;
+    const reads: string[] = [];
+    const slot = async <T>(value: T) => {
+      most = Math.max(most, ++running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      return value;
+    };
+    let pair!: StewardService;
+    const health = new InspectionService({
+      store,
+      reader: new GithubReader({ fetch, now: () => new Date(now) }),
+      remoteOf: async () => null,
+      token: async () => null,
+      lastCommit: (root, board) => pair.headCommit(root, board),
+      repoState: (root, board) => pair.repoState(root, board),
+      log: () => {},
+      now: () => new Date(now),
+    });
+    pair = new StewardService({
+      store,
+      inspection: health,
+      publish: () => {},
+      log: () => {},
+      commits: () => slot([commit(1)]),
+      repoState: (root) => {
+        reads.push(root);
+        return slot({ readable: true, conflicts: [], inProgress: null });
+      },
+      now: () => new Date(now),
+    });
+    for (let i = 0; i < 10; i += 1) project(`项目${i}`);
+    await Promise.all([pair.board(), pair.board()]);
+    await pair.board();
+    expect(reads).toHaveLength(10);
+    expect(most).toBeLessThanOrEqual(4);
+    now += 31_000;
+    // 过了 30 秒：先给上次的，读在后台（P6-04）
+    await pair.board();
+    expect(reads).toHaveLength(10);
+    await vi.waitFor(() => expect(reads).toHaveLength(20));
+    expect(most).toBeLessThanOrEqual(4);
+  });
+
+  it('看板不等 git：第一次等一次，以后先给上次看到的，后台读完变了才叫页面重画；项目页照旧等新的（P6-04）', async () => {
+    const root = 'D:/商城后台';
+    let head = [commit(60)];
+    let repo: RepoState = { readable: true, conflicts: [], inProgress: null };
+    /** 一次一次放行的 git。 */
+    let gate: Promise<void> = Promise.resolve();
+    let open = () => {};
+    const shut = () => (gate = new Promise((r) => (open = r)));
+    const changed: string[] = [];
+    let desk!: StewardService;
+    const health = new InspectionService({
+      store,
+      reader: new GithubReader({ fetch, now: () => new Date(now) }),
+      remoteOf: async () => null,
+      token: async () => null,
+      lastCommit: (path, board) => desk.headCommit(path, board),
+      repoState: (path, board) => desk.repoState(path, board),
+      log: () => {},
+      now: () => new Date(now),
+    });
+    desk = new StewardService({ store, inspection: health, publish: () => {}, log: () => {}, changed: (id) => changed.push(id), commits: async () => (await gate, head), repoState: async () => (await gate, repo), now: () => new Date(now) });
+    const ws = store.tasks.ensureWorkspace('商城后台', root).id;
+    const row = async () => (await desk.board()).rows[0]!;
+    const settled = async () => {
+      open();
+      await new Promise((r) => setTimeout(r, 20));
+    };
+
+    shut();
+    const first = row();
+    expect(await Promise.race([first, new Promise((r) => setTimeout(() => r('还在等'), 20))])).toBe('还在等');
+    open();
+    expect((await first).health).toBe('ok');
+    expect(changed).toEqual([]);
+
+    // 没变：给上次的，后台读完不叫重画
+    now += 31_000;
+    shut();
+    expect((await row()).health).toBe('ok');
+    await settled();
+    expect(changed).toEqual([]);
+
+    // 变了：这一次还是上次的，读完叫一次，再看就是新的
+    now += 31_000;
+    head = [commit(0, '新的', 'b'.repeat(40))];
+    repo = { readable: true, conflicts: ['a.txt'], inProgress: 'merge' };
+    shut();
+    expect((await row()).health).toBe('ok');
+    expect((await row()).health).toBe('ok');
+    await settled();
+    expect(new Set(changed)).toEqual(new Set([ws]));
+    expect((await row()).health).toBe('blocked');
+
+    // 项目页等新的，不拿旧的凑数
+    now += 31_000;
+    repo = { readable: true, conflicts: [], inProgress: null };
+    const page = desk.project(ws);
+    expect((await page)!.health).toBe('ok');
+  });
 });
 
 describe('投递（接线：两档，交给投递的话宿主写）', () => {
@@ -778,6 +893,22 @@ describe('投递（接线：两档，交给投递的话宿主写）', () => {
     // 停了的那条：标题说了「巡检停了」，正文不再重复
     steward.inspectionTrouble(ws, 'stopped', '巡检停了：读不到，仓库可能改成私有的了，或者地址不对。');
     expect(desk.at(-1)).toEqual({ title: '巡检：「商城后台」巡检停了', body: '读不到，仓库可能改成私有的了，或者地址不对。' });
+  });
+
+  it('真的跑完一次检查叫你：写明哪个任务（任务页上的编号）、本地几点（P5 收尾第 3 项，一日验收单第 2 处偏差）', () => {
+    const ws = project('商城后台');
+    enabled(ws);
+    away = false;
+    steward.addRule(ws, 'local_check', null, 'page');
+    const record = store.tasks.createTask({ workspaceId: ws, title: '上线前检查', goal: 'g', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'k' }).record;
+    const run = store.runs.createRun({ subtaskId: record.subtask.id, sessionId: record.session.id, runtime: 'claude' }).record;
+    later(5);
+    store.db.run(`INSERT INTO run_results (run_id, check_status, check_exit_code, collected_at) VALUES (?, 'failed', 1, ?)`, run.id, iso(now));
+    later(2);
+    steward.onEvents([{ type: 'run.result_collected', aggregateId: run.id } as PersistentEvent]);
+    const what = `「商城后台」本地检查没过（退出码 1，任务 #${taskRef(record.task.id)}，15:05）`;
+    expect(desk).toEqual([{ title: `要叫你：${what}`, body: '你说过检查再失败就叫你。' }]);
+    expect(store.db.get<{ title: string }>(`SELECT title FROM deliveries WHERE matter_key LIKE 'call:rule:%'`)!.title).toBe(what);
   });
 
   it('免打扰时两档都压住；点了「知道了」的不再进结束摘要；摘要里叫你的排最前', () => {

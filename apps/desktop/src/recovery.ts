@@ -86,7 +86,7 @@ const TITLES: Record<PageReason, string> = {
   newer_data: '数据被更新的版本用过',
   upgrade_failed: '升级数据没成功',
   too_many_crashes: '本地服务反复退出',
-  restore_unreadable: '上次的恢复没有做完',
+  restore_unreadable: '恢复记录读不出来',
   restored_unopened: '换成备份以后没能打开',
 };
 

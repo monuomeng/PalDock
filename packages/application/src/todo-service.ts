@@ -28,6 +28,8 @@ import {
   type Ordered,
   type Recurrence,
   type TodoCommand,
+  attentionWaits,
+  projectWaits,
 } from '@paldock/domain';
 import type { DeliveryService } from './delivery.js';
 import { personalSpaceOf } from './personal-space.js';
@@ -194,7 +196,8 @@ export class TodoService {
     if (command.op === 'today') {
       // 项目里今天这一份是空的：「今天先做什么」多半是问项目的活，交项目的协调助手
       if (project && this.todayOrder(open, now).length === 0) return NOT_HANDLED;
-      const list = this.todayText(open, now, TODAY_LIMIT);
+      const waits = this.waitingYou(project);
+      const list = [this.todayText(open, now, TODAY_LIMIT), waits ? `另有 ${waits} 件等你决定，在简报里` : ''].filter(Boolean).join('\n');
       say(project ? `${list}\n只列了这个项目的，全部在个人空间看。` : list);
       return { handled: true, note: '宿主列出了今天的次序' };
     }
@@ -330,6 +333,12 @@ export class TodoService {
     const confirm = open.filter((t) => t.status === 'waiting_confirm').map((t) => t.title);
     if (confirm.length) lines.push(`等你确认：${confirm.join('；')}`);
     return lines.length ? `今天的次序：\n${lines.join('\n')}` : '今天没有要做的待办。';
+  }
+
+  /** 审批、卡住的步骤这些等你决定的有几件（和简报「等你的」同一套）：项目里只算这个项目，个人空间算全部代码项目。 */
+  private waitingYou(project: WorkspaceRecord | null): number {
+    const projects = new Set(this.store.tasks.listWorkspaces().filter((w) => w.kind === 'project' && (!project || w.id === project.id)).map((w) => w.id));
+    return projectWaits(attentionWaits(this.store.attention.list().filter((a) => projects.has(a.workspaceId))));
   }
 
   /** 今天的次序（全部待办，个人空间看的那一份）：简报的「今天先做」用（P5 第四片）。 */

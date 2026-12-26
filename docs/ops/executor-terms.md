@@ -24,9 +24,13 @@ PalDock 自己不带模型，干活的是你电脑上的 Codex 和 Claude Code�
 公开发布前要由负责人定，自己一个人用不受影响：
 
 1. **PalDock 算不算「在产品里运行 Claude Code」。** 它不预装，但会启动。算的话要同意 Commercial Terms。条款页写着拿不准可以问 Anthropic 的销售。
-2. **环境变量里的 API Key 传不进去。** PalDock 只给执行器传列在名单里的环境变量（`packages/platform/src/child-env.ts`），`ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 不在里面。在执行器自己的登录里设的 API Key 不受影响。上面写着「不能限制自带的登录方式」，公开发布前要不要放行得定一下。放行以后，电脑上恰好设过这个变量的人，会从用订阅变成按 API 计费。
+2. **环境变量里的 API Key 传不进去。** PalDock 只给执行器传列在名单里的环境变量，`ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 不在里面。在执行器自己的登录里设的 API Key 不受影响。上面写着「不能限制自带的登录方式」，公开发布前要不要放行得定一下。放行以后，电脑上恰好设过这个变量的人，会从用订阅变成按 API 计费。
 3. **Codex 的接法。** 上面那条说的是应用自己拿登录信息去接。PalDock 用的是用户已经登录好的 Codex，没有找到专门说这种情况的条款。
 
 ## PalDock 这个名字
 
 有同名的产品，现在只当工作名用。商标、域名和应用商店里的重名还没有查过，公开发布前要查。
+
+## 给维护的人
+
+环境变量的名单在 `packages/platform/src/child-env.ts`。

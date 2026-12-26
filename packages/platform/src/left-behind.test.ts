@@ -51,6 +51,33 @@ describe('上次的执行器留下了什么（P6-03）：构造数据', () => {
     expect(await find(run(), around([p(200, 100, 20)], { bootAt: Date.parse(t(15)) }))).toEqual(['alive', [200]]);
   });
 
+  it('钟往前拨过：开机时刻显得比运行开始还晚，但还有更早起的进程、或者「开机」以后还看见过它，不算重启（独立审查第 5 条）', async () => {
+    const boot = (s: number) => ({ bootAt: Date.parse(t(s)) });
+    // 拨了很多：比「开机」还早的进程都在
+    expect(await find(run(), around([p(200, 100, 20)], boot(8 * 3600)))).toEqual(['alive', [200]]);
+    // 拨得不多：最后一次看见它活着在「开机」以后
+    expect(await find(run({ from: t(-300), root: { ...ROOT, startedAt: t(-200), seenAt: t(200) } }), around([p(200, 100, 190)], boot(100)))).toEqual(['alive', [200]]);
+  });
+
+  it('看不全的算说不清，写明原因：创建时间读不到、工作目录整个读不了、旧执行器是 PalDock 的父辈（独立审查第 6、7、8 条）', async () => {
+    const why = async (r: OldRun, a: Surroundings) => {
+      const found = await findLeftBehind(r, a);
+      return [found.state, found.processes, found.why];
+    };
+    expect(await why(run(), around([p(1, 0, 0), p(200, 100, null)]))).toEqual(['unclear', [], '读不到是什么时候起的：p200（PID 200）']);
+    expect(await why(run(), around([p(1, 0, 0), p(200, 1, null, 100)], posix()))).toEqual(['unclear', [], '读不到是什么时候起的：p200（PID 200）']);
+    expect(await find(run(), around([p(1, 0, 0), p(200, 1, null)]))).toEqual(['gone', []]);
+    const other = p(300, 1, 30, 300);
+    expect(await why(run(), around([p(1, 0, 0), other], { windows: false, workingDirs: async () => null }))).toEqual(['unclear', [], '读不到别的进程在哪个目录里干活']);
+    expect(await find(run(), around([p(1, 0, 0), other], posix()))).toEqual(['gone', []]);
+    // 100 是旧执行器，200 是它打开的 PalDock：不列进去，点「结束它们」也碰不到
+    const list = [p(1, 0, 0), p(100, 1, 10), p(200, 100, 20)];
+    const mine = { ours: new Set([1, 100, 200]), above: new Set([1, 100]) };
+    expect(await why(run(), around(list, mine))).toEqual(['unclear', [], '现在这个 PalDock 就是从上次的执行器里打开的（p100，PID 100）']);
+    // 托管着的不是父辈，照旧不算
+    expect(await find(run(), around(list, { ours: new Set([1, 100, 200]), above: new Set([1]) }))).toEqual(['gone', []]);
+  });
+
   it('没记下根进程的创建时间：同一个号的说不清；号也没记下的，只看来路不明的', async () => {
     expect(await find(run({ root: { ...ROOT, startedAt: null } }), around([p(1, 0, 0), p(100, 1, 10), p(200, 100, 20)]))).toEqual(['unclear', [100, 200]]);
     // macOS、Linux 上它那一组也说不清

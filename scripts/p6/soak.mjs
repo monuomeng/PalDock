@@ -7,8 +7,11 @@
  * 给了 --data 就拷一份来跑，原目录不动；没给就从空的开始。--minutes 是量的时长，--every 是隔几秒做一轮，--backup-every 是隔几分钟手动备份一次（0 不备份）。
  * 一轮：把各页要的数据取一遍、记一条待办再勾掉、在对话里说一句；每五轮建一个任务，做完就通过。
  * 每分钟采一次样，写进 <out>/samples.jsonl；结束等手上的事都做完再采最后一次，汇总写进 <out>/summary.json。报错当场写进 <out>/errors.jsonl。
+ * 开始量之前先备份一次：第一次备份会起 4 个后台线程，每个占 8 MB（libuv 的 threadpool.c），这一步只有一次，算在热身里；以后每次备份要是还留下东西，照样量得出来。
+ * 采样里的 heapUsedMb、externalMb、arrayBuffersMb 是服务自己报的，和 privateMb、threads 对着看就知道涨的是哪一块；汇总里各写热身后和最后的中位数，只看不判。
  * 采样里的 loopMaxMs、loopP99Ms 是这一分钟里事件循环最长停了多久（服务每 5 秒报一次，取最大）。最后让服务正常退出，再从头查一遍数据库。
- * 句柄数和子进程数从 /proc 读，只有 Linux 有；别的系统上只看内存和命令用时。
+ * 每次采样也打印一行（在构建机上跑时只看得到日志）：运行分钟、内存、句柄、数据库、-wal、日志各多大。
+ * 句柄数和子进程数 Linux 从 /proc 读，Windows 问系统（还多一个只算自己占的内存 privateMb）；别的系统上只看内存和命令用时。
  * 退出码：各项都过 0，有一项没过 1，起不来 2。要在 PalDock 仓库里、`pnpm build` 之后运行。
  */
 import { execFileSync, fork } from 'node:child_process';
@@ -22,8 +25,8 @@ import { sizeOf } from './year-data.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** 过不过的线：内存、句柄拿热身之后那一段和最后一段的中位数比；命令用时看第 95 百分位（旧标准：切页 100 毫秒）。 */
-export const LIMITS = { memoryGrowth: 0.2, handleGrowth: 5, p95Ms: 100 };
+/** 过不过的线：句柄数涨 5 个或 5%（Windows 上平时就有几百个）以内都算平；内存、句柄拿热身之后那一段和最后一段的中位数比；命令用时看第 95 百分位（旧标准：切页 100 毫秒）。 */
+export const LIMITS = { memoryGrowth: 0.2, handleGrowth: 5, handleShare: 0.05, p95Ms: 100 };
 
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 export const percentile = (values, p) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))];
@@ -36,36 +39,63 @@ export function judge(samples, latencies, errors) {
   const steady = samples.slice(Math.ceil(samples.length * 0.1));
   const window = Math.max(1, Math.floor(steady.length * 0.2));
   const growth = (key) => {
-    const [from, to] = [steady.slice(0, window), steady.slice(-window)].map((part) => median(part.map((s) => s[key]).filter((v) => v !== null)));
+    const [from, to] = [steady.slice(0, window), steady.slice(-window)].map((part) => median(part.map((s) => s[key]).filter((v) => typeof v === 'number')));
     return from === undefined || to === undefined ? null : { from, to };
   };
+  const parts = Object.fromEntries(['heapUsedMb', 'externalMb', 'arrayBuffersMb', 'threads'].map((key) => [key, growth(key)]).filter(([, v]) => v));
   const checks = [{ name: '采样够不够判断', ok: samples.length >= 10, detail: `${samples.length} 次` }];
   const memory = growth('rssMb');
   if (memory) checks.push({ name: '内存不持续涨', ok: memory.to <= memory.from * (1 + LIMITS.memoryGrowth), detail: `${memory.from} → ${memory.to} MB` });
+  const own = growth('privateMb');
+  if (own) checks.push({ name: '自己占的内存不持续涨', ok: own.to <= own.from * (1 + LIMITS.memoryGrowth), detail: `${own.from} → ${own.to} MB` });
   const handles = growth('handles');
-  if (handles) checks.push({ name: '句柄数不涨', ok: handles.to <= handles.from + LIMITS.handleGrowth, detail: `${handles.from} → ${handles.to}` });
+  if (handles) checks.push({ name: '句柄数不涨', ok: handles.to <= handles.from + Math.max(LIMITS.handleGrowth, handles.from * LIMITS.handleShare), detail: `${handles.from} → ${handles.to}` });
   const last = samples.at(-1);
-  if (last && last.children !== null) checks.push({ name: '停下来后没有留下子进程', ok: last.children === 0, detail: `${last.children} 个` });
+  if (last && last.children !== null) checks.push({ name: '停下来后没有留下子进程', ok: last.children === 0, detail: `${last.children} 个${last.childNames ? `：${last.childNames}` : ''}` });
   for (const [name, values] of Object.entries(latencies)) {
     const p95 = percentile(values, 0.95);
     checks.push({ name: `${name} 的用时`, ok: p95 <= LIMITS.p95Ms, detail: `第 95 百分位 ${p95} 毫秒，最长 ${Math.max(...values)} 毫秒，${values.length} 次` });
   }
   checks.push({ name: '命令没有报错', ok: errors.length === 0, detail: `${errors.length} 次` });
-  return { ok: checks.every((c) => c.ok), checks };
+  return { ok: checks.every((c) => c.ok), checks, parts };
 }
 
-/** 进程占多少：常驻内存（MB）、打开的句柄、直接的子进程；读不到的给 null。 */
-function processUse(pid) {
+/** 进程占多少：常驻内存（MB）、线程、打开的句柄、直接的子进程；读不到的给 null。 */
+export function processUse(pid) {
+  if (process.platform === 'win32') return windowsUse(pid);
   if (!existsSync('/proc')) {
-    const rss = process.platform === 'win32' ? null : Math.round(Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' })) / 1024);
+    const rss = Math.round(Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' })) / 1024);
     return { rssMb: rss, handles: null, children: null };
   }
-  const rssMb = Math.round(Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))[1]) / 1024);
+  const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+  const rssMb = Math.round(Number(/VmRSS:\s+(\d+)/.exec(status)[1]) / 1024);
+  const threads = Number(/Threads:\s+(\d+)/.exec(status)[1]);
   const children = readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim();
-  return { rssMb, handles: readdirSync(`/proc/${pid}/fd`).length, children: children ? children.split(' ').length : 0 };
+  return { rssMb, threads, handles: readdirSync(`/proc/${pid}/fd`).length, children: children ? children.split(' ').length : 0 };
 }
 
-function makeRepo(path) {
+/** Windows：一次问全。控制台窗口的宿主（conhost）是系统配的，不算子进程；问不到的这次给 null。 */
+function windowsUse(pid) {
+  const script = `$p = Get-Process -Id ${pid}; $c = @(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${pid}' | Where-Object Name -ne 'conhost.exe'); "$($p.WorkingSet64) $($p.PrivateMemorySize64) $($p.Threads.Count) $($p.HandleCount) $($c.Count) $($c.Name -join ',')"`;
+  try {
+    const [rss, own, threads, handles, children, childNames] = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 30_000 }).trim().split(' ');
+    return { rssMb: Math.round(Number(rss) / 1024 / 1024), privateMb: Math.round(Number(own) / 1024 / 1024), threads: Number(threads), handles: Number(handles), children: Number(children), ...(childNames ? { childNames } : {}) };
+  } catch {
+    return { rssMb: null, privateMb: null, threads: null, handles: null, children: null };
+  }
+}
+
+/** 占多少字节；正好有文件被删掉、被换走的时候算不出，给 null，不打断长跑。 */
+function bytes(path) {
+  try {
+    return sizeOf(path);
+  } catch {
+    return null;
+  }
+}
+const inUnit = (value, unit, digits = 0) => (value === null ? null : Number((value / unit).toFixed(digits)));
+
+export function makeRepo(path) {
   mkdirSync(path, { recursive: true });
   const git = (...args) => execFileSync('git', ['-C', path, ...args], { stdio: 'pipe' });
   git('init', '-q', '-b', 'main');
@@ -138,8 +168,11 @@ async function main() {
   const log = createWriteStream(join(out, 'service-output.log'));
   /** 上次采样以来，事件循环最长停了多久。 */
   let loop = { loopMaxMs: null, loopP99Ms: null };
+  /** 服务最近一次报的内存分项。 */
+  let heap = { heapUsedMb: null, externalMb: null, arrayBuffersMb: null };
   const readLoop = (text) => {
     for (const [, max, p99] of text.matchAll(/loop delay max (\d+)ms p99 (\d+)ms/g)) loop = { loopMaxMs: Math.max(loop.loopMaxMs ?? 0, Number(max)), loopP99Ms: Math.max(loop.loopP99Ms ?? 0, Number(p99)) };
+    for (const [, used, external, buffers] of text.matchAll(/memory heapUsed ([\d.]+)MB external ([\d.]+)MB arrayBuffers ([\d.]+)MB/g)) heap = { heapUsedMb: Number(used), externalMb: Number(external), arrayBuffersMb: Number(buffers) };
   };
   let service;
   try {
@@ -149,6 +182,12 @@ async function main() {
     process.exit(2);
   }
   const { child, client } = service;
+  if (process.platform === 'win32' && processUse(child.pid).rssMb === null) {
+    // 跑几个小时却没有内存数就白跑了
+    child.kill();
+    console.error('问不到服务进程占多少内存，不跑了');
+    process.exit(2);
+  }
   const samplesFile = join(out, 'samples.jsonl');
   writeFileSync(samplesFile, '');
   const samples = [];
@@ -170,6 +209,7 @@ async function main() {
     } catch (error) {
       errors.push({ at: new Date().toISOString(), name, message: error.message });
       appendFileSync(errorsFile, `${JSON.stringify({ ...errors.at(-1), code: error.code, stack: error.stack })}\n`);
+      if (errors.length <= 50) console.log(`报错 ${JSON.stringify(errors.at(-1))}`);
       return undefined;
     }
   };
@@ -180,10 +220,12 @@ async function main() {
     if (result) backups.push({ at: new Date().toISOString(), ms: Math.round(performance.now() - t0), mb: Math.round(sizeOf(result.path) / 1e6), named: result.named });
   };
   const sample = () => {
-    const s = { at: new Date().toISOString(), ...done, open: openTasks.size, errors: errors.length, ...processUse(child.pid), ...loop, backups: backups.length, backupMs: backups.at(-1)?.ms ?? null, dbMb: Math.round(sizeOf(join(dataRoot, 'paldock.db')) / 1e6), walMb: Math.round(walSize() / 1e5) / 10, dataMb: Math.round(sizeOf(dataRoot) / 1e6) };
+    const s = { at: new Date().toISOString(), ...done, open: openTasks.size, errors: errors.length, ...processUse(child.pid), ...heap, ...loop, backups: backups.length, backupMs: backups.at(-1)?.ms ?? null, dbMb: inUnit(bytes(join(dataRoot, 'paldock.db')), 1e6, 1), walMb: inUnit(walSize(), 1e6, 1), logsKb: inUnit(bytes(join(dataRoot, 'logs')), 1e3), dataMb: inUnit(bytes(dataRoot), 1e6) };
     loop = { loopMaxMs: null, loopP99Ms: null };
     samples.push(s);
     appendFileSync(samplesFile, `${JSON.stringify(s)}\n`);
+    const { at, ...shown } = s;
+    console.log(`第 ${Math.round((Date.now() - startedAt) / 60_000)} 分钟 ${JSON.stringify(shown)}`);
   };
 
   const workspace = await client.request('workspace.add', { rootPath: repo });
@@ -210,6 +252,8 @@ async function main() {
     }
   };
 
+  // 只有一次的那一步放在开始量之前
+  if (backupEveryMs > 0) await backUp();
   const startedAt = Date.now();
   const endsAt = startedAt + minutes * 60_000;
   let nextSample = startedAt;
@@ -264,6 +308,7 @@ async function main() {
   const summary = { minutes, everySeconds: everyMs / 1000, startedAt: new Date(startedAt).toISOString(), endedAt: new Date().toISOString(), crashed, ...done, first: samples[0], last: samples.at(-1), backups, quickCheck, ...verdict, errors: errors.slice(0, 50) };
   writeFileSync(join(out, 'summary.json'), JSON.stringify(summary, null, 2));
   for (const c of verdict.checks) console.log(`${c.ok ? '过  ' : '没过'}  ${c.name}：${c.detail}`);
+  console.log(`只看不判  内存分项和线程（热身后 → 最后）：${Object.entries(verdict.parts).map(([key, v]) => `${key} ${v.from} → ${v.to}`).join('，')}`);
   if (crashed) console.log(`没过  服务中途退出（${child.exitCode}）`);
   if (argv.includes('--keep')) console.log(`数据留在 ${work}`);
   else rmSync(work, { recursive: true, force: true, maxRetries: 5 });

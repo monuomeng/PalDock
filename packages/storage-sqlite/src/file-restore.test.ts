@@ -1,8 +1,9 @@
-import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { brokenLinksIn, Database, memoryAfterRestore, migrate, RepairFailedError, restoreBackup, RestoreJournalError, restoreOpened, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults } from './index.js';
 
 const STAMP = '2026-12-23T10-00-00-000Z';
@@ -240,6 +241,27 @@ describe('从备份恢复：换文件', () => {
   });
 });
 
+describe('检查以后才换成链接的', () => {
+  it('拷的时候再认一遍：不跟着链接走，原来的不动', async () => {
+    const before = tree();
+    const outside = mkdtempSync(join(tmpdir(), 'paldock-outside-'));
+    writeFileSync(join(outside, 'x.txt'), '外面的');
+    // 看盘上还有多少地方这一步，正好在检查之后、拷之前
+    const swap = () => {
+      symlinkSync(outside, at('backups', MANUAL, 'artifacts', 'out'), 'junction');
+      return Infinity;
+    };
+    try {
+      const error = await failure(restoreBackup(dir, { backup: MANUAL, stamp: STAMP }, { free: swap }));
+      expect(error).toMatchObject({ untouched: true, message: expect.stringContaining('是一个链接') as string });
+      expect(tree()).toEqual(before);
+      expect(readdirSync(dir).filter((n) => n.startsWith('restore-'))).toEqual([]);
+    } finally {
+      rmSync(outside, { recursive: true });
+    }
+  });
+});
+
 describe('换到一半', () => {
   /** 第 n 次改名时出事；数一数一共改几次名。 */
   const counting = (failAt: number, how: () => never) => {
@@ -311,6 +333,86 @@ describe('换到一半', () => {
     } finally {
       closeSync(held);
     }
+    expect(tree()).toEqual(before);
+  });
+
+  /** 期间删 hit 认得的路径都报被占着，和 Windows 上刚写完正被扫着一样。 */
+  const cannotRemove = async (hit: (path: string) => boolean, work: () => Promise<void>) => {
+    const real = fs.rmSync;
+    const spy = vi.spyOn(fs, 'rmSync').mockImplementation((path, options) => {
+      if (hit(String(path))) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${String(path)}'`), { code: 'EBUSY' });
+      real(path, options);
+    });
+    syncBuiltinESMExports();
+    try {
+      await work();
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  };
+
+  it('临时文件夹删不动：换好了的照样算换好，退回去的照样说没改动，下次启动不拦、能删了再删', async () => {
+    const before = tree();
+    const staging = (path: string) => path.endsWith('.partial');
+    await cannotRemove(staging, async () => {
+      const failed = counting(3, () => {
+        throw new Error('占着');
+      });
+      expect(await failure(restoreBackup(dir, { backup: MANUAL, stamp: STAMP }, { rename: failed.rename }))).toMatchObject({ untouched: true, message: '占着' });
+      expect(await undoHalfRestore(dir)).toBe(false);
+      // 没拷成的也一样
+      expect(await failure(restoreBackup(dir, { backup: 'manual-2026-12-01T02-00-00-000Z', stamp: STAMP }))).toMatchObject({ untouched: true });
+    });
+    expect(await undoHalfRestore(dir)).toBe(false);
+    expect(tree()).toEqual(before);
+    await cannotRemove(staging, () => restoreBackup(dir, { backup: MANUAL, stamp: STAMP }));
+    expect(says(at('paldock.db'))).toBe('备份里的');
+    await undoHalfRestore(dir);
+    expect(readdirSync(dir).filter((n) => n.startsWith('restore-'))).toEqual(['restore-unopened.json']);
+  });
+
+  it('打开以后那条记录删不动：不算没打开，回 false', async () => {
+    await restoreBackup(dir, { backup: MANUAL, stamp: STAMP });
+    await cannotRemove((path) => path.endsWith('restore-unopened.json'), async () => expect(restoreOpened(dir)).toBe(false));
+    expect(restoreOpened(dir)).toBe(true);
+    expect(unopenedRestoreAt(dir)).toBeNull();
+  });
+
+  it('占着的说清是哪一个：文件、文件夹里的哪个文件、备份里的；下次启动换不回来也说', async () => {
+    const busy = (path: string, code = 'EBUSY') => Object.assign(new Error(`${code}: x, rename '${path}'`), { code, path });
+    const refusing = (path: string, code?: string) => async (from: string, to: string) => {
+      if (from === path) throw busy(path, code);
+      renameSync(from, to);
+    };
+    const before = tree();
+    const text = async (path: string, code?: string) => (await failure(restoreBackup(dir, { backup: MANUAL, stamp: STAMP }, { rename: refusing(path, code) }))).message;
+    expect(await text(at('memory', 'proj-a.db'))).toContain(`${join('memory', 'proj-a.db')} 被别的程序占着，关掉那个程序再试`);
+    // 改文件夹的名，系统只说文件夹没有权限
+    expect(await text(at('artifacts'), 'EPERM')).toMatch(/^artifacts 里有文件被别的程序开着，或者没有权限/);
+    const real = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (from === at('artifacts', 'new.txt')) throw busy(String(from));
+      real(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(await text(at('artifacts'), 'EPERM')).toContain(`${join('artifacts', 'new.txt')} 被别的程序占着`);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(tree()).toEqual(before);
+    // 断在一半，换下来的那份库又被占着
+    const stuck = refusing(aside('paldock.db'));
+    let n = 0;
+    const cut = async (from: string, to: string) => (++n > 2 ? Promise.reject(new Error('没了')) : renameSync(from, to));
+    expect((await failure(restoreBackup(dir, { backup: MANUAL, stamp: STAMP }, { rename: cut }))).untouched).toBe(false);
+    const error = await failure(undoHalfRestore(dir, stuck));
+    expect(error.message).toContain(`${join('backups', `before-restore-${STAMP}`, 'paldock.db')} 被别的程序占着`);
+    expect(error).toMatchObject({ untouched: false, halfway: expect.stringContaining('上次恢复') as string });
+    expect(await undoHalfRestore(dir)).toBe(true);
+    rmSync(at('restore-undone'));
     expect(tree()).toEqual(before);
   });
 

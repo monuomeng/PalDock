@@ -508,9 +508,11 @@ export interface TaskSpendRows {
   waits: { runId: string; from: string; to: string | null }[];
 }
 
-/** 审计日志：只追加。actor 是调用者（例如 run:<id>），result 是 ok 或拒绝原因。 */
+/** 审计日志：只追加，不写他说的原话（记消息编号）。actor 是调用者（例如 run:<id>），result 是 ok 或拒绝原因。 */
 export interface AuditPort {
   append(actor: string, action: string, target: string | null, result: string): void;
+  /** 以前的审计里引用着他说的话，抹掉（清除个人数据时）；删对话时存储那边自己抹。 */
+  forgetQuotes(): void;
   /** 某个执行者（`run:<id>`）的某类记录，按时间顺序（团队动态用）。 */
   ofActor(actor: string, action: string, limit?: number): AuditEntry[];
   /** 某个执行者对某个对象的几类记录，从 since 起，新的在前（项目管家近况用）。 */
@@ -671,6 +673,10 @@ export interface InboxPort {
   defer(queue: string, eventId: string, delayMs: number): void;
   /** 这个会话里还没处理完的有几条。 */
   openCount(conversationKey: string): number;
+  /** 这个会话里收了还没处理的，按次序；except 是现在到的和手上正在处理的。 */
+  waiting(conversationKey: string, except: readonly string[]): { queue: string; eventId: string; payload: string }[];
+  /** 还没处理完（没被作废）。 */
+  isOpen(queue: string, eventId: string): boolean;
 }
 
 /** 使用者档案（AU-20）：用户自己写的，拼在每个助手说明的末尾；全局一份。 */

@@ -24,6 +24,7 @@ import {
   RETURN_KEY,
   taskRef,
   waitingCards,
+  attentionWaits,
   type BriefChanges,
   type DayEndItems,
   type DesktopPresence,
@@ -95,7 +96,6 @@ const QUIET_TEXT: Record<BriefQuiet, string> = { cap: '过了今天的主动消�
 
 const isPresent = (p: DesktopPresence) => p.uiRunning && !p.locked && !p.idle;
 const asSnapshot = (value: unknown): Snapshot => value as Snapshot;
-const unique = <T>(items: T[]) => [...new Set(items)];
 
 export class BriefService {
   private readonly now: () => Date;
@@ -420,8 +420,7 @@ export class BriefService {
           w.id,
           {
             ended: this.store.inspection.endedTasksSince(w.id, since, SNAPSHOT_LIMIT).map((t) => `${t.status}:${t.taskId}@${t.at}`),
-            blocked: unique(mine.filter((a) => a.stuck && a.subtaskId).map((a) => a.subtaskId!)),
-            cards: mine.filter((a) => !a.stuck).map((a) => `${a.kind}:${a.itemId}`),
+            ...attentionWaits(mine),
             health,
             head,
             hits: this.store.inspection.hits(w.id, SNAPSHOT_LIMIT).map((h) => `${h.kind}:${h.id}@${h.createdAt}`),

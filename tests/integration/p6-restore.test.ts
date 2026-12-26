@@ -269,6 +269,8 @@ function putBack(): void {
   rmSync(marker(), { force: true });
 }
 const statuses = (s: Store, taskId: string) => Object.fromEntries(s.tasks.listSubtasks(taskId).map((x) => [x.nodeKey, x.gateStage ? `${x.status}/${x.gateStage}` : x.status]));
+/** 他点「都还是我的，继续用」。 */
+const keep = async () => call('restore.keepAccounts', { accountIds: (await call('restore.notice', {}))!.accounts.map((a) => a.id) });
 const quiet = () => {
   expect(runtime.prompts).toEqual([]);
   expect(titles()).toEqual([]);
@@ -310,6 +312,7 @@ describe('从备份恢复以后', () => {
     expect(text).toContain('有 1 个文件找不到了（检查的输出、助手存下的文件）');
     expect(text).not.toContain('清单对不上');
     // 手机上点旧卡片：只说失效了
+    await keep();
     feishu.click(ids.button);
     await until(() => titles().includes('这个按钮已失效'), '旧按钮失效');
     expect(runtime.prompts).toEqual([]);
@@ -509,6 +512,7 @@ describe('从备份恢复以后', () => {
     putBack();
     await start();
     await until(() => feishu.sink, '飞书连上');
+    await keep();
     feishu.say('把登录页改了', 'om_1', saidAt);
     await until(() => titles().includes('这句没有照做'), '拦下来');
     await pause(500);
@@ -531,6 +535,7 @@ describe('从备份恢复以后', () => {
     await start();
     expect(await call('restore.held', {})).toEqual([]);
     expect((await call('restore.notice', {}))!.lines.join('\n')).toContain('1 句没处理完的话没有接着处理');
+    await keep();
     await pause(2100);
     feishu.say('看看日志');
     await until(() => runtime.prompts.some((p) => p.includes('看看日志')), '恢复以后说的照常');
@@ -580,6 +585,7 @@ describe('从备份恢复以后', () => {
     // 没换成的：原来的照常用，不算换过
     await expect(start({ restore: { backup: 'manual-2026-12-01T02-00-00-000Z', stamp: '2026-12-23T12-00-00-000Z' } })).rejects.toThrow('这份备份不在了');
     await start();
+    await keep();
     await call('restore.acknowledge', { seq: (await call('restore.notice', {}))!.seq });
     await quit();
     await start();
@@ -731,11 +737,11 @@ describe('作废这一步（不起服务）', () => {
     expect(store.todos.dueTriggers(at(2))).toHaveLength(1);
   });
 
-  it('什么都没欠：卡片只剩两行；没恢复过时没有卡片，也不算「恢复之前」', () => {
+  it('什么都没欠：卡片只剩三行；没恢复过时没有卡片，也不算「恢复之前」', () => {
     expect(restoreNotice(store)).toBeNull();
     expect(beforeRestore(store, at(-1000))).toBe(false);
     voidAfterRestore(store, NOW, at(-60));
-    expect(restoreNotice(store)!.lines).toEqual([expect.stringContaining('不是同一份'), '项目仓库和分支没有动，个别任务的状态可能和代码对不上。']);
+    expect(restoreNotice(store)!.lines).toEqual([expect.stringContaining('不是同一份'), expect.stringContaining('项目的授权、手机上能批到哪'), '项目仓库和分支没有动，个别任务的状态可能和代码对不上。']);
     expect([beforeRestore(store, at(-1)), beforeRestore(store, at(0)), beforeRestore(store, at(1))]).toEqual([true, true, false]);
   });
 

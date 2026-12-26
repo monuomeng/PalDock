@@ -35,4 +35,10 @@ describe('启动失败的归类', () => {
     expect(failureText(upgrade, true)).not.toContain('装回原来的版本');
     expect(failureText(upgrade, true)).toContain('停在升到第 71 版那一步');
   });
+
+  it('数据比程序新、数据目录被占用、别的错误：各自的原因和退出码', () => {
+    expect(startFailure(new NewerDataError(73, 72))).toEqual({ reason: 'newer_data', exitCode: 76 });
+    expect(startFailure(new DataRootLockedError(1234))).toEqual({ reason: 'locked', exitCode: 75 });
+    expect(startFailure(new Error('别的'))).toEqual({ reason: 'error', exitCode: 1 });
+  });
 });

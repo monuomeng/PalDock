@@ -42,6 +42,7 @@ export function clearPersonalData(store: StorePort, publish: (events: Persistent
     const cards = store.outbox.forget(queued);
     // 简报、离开记录、免打扰开始时的快照（P5 第四片）、「今天先到这」（P5-10）：只有编号和计数，一并清
     const briefs = store.briefs.removeAll();
+    store.audit.forgetQuotes();
     store.audit.append('user', 'personal.clear', 'personal', `preferences:${prefs.count} todos:${todos.count} deliveries:${forgotten}${briefs ? ` briefs:${briefs}` : ''}${cards ? ` cards:${cards}` : ''}`);
     return { prefs, todos, briefs };
   });

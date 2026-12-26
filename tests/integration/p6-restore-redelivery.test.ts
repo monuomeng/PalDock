@@ -22,10 +22,13 @@ async function restored(auto = true): Promise<void> {
   ai.auto = auto;
   day = await fakeDay([18, 50], { runtimes: { claude: ai } });
   day.store.transaction(() => void voidAfterRestore(day.store, new Date(), null));
+  await keep();
   restoredAt = Date.now();
   day.seen.length = 0;
   await day.minutes(5);
 }
+/** 他在电脑上点「都还是我的，继续用」。 */
+const keep = () => day.s.handlers['restore.keepAccounts']!({ accountIds: day.store.restores.waitingAccounts().map((a) => a.id) });
 const sent = (ms: number) => ({ sentAt: new Date(ms).toISOString() });
 const say = async (text: string, id: string, extra: object = {}) => {
   day.phone.say(text, id, extra);

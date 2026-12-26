@@ -221,7 +221,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     recordRecovery: ({ kind, targetId, outcome, detail }) =>
       events.append(targetId, { type: 'recovery.performed', payload: detail ? { kind, outcome, detail: detail.slice(0, 500) } : { kind, outcome } }),
     oldFiles: {
-      list: () => (inMemory ? Promise.resolve([]) : oldFiles.list()),
+      list: () => (inMemory ? Promise.resolve({ files: [], links: [] }) : oldFiles.list()),
       remove: async (picked) => {
         if (inMemory || backingUp || clearing) throw new CodedError('conflict', backingUp ? '正在备份，过一会儿再清' : '正在清理，等这次清完');
         clearing = true;

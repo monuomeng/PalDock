@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { voidAfterRestore, type OldRuns, type ProcessOps, type RunSupervisor } from '@paldock/application';
 import type { CommandArgsOf, CommandName, CommandResultOf, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
+import { INDEX_PAUSE } from '@paldock/domain';
 import { LocalService } from '@paldock/local-service';
 import { createIpcPath, createToken, IpcClient, type ProcessInfo } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
@@ -596,4 +597,53 @@ describe('平时叫停', () => {
       child.kill('SIGKILL');
     }
   }, 30_000);
+});
+
+/** 收尾要发事件，要听事件的那时都得建好了（独立审查 2026-12-24 第 1 条：以前一张卡片让服务起不来一次）。 */
+describe('上次退出时卡片做到一半', () => {
+  const said = () => store().db.all<{ body: string }>(`SELECT body FROM messages WHERE role = 'system' AND session_id = ?`, ids.main.sessionId).map((m) => m.body);
+  /** 在库里摆好做到一半的卡片：清理工作目录的，和批准过的 Git 卡片。 */
+  async function leave(...kinds: ('push' | 'index')[]): Promise<string[]> {
+    const s = await openStore(dataRoot);
+    const workspaceId = s.tasks.getTask(ids.task)!.workspaceId;
+    const path = join(root, 'gone');
+    const item = { path, category: 'suggested', reasons: [] } as never;
+    const clean = s.cleanups.propose({ workspaceId, sessionId: ids.main.sessionId, runId: null, scan: { scannedAt: rootStart, items: [item] } as never }).record;
+    s.cleanups.start(clean.id, clean.version, [{ path, action: 'remove', state: 'pending', note: null } as never]);
+    const cards = kinds.map((kind) => s.git.proposeOp({ workspaceId, sessionId: ids.main.sessionId, runId: null, request: { kind } as never }).record);
+    for (const op of cards) s.git.confirmOp(op.id, op.version);
+    if (kinds.includes('index')) s.tasks.setPaused(workspaceId, `${INDEX_PAUSE}，请在卡片上点`);
+    s.close();
+    return cards.map((op) => op.id);
+  }
+  const problems = () => logs.filter((l) => / failed|before services/.test(l));
+
+  it('一次就起来：清理的结果写进对话，两张 Git 卡片都记失败，被打断的照样续做', async () => {
+    const cards = await leave('push', 'push');
+    await start();
+    expect(store().cleanups.running()).toEqual([]);
+    expect(said()).toEqual([expect.stringMatching(/工作目录清理完成[\s\S]*清理到一半 PalDock 退出了/)]);
+    expect(cards.map((id) => store().git.getOp(id)!.status)).toEqual(['failed', 'failed']);
+    await until(() => runtime.started.length === 1, '续做');
+    expect(continues()).toEqual([ids.run]);
+    expect(problems()).toEqual([]);
+  });
+
+  it('暂存区那张：项目的暂停原因换成到「项目」页点继续', async () => {
+    const [card] = await leave('index');
+    await start();
+    expect(store().git.getOp(card!)!.status).toBe('failed');
+    expect(store().tasks.getWorkspace(store().tasks.getTask(ids.task)!.workspaceId)!.pausedReason).toContain('到「项目」页点继续');
+    expect(problems()).toEqual([]);
+  });
+
+  it('收尾自己出错：只记日志，服务照样起来', async () => {
+    await leave('push');
+    const s = await openStore(dataRoot);
+    s.db.run(`UPDATE worktree_cleanups SET results = '[{"path":null,"state":"pending","action":"remove"}]'`);
+    s.close();
+    await start();
+    await until(() => runtime.started.length === 1, '续做');
+    expect(problems()).toEqual([expect.stringMatching(/^cleanup card recovery failed/)]);
+  });
 });

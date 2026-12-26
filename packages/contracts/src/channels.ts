@@ -192,6 +192,8 @@ export type ChannelActionKind = z.infer<typeof ChannelActionKind>;
 export const InboundRejection = z.enum([
   'unbound',
   'revoked',
+  /** 数据换过，这个账号等他在电脑上确认。 */
+  'unconfirmed',
   'pairing_limit',
   'group_not_allowed',
   'not_mentioned',

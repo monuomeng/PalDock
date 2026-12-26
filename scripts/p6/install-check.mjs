@@ -6,7 +6,7 @@
  * 别的系统上没有安装程序：加 --rehearse 时「装」换成安装程序对正开着的 PalDock 做的那几步（请它退出、等它退），只为核对脚本自己和退出时问长任务那一段。
  * 模拟执行器、临时数据目录；只结束这个脚本自己带起来的进程。
  */
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, parse, resolve } from 'node:path';
@@ -30,7 +30,7 @@ const work = mkdtempSync(join(tmpdir(), 'pd-install-'));
 
 const powershell = (script) =>
   execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(`$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; ${script}`, 'utf16le').toString('base64')], { encoding: 'utf8', windowsHide: true }).trim();
-const json = (script) => [JSON.parse(powershell(`ConvertTo-Json -Compress @(${script})`) || '[]')].flat();
+const json = (script, before = '') => [JSON.parse(powershell(`${before}ConvertTo-Json -Compress @(${script})`) || '[]')].flat();
 const quoted = (text) => `'${text.replaceAll("'", "''")}'`;
 
 async function until(ready, ms) {
@@ -48,12 +48,26 @@ function registered() {
 }
 const installDir = () => dirname(/^"([^"]+)"/.exec(registered().user[0]?.UninstallString ?? '')?.[1] ?? '');
 
+/** 静默装、静默卸载最多等多久：安装程序等 PalDock 退出是 60 秒，装一次十几秒。 */
+const SETUP_MS = 150_000;
+/** 连同它带起来的一起结束（只用在这个脚本起的进程上）。 */
+const endTree = (pid) => void spawn('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' });
+/** 起一个程序等它退出，返回退出码；到点没退就连它带起来的一起结束，返回「超时」。 */
+async function wait(exe, args, env) {
+  const child = spawn(exe, args, { env, windowsVerbatimArguments: args.some((a) => a.startsWith('/D=')), stdio: 'ignore' });
+  if (await until(() => child.exitCode !== null, SETUP_MS)) return child.exitCode;
+  console.log(`超时：${exe} ${args.join(' ')}；开着的窗口：${JSON.stringify(windowsOpen())}`);
+  endTree(child.pid);
+  await sleep(2000);
+  return '超时';
+}
+
 /** 静默装，返回退出码；dir 给了就装到那里（NSIS 的规矩：/D= 在最后，不加引号）。 */
 async function setup(file, h, dir) {
   if (!windows) return rehearse(h);
   const started = Date.now();
-  const { status } = spawnSync(file, ['/S', '/currentuser', ...(dir ? [`/D=${dir}`] : [])], { env: h?.env, windowsVerbatimArguments: true, timeout: 300_000 });
-  return { code: status, seconds: Math.round((Date.now() - started) / 1000) };
+  const code = await wait(file, ['/S', '/currentuser', ...(dir ? [`/D=${dir}`] : [])], h.env);
+  return { code, seconds: Math.round((Date.now() - started) / 1000) };
 }
 async function rehearse(h) {
   const { child } = h;
@@ -64,50 +78,109 @@ async function rehearse(h) {
   return { code, seconds: Math.round((Date.now() - started) / 1000) };
 }
 
-/** 静默卸载：卸载程序先把自己拷到临时目录再跑，叫它的那个马上就返回，所以等安装目录没了。 */
-async function uninstall(dir) {
-  if (!windows) return true;
+/** 静默卸载（别的系统上只有它的第一步：请 PalDock 退出）：卸载程序先把自己拷到临时目录再跑，叫它的那个马上就返回，所以等安装目录没了。 */
+async function uninstall(dir, h) {
+  if (!windows) return (await rehearse(h)).code === 0;
   const exe = readdirSync(dir).find((name) => /^Uninstall .*\.exe$/.test(name));
-  spawnSync(join(dir, exe), ['/S', '/currentuser'], { timeout: 60_000 });
+  if (!exe) return false;
+  await wait(join(dir, exe), ['/S', '/currentuser'], h.env);
   return until(() => !existsSync(dir), 120_000);
 }
 
+/** 看得到的窗口和里面的按钮（Win32，不用界面自动化：2026-12-24 第一次在 CI 上跑，它一个框都没点到，也没说为什么）。 */
+const WINDOWS = `Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class Desk {
+  delegate bool Each(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Each e, IntPtr p);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, StringBuilder l, uint f, uint t, out IntPtr r);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public class Item { public IntPtr Handle; public int Pid; public int Id; public string Class; public string Text; }
+  static Item Read(IntPtr h) {
+    uint pid; GetWindowThreadProcessId(h, out pid);
+    var c = new StringBuilder(200); GetClassName(h, c, 200);
+    var t = new StringBuilder(2000); IntPtr r; SendMessageTimeout(h, 0x000D, (IntPtr)2000, t, 2, 1000, out r);
+    return new Item { Handle = h, Pid = (int)pid, Id = GetDlgCtrlID(h), Class = c.ToString(), Text = t.ToString() };
+  }
+  public static Item[] Tops() { var all = new List<Item>(); EnumWindows((h, p) => { if (IsWindowVisible(h)) all.Add(Read(h)); return true; }, IntPtr.Zero); return all.ToArray(); }
+  public static Item[] Buttons(IntPtr top) {
+    var all = new List<Item>();
+    EnumChildWindows(top, (h, p) => { var i = Read(h); if (i.Class == "Button" && IsWindowVisible(h) && IsWindowEnabled(h)) all.Add(i); return true; }, IntPtr.Zero);
+    return all.ToArray();
+  }
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  public static void Click(IntPtr top, IntPtr button) { SetForegroundWindow(top); PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); }
+  public static void Command(IntPtr top, Item button) { PostMessage(top, 0x0111, (IntPtr)button.Id, button.Handle); }
+}
+'@
+function Owner($w) { (Get-Process -Id $w.Pid -ErrorAction SilentlyContinue).Name }
+function Open-Windows { [Desk]::Tops() | % { '窗口：' + (Owner $_) + ' [' + $_.Class + '] ' + $_.Text + '；按钮：' + (([Desk]::Buttons($_.Handle) | % { [string]$_.Id + '=' + $_.Text }) -join '、') } }
+`;
+const windowsOpen = () => json(`& { Open-Windows; '会话：' + (Get-Process -Id $PID).SessionId }`, WINDOWS);
+
 /**
- * 替人点窗口（Windows 的界面自动化）：卸载向导一路点「下一步」（按钮编号都是 1），PalDock 问数据的框按 answers 依次点。
- * 进程没了或到时间为止，返回点过的和框里写的。
+ * 替人点窗口：卸载向导一路点「下一步」（按钮编号都是 1），PalDock 问数据的框按 answers 依次点。
+ * 进程没了或到时间为止，返回点过的；没等到的带上当时开着的窗口。
  */
-function click(pid, answers, seconds = 150) {
-  return json(`& {
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $A = [Windows.Automation.AutomationElement]; $T = [Windows.Automation.TreeScope]; $any = [Windows.Automation.Condition]::TrueCondition
+function click(pid, answers, seconds = 100) {
+  return json(
+    `& {
     $answers = [Collections.Queue]@(${answers.map(quoted).join(', ')}); $end = (Get-Date).AddSeconds(${seconds})
-    function Press($b) { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
     $alive = { (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) -or (Get-Process | ? { $_.Name -in 'Un_A', 'Au_', 'Un' }) }
+    $pressed = ''
     while ((& $alive) -and (Get-Date) -lt $end) {
       Start-Sleep -Milliseconds 700
-      foreach ($w in $A::RootElement.FindAll($T::Children, $any)) { try {
-        $owner = (Get-Process -Id $w.Current.ProcessId).Name
-        $buttons = $w.FindAll($T::Descendants, (New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, [Windows.Automation.ControlType]::Button)))
-        if ($owner -eq 'PalDock' -and $w.Current.Name -eq '卸载 PalDock' -and $answers.Count) {
-          $b = $buttons | ? { $_.Current.Name -eq $answers.Peek() } | Select-Object -First 1
-          if ($b) { ($w.FindAll($T::Descendants, $any) | ? { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Text' } | % { $_.Current.Name }) -join ' / '; Press $b; '点了：' + $answers.Dequeue(); Start-Sleep 1 }
+      foreach ($w in [Desk]::Tops()) {
+        $owner = Owner $w
+        if ($owner -eq 'PalDock' -and $w.Text -eq '卸载 PalDock' -and $answers.Count) {
+          $b = [Desk]::Buttons($w.Handle) | ? { $_.Text -eq $answers.Peek() } | Select-Object -First 1
+          if ($b) { [Desk]::Click($w.Handle, $b.Handle); Start-Sleep 1; if (-not [Desk]::IsWindow($w.Handle)) { '点了：' + $answers.Dequeue() } }
         } elseif ($owner -in 'Un_A', 'Au_', 'Un') {
-          $b = $buttons | ? { $_.Current.AutomationId -eq '1' -and $_.Current.IsEnabled } | Select-Object -First 1
-          if ($b) { '向导：' + $b.Current.Name; Press $b; Start-Sleep 1 }
+          $b = [Desk]::Buttons($w.Handle) | ? { $_.Id -eq 1 } | Select-Object -First 1
+          if ($b) { [Desk]::Command($w.Handle, $b); if ($pressed -ne $b.Text) { $pressed = $b.Text; '向导：' + $pressed }; Start-Sleep 1 }
         }
-      } catch { } }
+      }
     }
-    if ($answers.Count) { '没等到：' + $answers.Peek() }
-  }`);
+    if ($answers.Count) { '没等到：' + $answers.Peek(); Open-Windows }
+  }`,
+    WINDOWS,
+  );
 }
 
-/** 目录里每个文件的位置、大小、修改时间：前后一样就是没动过。 */
-const prints = (dir) =>
-  readdirSync(dir, { recursive: true })
-    .map((name) => [String(name), statSync(join(dir, String(name)))])
-    .filter(([, s]) => s.isFile())
-    .map(([name, s]) => `${name} ${s.size} ${s.mtimeMs}`)
-    .sort();
+/** 目录里每个文件（正斜杠的相对位置 → 大小、修改时间）；看的时候正好没了的跳过。 */
+const stats = (dir) =>
+  new Map(
+    readdirSync(dir, { recursive: true }).flatMap((name) => {
+      const s = statSync(join(dir, String(name)), { throwIfNoEntry: false });
+      return s?.isFile() ? [[String(name).replaceAll('\\', '/'), { size: s.size, at: s.mtimeMs }]] : [];
+    }),
+  );
+/** 前后一样就是没动过。 */
+const prints = (dir) => [...stats(dir)].map(([name, s]) => `${name} ${s.size} ${s.at}`).sort();
+
+/** 两次之间变了的文件：没了、多了、变大、变小、大小没变但又写过。 */
+function changes(before, after) {
+  const how = (a, b) => (!b ? '没了' : !a ? '多了' : b.size > a.size ? '变大' : b.size < a.size ? '变小' : '又写过');
+  return [...new Set([...before.keys(), ...after.keys()])].sort().flatMap((name) => {
+    const [a, b] = [before.get(name), after.get(name)];
+    return a && b && a.size === b.size && a.at === b.at ? [] : [{ name, how: how(a, b), sizes: `${a?.size ?? '-'} → ${b?.size ?? '-'}` }];
+  });
+}
+/** 平常退出一次就会变的：日志接着写，-wal 并回数据库，只在开着时有的几个文件没了。别的都不该动，数据库也不能没了。 */
+const QUIT_CHANGES = [
+  [/^logs\/(service|desktop)-[\d-]+\.log$/, ['多了', '变大']],
+  [/^(paldock|memory\/proj-.+)\.db$/, ['变大', '变小', '又写过']],
+  [/^(paldock|memory\/proj-.+)\.db-(wal|shm)$/, ['没了', '变大', '变小', '又写过']],
+  [/^(paldock\.lock.*|external-endpoint\.json|memory\/memshim\.pid)$/, ['没了', '又写过']],
+];
+const byQuit = ({ name, how }) => QUIT_CHANGES.some(([pattern, hows]) => pattern.test(name) && hows.includes(how));
 
 /** PalDock 关着的时候，库里每张表的全部内容（表名 → 按列名列出的行）。 */
 function content(dataRoot) {
@@ -305,26 +378,28 @@ const cases = {
   },
 
   async 卸载(d, check, seen) {
-    if (!windows) return;
     const dir = await fresh(d, check);
     await d.open(dir);
     await finishTask(d, '写一个改动');
     await d.page.evaluate(`window.paldock.setLifecycle('login')`);
-    check(!!registered().login, '开机启动没写进去，后面这一步等于没测');
+    if (windows) check(!!registered().login, '开机启动没写进去，后面这一步等于没测');
     await d.closeMainWindow();
     // 收在托盘里、没有长任务：卸载也先请它退出
-    const files = () => prints(d.dataRoot).filter((line) => !/^logs[\\/]|^paldock\.(db|lock|sock)/.test(line));
-    const before = files();
-    check(await uninstall(dir), `安装目录还在：${existsSync(dir) ? readdirSync(dir).slice(0, 8).join(' ') : ''}`);
+    const before = stats(d.dataRoot);
+    check(await uninstall(dir, d), `安装目录还在：${existsSync(dir) ? readdirSync(dir).slice(0, 8).join(' ') : ''}`);
     check(d.child.exitCode !== null && d.log().includes('quit: installer'), '不是平常那样退出的');
     const left = registered();
     check(left.user.length === 0 && left.shortcuts.length === 0 && !left.login, `留下了：${JSON.stringify(left)}`);
-    const running = json(`Get-CimInstance Win32_Process | ? { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(${quoted(`${dir}\\`)}) } | % { $_.Name }`);
+    const running = !windows ? [] : json(`Get-CimInstance Win32_Process | ? { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(${quoted(`${dir}\\`)}) } | % { $_.Name }`);
     check(running.length === 0, `还有进程：${running.join(' ')}`);
-    check(JSON.stringify(files()) === JSON.stringify(before), '数据目录里的文件变了');
-    check(content(d.dataRoot).check === 'ok', '数据库检查没过');
+    const changed = changes(before, stats(d.dataRoot));
+    seen.变了的文件 = changed.map(({ name, how, sizes }) => `${name} ${how}（${sizes}）`);
+    const odd = changed.filter((c) => !byQuit(c));
+    check(odd.length === 0, `平常退出不会变的变了：${odd.map((c) => `${c.name} ${c.how}`).join('、')}`);
+    const now = content(d.dataRoot);
+    check(now.check === 'ok' && now.tables.tasks.some((t) => t.title === '写一个改动'), `数据库检查：${now.check}，任务：${now.tables.tasks.map((t) => t.title).join('、')}`);
     check(existsSync(join(d.env.PALDOCK_USER_DATA, 'desktop-settings.json')), '桌面设置没了');
-    seen.数据文件 = before.length;
+    seen.数据文件 = before.size;
   },
 
   async 卸载时问数据(d, check, seen) {
@@ -399,7 +474,7 @@ async function place(d, check, seen, dir) {
     await d.open(dir);
     seen.任务 = await finishTask(d, '写一个改动');
     await d.quit();
-    check(await uninstall(dir), '安装目录还在');
+    check(await uninstall(dir, d), '安装目录还在');
     check(neighbour.exitCode === null && neighbour.signalCode === null, '旁边目录里的程序被结束了');
   } finally {
     neighbour.kill();
@@ -421,7 +496,8 @@ for (const [name, run] of Object.entries(cases)) {
   if (problems.length && d.child) problems.push(`桌面日志末尾：${d.log().slice(-600)}`);
   if (d.child) await stopApp(d.child);
   // 每种都从没装过开始
-  if (windows && installDir() !== '.') if (!(await uninstall(installDir()))) problems.push('收尾时没卸干净');
+  if (windows) powershell(`Get-Process | ? { $_.Name -in 'Un_A', 'Au_', 'Un' } | Stop-Process -Force -ErrorAction SilentlyContinue`);
+  if (windows && installDir() !== '.') if (!(await uninstall(installDir(), d))) problems.push('收尾时没卸干净');
   await d.close();
   failed += problems.length ? 1 : 0;
   const line = JSON.stringify({ case: name, 秒: Math.round((Date.now() - started) / 1000), ...seen, problems });
@@ -430,4 +506,5 @@ for (const [name, run] of Object.entries(cases)) {
 }
 removeTemp(work);
 console.log(failed ? `${failed} 种没达到预期` : '都达到预期');
-process.exitCode = failed ? 1 : 0;
+// 起过的程序有没退的也不等
+process.exit(failed ? 1 : 0);

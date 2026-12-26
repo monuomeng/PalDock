@@ -26,6 +26,12 @@ export interface OldFile extends PickedOldFile {
   at: string;
 }
 
+/** 看了一遍的结果。links：自己是链接、没有看的文件夹（完整路径）。 */
+export interface OldFilesFound {
+  files: OldFile[];
+  links: string[];
+}
+
 /** 没清的一份和原因。changed：和看到的不一样了；gone：已经不在清单里；busy：被占着、没删成。 */
 export interface KeptOldFile {
   label: string;

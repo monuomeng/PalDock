@@ -431,7 +431,7 @@ export class ApprovalConversation {
       const item = byRef.get(i.ref)!;
       // 提交用宿主保存的冻结集合（和按钮同一个结果），不用协调助手传来的
       results.push(await this.execute(item, i.decision, item.hunkIds, via, session.workspaceId));
-      store.audit.append(`run:${runId}`, 'approval.conversation', item.label.slice(0, 200), JSON.stringify({ question: q.id, message: message.id, quote: quote.slice(0, 200), via, decision: i.decision }).slice(0, 500));
+      store.audit.append(`run:${runId}`, 'approval.conversation', item.label.slice(0, 200), JSON.stringify({ question: q.id, message: message.id, via, decision: i.decision }).slice(0, 500));
     }
     const remaining = q.items.filter((i) => !decided.includes(i.ref) && this.isPending(i.ref, i.kind)).map((i) => `${i.ref}：${i.label}`);
     store.questions.setDecisionOutcome(q.id, message.id, `执行：${results.join('；').slice(0, 400)}`);
