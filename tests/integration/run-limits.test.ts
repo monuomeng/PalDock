@@ -549,4 +549,27 @@ describe('叫停后新增派工为 0', () => {
         expect(teamRuns() - before).toBe(0);
         expect(store.tasks.listSubtasks(taskId).map((s) => s.status).filter((s) => !['cancelled', 'succeeded'].includes(s))).toEqual([]);
       });
+
+  for (const groups of [[], ['run_limits', 'host_progress', 'lean_rounds']] as EvalGroup[][])
+    for (const stop of [true, false])
+      it(`协调助手正为它的阻塞开着一轮时${stop ? '叫停：重启两次都不重开那一轮，一轮都不多开' : '重启（没叫停）：那一轮放回队列'}${groups.length > 0 ? '（组开着）' : ''}`, async () => {
+        await setup(groups);
+        const taskId = await confirmPlan([{ key: 'a' }]);
+        (await started('a')).emit({ type: 'failed', message: '断了' });
+        const round = await started('协调');
+        expect(round.request.prompt).toContain('任务事件');
+        const wake = store.coordinator.runningWake(sessionId)!;
+        expect(store.coordinator.wakeTask(wake.id)).toBe(taskId);
+        if (stop) tasks.cancelTask(taskId);
+        const before = runtime.runs.length;
+        for (let i = 0; i < 2; i++) {
+          await restart();
+          await idle();
+        }
+        // 没叫停的放回队列（自动唤醒有最短间隔，不一定马上开），叫停了的作废：不是因为间隔才没开
+        if (!stop) return expect(['pending', 'running']).toContain(store.coordinator.getWake(wake.id)!.status);
+        expect(runtime.runs.length - before).toBe(0);
+        expect(store.coordinator.getWake(wake.id)!.status).toBe('dropped');
+        expect(store.coordinator.nextPendingWake(sessionId)).toBeUndefined();
+      });
 });
