@@ -752,11 +752,15 @@ describe('AU-10 写入角色做完后被改要求（真实 git 仓库）', { tim
     const { taskId, node } = await runPlan([D], { a: check });
     await until(() => store.tasks.getTask(taskId)?.status, (st) => st === 'succeeded', '任务完成');
     git(join(root, 'repo'), 'worktree', 'remove', '--force', turnOf('a', 'work')!.request.cwd);
+    // 用户自己的工作树这时不在（移动硬盘没插着）：清残留不能把它的登记一起清掉（监督核对 2026-12-27）
+    git(join(root, 'repo'), 'worktree', 'add', '-q', '-b', 'mine', join(root, 'usb'));
+    rmSync(join(root, 'usb'), { recursive: true });
     const leftover = join(root, 'data', 'merges', `recheck-${node('a')().id}`);
     mkdirSync(leftover, { recursive: true });
     writeFileSync(join(leftover, 'junk'), 'x');
     expect(await integration!.recheck(node('a')())).toBeUndefined();
     expect(existsSync(leftover)).toBe(false);
+    expect(git(join(root, 'repo'), 'worktree', 'list')).toContain('[mine]');
   });
 
   const WHEN = { before: '开发还没重做完测试就交了', after: '开发重做完（重新通过）之后测试才交' } as const;

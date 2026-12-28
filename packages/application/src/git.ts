@@ -45,7 +45,7 @@ export function gitReason(stderr: string): string {
 }
 
 /**
- * 同一个仓库里改工作树登记的 git 命令（worktree add / remove / prune）一个一个来：并行的节点同时开工时，
+ * 同一个仓库里改工作树登记的 git 命令（worktree add / remove）一个一个来：并行的节点同时开工时，
  * 并发的 worktree add 偶发失败（macOS CI，2026-12-02）。只串行建和删，建好之后各节点照样并行干活。
  */
 const worktreeQueues = new Map<string, Promise<unknown>>();
@@ -81,9 +81,12 @@ async function addWorktreeNow(repo: string, worktreePath: string, branch: string
     await git(repo, ['worktree', 'add', '-b', branch, worktreePath, base]);
     return base;
   }
-  await git(repo, ['worktree', 'prune']);
-  const registered = (await git(repo, ['worktree', 'list', '--porcelain'])).includes(`branch refs/heads/${branch}`);
-  if (!registered) await git(repo, ['worktree', 'add', worktreePath, branch]);
+  // 目录没了、登记还在的：--force 只让 git 放过这一条（原位置的换成新的，别处的留着），不跑仓库级 prune：
+  // 用户自己放在移动硬盘上、现在没插着的工作树，登记一丢就用不了了
+  const own = (await worktreeEntries(repo)).filter((e) => e.branch === branch || samePath(e.path, worktreePath));
+  if (!own.some((e) => e.branch === branch && existsSync(e.path))) {
+    await git(repo, ['worktree', 'add', ...(own.some((e) => !existsSync(e.path)) ? ['--force'] : []), worktreePath, branch]);
+  }
   return (await git(repo, ['merge-base', base, branch])).trim();
 }
 
@@ -145,7 +148,7 @@ export async function mergeNoCommit(worktree: string, commit: string): Promise<s
 
 /**
  * 删掉临时 worktree。Windows 上刚结束的进程（检查命令、杀毒扫描）可能还占着文件，`worktree remove` 偶尔失败：
- * 重试几次，仍不行就直接删目录再 `worktree prune`。
+ * 重试几次，仍不行就直接删目录，再注销它那一条登记；注销不掉的抛出，登记留着。
  */
 export function removeWorktree(repo: string, path: string): Promise<void> {
   return withWorktreeLock(repo, () => removeWorktreeNow(repo, path));
@@ -161,16 +164,39 @@ async function removeWorktreeNow(repo: string, path: string): Promise<void> {
     }
   }
   rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  await git(repo, ['worktree', 'prune']);
+  await forgetWorktreeNow(repo, path);
 }
 
-/** 本仓库已登记的工作树（含主工作树），`git worktree list --porcelain` 里的路径。只读。 */
+/**
+ * 目录已经没了的工作树，只注销它自己这一条登记；没登记过的什么都不做。不跑仓库级 `git worktree prune`：
+ * 那会把用户暂时不在的工作树（移动硬盘、没连上的网络盘）的登记一起清掉。注销不掉（例如被锁住）抛 GitError，登记留着，调用方记日志。
+ */
+export function forgetWorktree(repo: string, path: string): Promise<void> {
+  return withWorktreeLock(repo, () => forgetWorktreeNow(repo, path));
+}
+
+async function forgetWorktreeNow(repo: string, path: string): Promise<void> {
+  if (existsSync(path)) throw new Error(`目录还在，不注销它的登记：${path}`);
+  // 不带 --force：目录没了用不着；万一这时又出现了，里面有改动 git 会拒绝
+  if ((await worktreeEntries(repo)).some((e) => samePath(e.path, path))) await git(repo, ['worktree', 'remove', path]);
+}
+
+const samePath = (a: string, b: string) => realOrNearest(a).toLowerCase() === realOrNearest(b).toLowerCase();
+
+/** 本仓库登记着的工作树（含主工作树）：路径和检出的分支（分离 HEAD 的没有）。只读。 */
+async function worktreeEntries(repo: string): Promise<{ path: string; branch?: string }[]> {
+  return (await git(repo, ['worktree', 'list', '--porcelain'])).split(/\n\n/).flatMap((entry) => {
+    const lines = entry.split('\n').map((line) => line.trim());
+    const field = (name: string) => lines.find((line) => line.startsWith(name))?.slice(name.length);
+    const path = field('worktree ');
+    const branch = field('branch refs/heads/');
+    return path ? [{ path, ...(branch ? { branch } : {}) }] : [];
+  });
+}
+
+/** 本仓库已登记的工作树的路径（含主工作树）。只读。 */
 export async function registeredWorktrees(repo: string): Promise<string[]> {
-  const out = await git(repo, ['worktree', 'list', '--porcelain']);
-  return out
-    .split('\n')
-    .filter((line) => line.startsWith('worktree '))
-    .map((line) => line.slice('worktree '.length).trim());
+  return (await worktreeEntries(repo)).map((e) => e.path);
 }
 
 /**
