@@ -17,6 +17,7 @@ import {
   ReviewGate,
   RunSupervisor,
   StopService,
+  PlanConfirmIntent,
   TaskGraphScheduler,
   TaskService,
   type ChannelCredential,
@@ -50,9 +51,16 @@ class FakeAdapter implements ChannelAdapter {
   async edit(_address: ChannelAddress, ref: string, card: Card) {
     this.edits.push({ ref, card });
   }
-  inbound(user: string, body: InboundEnvelope['body'], kind: 'dm' | 'group' = 'dm') {
+  async clock() {
+    return Date.now();
+  }
+  inbound(user: string, body: InboundEnvelope['body'], kind: 'dm' | 'group' = 'dm', more: Partial<InboundEnvelope> = {}) {
     const address: ChannelAddress = { provider: 'feishu', account: this.account, tenant: 't1', chatId: kind === 'dm' ? `oc_${user}` : 'oc_group', threadKey: '', kind };
-    this.sink!.inbound({ eventId: randomUUID(), address, sender: { externalId: `ou_${user}`, displayName: user }, body });
+    this.sink!.inbound({ eventId: randomUUID(), address, sender: { externalId: `ou_${user}`, displayName: user }, body, ...more });
+  }
+  /** 之前就发了、现在才收到的一句。 */
+  sayLate(user: string, text: string, sentAt: Date, replyTo: string, eventId: string) {
+    this.inbound(user, { kind: 'text', text, mentionsBot: false, replyTo }, 'dm', { eventId, sentAt: sentAt.toISOString() });
   }
   /** 在群里 @ 机器人说一句。 */
   groupSay(user: string, text: string) {
@@ -209,7 +217,12 @@ beforeEach(async () => {
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   integration = new IntegrationService({ store, supervisor, dataRoot, publish, log });
   gate = new ReviewGate({ store, supervisor, publish, log, integration });
-  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (s, t, source, by) => stopper.intercept(s, t, source, by) });
+  const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log, showCurrent: (planId, sessionId) => channels.showPlan(planId, sessionId) });
+  const intercept: ConstructorParameters<typeof CoordinatorService>[0]['intercept'] = (s, t, source, by, _task, _message, said, order) => {
+    const stop = stopper.intercept(s, t, source, by);
+    return stop.handled ? stop : planConfirm.intercept(s, t, source, by, said, order);
+  };
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept });
   plans = new PlanService({ store, scheduler, integration, supervisor, publish });
   tasks = new TaskService({ store, supervisor, scheduler, integration, dataRoot, publish });
   stopper = new StopService({ store, cancelTask: (id, by, sessionId) => tasks.cancelTask(id, by, sessionId), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
@@ -776,6 +789,37 @@ describe('P3 外部消息进主会话', () => {
     expect(store.plans.getPlan(third.planId)!.status).toBe('proposed');
     run.succeed('提了三个计划');
     await idle();
+  });
+
+  it('计划改过以后才收到改之前发的「可以」（引用着旧卡片，还投来两次）：不确认，回一句，卡片换成现在这一版；旧按钮点了没用，新按钮能确认', async () => {
+    leaveDesk();
+    adapter.say('wang', '开始吧');
+    const run = await coordRun(1);
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setAutoPolicy(ws.id, ws.version, { ...ws.autoPolicy, autoConfirmSimplePlans: false });
+    const { planId } = await run.call('propose_plan', { title: '改登录页', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }] }) as { planId: string };
+    const old = await sentTitled(/^计划待确认 · 改登录页/);
+    run.succeed('计划已提');
+    await idle();
+    store.db.run('UPDATE plans SET created_at = ? WHERE id = ?', new Date(Date.now() - 60_000).toISOString(), planId);
+    plans.editNode(planId, store.plans.getPlan(planId)!.version, { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+
+    const from = { sent: adapter.sent.length, edits: adapter.edits.length };
+    for (const _again of [1, 2]) adapter.sayLate('wang', '可以', new Date(Date.now() - 10_000), old.ref, 'late-1');
+    await until(() => adapter.sent.slice(from.sent).filter((s) => s.card.lines.join('').includes('以后又改过')), (s) => s.length === 1, '回一句');
+    const now = await until(() => adapter.edits.slice(from.edits).find((e) => e.ref === old.ref), (e) => e !== undefined, '换上现在这一版').then((e) => e!.card);
+    expect(now.title).toMatch(/^计划待确认 · 改登录页/);
+    expect(now.lines.join('')).toContain('Codex');
+    expect(store.plans.getPlan(planId)!.status).toBe('proposed');
+
+    adapter.click('wang', old.card.buttons[0]!.token);
+    await until(() => adapter.sent.slice(from.sent).length, (n) => n >= 2, '旧按钮有回话');
+    expect(store.plans.getPlan(planId)!.status).toBe('proposed');
+    expect(adapter.sent.slice(from.sent).filter((s) => s.card.lines.join('').includes('以后又改过'))).toHaveLength(1);
+    expect(runtime.of('协调')).toHaveLength(1);
+    adapter.click('wang', now.buttons.find((b) => b.label === '确认')!.token);
+    await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '新按钮确认');
+    expect(store.plans.getPlan(planId)!.decidedVia).toBe('feishu');
   });
 
   it('AU-00：开工预检在飞书上——问题和选项在同一张计划卡片上，不另发编号说明；点「重新检查」原卡片换上新结果；点「照常开工」确认并记下来自飞书', async () => {

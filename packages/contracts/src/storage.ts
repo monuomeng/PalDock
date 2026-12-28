@@ -394,6 +394,8 @@ export interface PlanStorePort {
   propose(input: NewPlan): Change<PlanRecord>;
   getPlan(id: string): PlanRecord | undefined;
   latestPlan(taskId: string): PlanRecord | undefined;
+  /** 提出以后内容最后一次改过的时刻；没改过为 null。排定、撤回自动确认也会让版本加一，不算改内容。 */
+  editedAt(planId: string): string | null;
   nodes(planId: string): PlanNodeRecord[];
   /** 计划里的一个节点（走 UNIQUE (plan_id, node_key)）。 */
   node(planId: string, key: string): PlanNodeRecord | undefined;

@@ -418,7 +418,7 @@ export class LocalService {
       const limits = options.limits ? { limits: options.limits } : {};
       const integration = new IntegrationService({ store, supervisor: service.supervisor, dataRoot, publish, log, ...limits });
       service.integration = integration;
-      const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log });
+      const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log, showCurrent: (planId, sessionId) => service.channels.showPlan(planId, sessionId) });
       // 个人待办和提醒（P5 第一片）：宿主先认的说法、到点提醒
       service.todos = new TodoService({
         store,
