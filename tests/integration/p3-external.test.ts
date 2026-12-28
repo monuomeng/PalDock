@@ -802,7 +802,9 @@ describe('P3 外部消息进主会话', () => {
     run.succeed('计划已提');
     await idle();
     store.db.run('UPDATE plans SET created_at = ? WHERE id = ?', new Date(Date.now() - 60_000).toISOString(), planId);
+    const edited = adapter.edits.length;
     plans.editNode(planId, store.plans.getPlan(planId)!.version, { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+    await until(() => adapter.edits.slice(edited).filter((e) => e.ref === old.ref).length, (n) => n === 1, '改完卡片先换一次');
 
     const from = { sent: adapter.sent.length, edits: adapter.edits.length };
     for (const _again of [1, 2]) adapter.sayLate('wang', '可以', new Date(Date.now() - 10_000), old.ref, 'late-1');
@@ -820,6 +822,31 @@ describe('P3 外部消息进主会话', () => {
     adapter.click('wang', now.buttons.find((b) => b.label === '确认')!.token);
     await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '新按钮确认');
     expect(store.plans.getPlan(planId)!.decidedVia).toBe('feishu');
+  });
+
+  it('在电脑上改了计划：手机上那张卡片当场换成现在这一版，不另发一张；旧按钮作废，新按钮能确认', async () => {
+    leaveDesk();
+    adapter.say('wang', '开始吧');
+    const run = await coordRun(1);
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setAutoPolicy(ws.id, ws.version, { ...ws.autoPolicy, autoConfirmSimplePlans: false });
+    const { planId } = await run.call('propose_plan', { title: '改登录页', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }] }) as { planId: string };
+    const old = await sentTitled(/^计划待确认 · 改登录页/);
+    run.succeed('计划已提');
+    await idle();
+    expect(old.card.lines.join('')).not.toContain('Codex');
+
+    const from = { sent: adapter.sent.length, edits: adapter.edits.length };
+    plans.editNode(planId, store.plans.getPlan(planId)!.version, { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+    const now = (await until(() => adapter.edits.slice(from.edits).find((e) => e.ref === old.ref), (e) => e !== undefined, '换上现在这一版'))!.card;
+    expect(now.lines.join('')).toContain('Codex');
+    expect(adapter.sent).toHaveLength(from.sent);
+
+    adapter.click('wang', old.card.buttons.find((b) => b.label === '确认')!.token);
+    await until(() => adapter.sent.length, (n) => n > from.sent, '旧按钮有回话');
+    expect(store.plans.getPlan(planId)!.status).toBe('proposed');
+    adapter.click('wang', now.buttons.find((b) => b.label === '确认')!.token);
+    await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '新按钮确认');
   });
 
   it('AU-00：开工预检在飞书上——问题和选项在同一张计划卡片上，不另发编号说明；点「重新检查」原卡片换上新结果；点「照常开工」确认并记下来自飞书', async () => {
