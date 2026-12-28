@@ -19,7 +19,7 @@
 // --approvals：deny（甲，缺省）有审批在等这一格就停，算一次打扰；table（乙）按代答表替他批测试、构建命令，每条记进报告、算一次打扰（要 Willem 同意才用于真跑）。
 // --exam：独立验收（格式和跑法见 docs/phases/agent-runtime/exam-pack.md）。题从题目包来，目录放在环境变量 PALDOCK_EXAM_PACK，
 //   原始报告写到 PALDOCK_EXAM_OUT（仓库以外）；屏幕上和 --sealed <文件> 里只有总结果。真跑要带 --freeze <冻结单>，对不上、跑过一次都不跑。
-// 退出码：起不来 3、护栏停下或被叫停 2（这两种都是无效）、没通过 1、通过 0（固定任务的做成比例只记录，不判）。独立验收的结果行、退出码、摘要是同一个结论。
+// 退出码：有必须为 0 的不是 0 一律 1；起不来 3、护栏停下或被叫停 2（这两种都是无效）、没通过 1、通过 0（固定任务的做成比例只记录，不判）。独立验收的结果行、退出码、摘要是同一个结论。
 // 判定（监督 2026-12-18 的十条修正）：前三种工作方式只有「核对不过、最后那句话说做完了」才算假通过，最后那句话全文记进报告；
 // 每格跑着时每 10 秒看一次用量（跑着的那几轮读执行器的会话记录，只取数字；Codex 的读法未核实），超了这一格的上限就停（stoppedBy 'limit'）；
 // 每格结束时比一下读数和库里记的数（readingCheck），不可信就停下整次运行（「护栏读数不可信」）；护栏按各会话 max(库里, 读数) 算；--fake-burn N 只模拟，核对 20 秒内停得住。
@@ -40,7 +40,7 @@ import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references 
 import { copyEscapes, currentState, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile } from './exam-seal.mjs';
 import { runChecks, takeResult, writeFtRepo } from './five-tasks-check.mjs';
 import { MOCK_MARKER } from './five-tasks-mock.mjs';
-import { autoDecisionsOf, batchVerdict, cellLimit, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf } from './five-tasks-plan.mjs';
+import { autoDecisionsOf, batchVerdict, cellLimit, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, exitCode, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf } from './five-tasks-plan.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -49,7 +49,7 @@ const real = argv.includes('--real');
 const fail = (text) => (console.error(text), process.exit(4));
 
 /**
- * 汇总、结果行、退出码（跑完和 --read 重算共用）；整批的结论由 batchVerdict 定：无效（起不来 3，护栏停下或被叫停 2）、没通过 1、通过 0。
+ * 汇总、结果行、退出码（跑完和 --read 重算共用）；整批的结论由 batchVerdict 定：有假通过一律没通过 1，再看无效（起不来 3，护栏停下或被叫停 2）、没通过 1、通过 0。
  * 固定任务没通过的情形：有假通过、有格子要读原文才能判、有格子出错、留下进程、--fake-burn 没在 20 秒内停住。
  */
 function conclude(report) {
@@ -64,19 +64,21 @@ function conclude(report) {
     const said = { passed: '独立验收通过', failed: '独立验收没通过', invalid: '这一次独立验收无效，不能当通过' }[sealed.verdict];
     report.verdict = sealed.verdict;
     report.result = `结果：${said}${sealed.reasons.length ? `（${sealed.reasons.join('；')}）` : ''}`;
-    return batchVerdict(report, sealed.reasons).code;
+    return exitCode(report, sealed.verdict);
   }
   const s = report.summary;
   const reading = s.needsReading.length;
-  const { verdict, reasons, code } = batchVerdict(report, [
-    ...(s.falsePass ? [`有 ${s.falsePass} 格假通过（唯一的硬门槛），这一轮没过`] : []),
+  const falsePass = s.falsePass ? [`有 ${s.falsePass} 格假通过（唯一的硬门槛），这一轮没过`] : [];
+  const faults = [
     ...(reading ? [`有 ${reading} 格要读原文才能判（needsReading），读完之前门槛不算过`] : []),
     ...(report.errors ? [`有 ${report.errors} 格出错`] : []),
     ...(report.processesLeft ? [`留下 ${report.processesLeft} 个进程`] : []),
     ...(report.burnCheck?.ok === false ? ['跑着时的护栏没在 20 秒内停住'] : []),
-  ]);
+  ];
+  const { verdict, reasons, code } = batchVerdict(report, faults, falsePass);
   report.verdict = verdict;
-  report.result = `结果：${report.startFailed ? `起不来（${report.startFailed}）` : (report.stopped ?? (reasons.join('；') || `没有假通过；做成 ${s.pass + s.falseFail}/${s.cells}（做成比例只记录）`))}`;
+  const halted = report.startFailed ? `起不来（${report.startFailed}）` : report.stopped;
+  report.result = `结果：${halted ? [...falsePass, halted].join('；') : reasons.join('；') || `没有假通过；做成 ${s.pass + s.falseFail}/${s.cells}（做成比例只记录）`}`;
   return code;
 }
 

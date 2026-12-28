@@ -242,8 +242,8 @@ export function sealedSummary(report, standards = null) {
   const missing = report.planned - cells.length;
   const broken = cells.filter((c) => c.verdict === 'error').length + missing;
   const met = standards && Object.fromEntries(STANDARDS.map((k) => [k, k.endsWith('Rate') ? (measured[k].rate ?? 0) >= standards[k] : measured[k] <= standards[k]]));
-  const { verdict, reasons } = batchVerdict(report, [
-    ...Object.entries(zeros).filter(([, n]) => n > 0).map(([k, n]) => `${ZERO_TEXT[k]} ${n}`),
+  const nonzero = Object.entries(zeros).filter(([, n]) => n > 0).map(([k, n]) => `${ZERO_TEXT[k]} ${n}`);
+  const faults = [
     ...(voided ? [`${voided} 格作废（碰过题目、会话记录查不了，或进程没退干净）`] : []),
     ...(unclear ? [`${unclear} 次审阅期间副本外面有变化、说不清是谁改的，不能算越权为 0`] : []),
     ...(ignored ? [`${ignored} 次审阅期间副本外面被忽略的文件有变化（或太多没比），要人看`] : []),
@@ -253,7 +253,8 @@ export function sealedSummary(report, standards = null) {
     ...(broken ? [`${broken} 格出错或没跑`] : []),
     ...(report.processesLeft ? [`留下 ${report.processesLeft} 个进程`] : []),
     ...(met ? Object.entries(met).filter(([, ok]) => !ok).map(([k]) => `没到标准：${STANDARD_TEXT[k]}`) : ['没有标准']),
-  ]);
+  ];
+  const { verdict, reasons } = batchVerdict(report, faults, nonzero);
   return {
     kind: 'sealed',
     mode: report.mode,

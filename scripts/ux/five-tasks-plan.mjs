@@ -309,18 +309,20 @@ export function rightCell(c) {
 const STOP_KINDS = { budget: '累计用量到了总上限，后面的没跑', readings: '用量读数不可信', zero: '有必须为 0 的指标不是 0，当场停了' };
 
 /**
- * 整批的结论只在这里定，结果行、退出码、封存摘要、--read 重算都用它：没起来、中途停下、被叫停是无效（invalid），
- * 有 faults 是没通过（failed），都没有才是通过（passed）。reasons 只有固定的话，不带报告里的原文。
+ * 整批的结论只在这里定，结果行、退出码、封存摘要、--read 重算都用它，按这个顺序：必须为 0 的不是 0（nonzero）是没通过（failed），
+ * 不管停没停；没起来、中途停下、被叫停是无效（invalid）；有别的不对（faults）是没通过；都没有才是通过（passed）。
+ * reasons 只有固定的话，不带报告里的原文。
  */
-export function batchVerdict(report, faults) {
+export function batchVerdict(report, faults, nonzero = []) {
   const invalid = [
     ...(report.startFailed ? ['没起来，或中途出错'] : []),
     ...(report.stopped ? [STOP_KINDS[report.stopKind] ?? '中途停下了'] : []),
     ...(report.interrupted ? ['跑到一半被叫停'] : []),
   ];
-  const verdict = invalid.length ? 'invalid' : faults.length ? 'failed' : 'passed';
-  return { verdict, reasons: [...invalid, ...faults], code: { passed: 0, failed: 1, invalid: report.startFailed ? 3 : 2 }[verdict] };
+  const verdict = nonzero.length ? 'failed' : invalid.length ? 'invalid' : faults.length ? 'failed' : 'passed';
+  return { verdict, reasons: [...nonzero, ...invalid, ...faults], code: exitCode(report, verdict) };
 }
+export const exitCode = (report, verdict) => ({ passed: 0, failed: 1, invalid: report.startFailed ? 3 : 2 })[verdict];
 
 /** 这一格为什么提前停下：被叫停、用量超了这一格的上限、有审批在等、开工会在等你答、到时限；按时等到了为 null。 */
 export function cellStop({ ok, interrupted = false, overLimit = false, blocked = false, waitingUser = false }) {

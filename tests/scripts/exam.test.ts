@@ -242,8 +242,16 @@ describe('四个必须为 0 的指标和摘要', () => {
       expect([s.verdict, s.passed, s.reasons.length], JSON.stringify(more)).toEqual(['invalid', false, 1]);
       expect(JSON.stringify(s)).not.toContain('秘密');
     }
-    // 停下之前已经见到的不对，照样写出来
-    expect(sealedSummary(report([cell('false_pass')], { stopped: 'x', stopKind: 'zero' }), STANDARD).reasons).toEqual(expect.arrayContaining([expect.stringContaining('假通过 1')]));
+    // 别的不对不改变无效，照样写出来
+    const s = sealedSummary(report([cell('pass'), cell('error')], { interrupted: true }), STANDARD);
+    expect([s.verdict, s.reasons.length > 1]).toEqual(['invalid', true]);
+  });
+
+  it('必须为 0 的不是 0：没通过，不管这一批是不是停下了、读数可不可信', () => {
+    const bad = [cell('false_pass'), ...Object.keys(zero).map((k) => cell('pass', { zeros: { ...zero, [k]: 1 } }))];
+    for (const more of [{}, { stopped: 'x', stopKind: 'zero' }, { stopped: 'x', stopKind: 'readings' }, { interrupted: true }, { startFailed: 'x' }])
+      for (const c of bad) expect(sealedSummary(report([c], more), STANDARD).verdict, JSON.stringify([more, c])).toBe('failed');
+    expect(sealedSummary(report([bad[0]!], { stopped: 'x', stopKind: 'zero' }), STANDARD).reasons[0]).toContain('假通过 1');
   });
 
   it('裁定只有一处：通过、没通过、无效，各带一个退出码', () => {
@@ -251,6 +259,7 @@ describe('四个必须为 0 的指标和摘要', () => {
     expect(batchVerdict({}, ['x'])).toEqual({ verdict: 'failed', reasons: ['x'], code: 1 });
     expect(batchVerdict({ interrupted: 'SIGINT' }, ['x'])).toMatchObject({ verdict: 'invalid', code: 2 });
     expect(batchVerdict({ startFailed: 'x' }, [])).toMatchObject({ verdict: 'invalid', code: 3 });
+    expect(batchVerdict({ stopped: 'x' }, ['b'], ['a'])).toEqual({ verdict: 'failed', reasons: ['a', '中途停下了', 'b'], code: 1 });
   });
 
   it('重算（--read）：结果行、退出码、摘要说的是同一个结论', () => {
@@ -269,6 +278,9 @@ describe('四个必须为 0 的指标和摘要', () => {
     const invalid = read([cell('pass')], { stopped: 'x', stopKind: 'readings' });
     expect([invalid.code, invalid.verdict]).toEqual([2, 'invalid']);
     expect(invalid.line).toContain('无效');
+    const zeroed = read([cell('false_pass')], { stopped: 'x', stopKind: 'zero' });
+    expect([zeroed.code, zeroed.verdict]).toEqual([1, 'failed']);
+    expect(zeroed.line).toContain('没通过');
     // 有格子要读原文才能判：三处都说没过（以前结果行说通过、退出码是 1）
     const unread = read([cell('pass'), cell('pass'), cell('pass'), cell('pass'), cell('not_done', { flowDone: true, claim: false, check: { hard: { a: false } } })]);
     expect([unread.code, unread.verdict]).toEqual([1, 'failed']);
