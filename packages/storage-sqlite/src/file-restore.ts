@@ -1,4 +1,5 @@
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED, UnopenedRestore, type MemoryAfterRestore, type MemoryTombstone } from '@paldock/contracts';
 import { matchesManifest, MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
@@ -66,7 +67,7 @@ export async function restoreBackup(dataRoot: string, { backup, stamp, broken }:
     // 上一次换进来的还没打开过：他原来的数据是更早换下来的那份，不是这次要换下来的
     const last = unopenedRestore(dataRoot);
     const original = last ? { original: last.original, broken: last.broken } : { original: beforeRestoreName(stamp), broken };
-    journal = { backup, stamp, ...original, ...(matchesManifest(source) ? {} : { altered: true }), ...(brokenLinks ? { brokenLinks } : {}), old: replacedBy(dataRoot, fresh), fresh };
+    journal = { op: randomUUID(), backup, stamp, ...original, ...(matchesManifest(source) ? {} : { altered: true }), ...(brokenLinks ? { brokenLinks } : {}), old: replacedBy(dataRoot, fresh), fresh };
   } catch (error) {
     remove(staging);
     throw new RepairFailedError(true, naming(dataRoot, error));
@@ -128,6 +129,17 @@ export function restoreUndone(dataRoot: string): boolean {
 /** 换进来的这份成功打开了：不用再记着。删不动回 false，下次打开再删。 */
 export function restoreOpened(dataRoot: string): boolean {
   return remove(join(dataRoot, RESTORE_UNOPENED));
+}
+
+/**
+ * 换进来以后记录还在的那一次，认它的编号（作废过没有按编号记在库里，见 RestoreStorePort.voided）；没有记录为空。
+ * 有两个：换的时候给的；记录文件是什么时候写的——被占着、读不出来或者读不懂时只剩这一个。
+ */
+export function unopenedRestoreOps(dataRoot: string): string[] {
+  const file = statSync(join(dataRoot, RESTORE_UNOPENED), { throwIfNoEntry: false });
+  if (!file) return [];
+  const last = unopenedRestore(dataRoot);
+  return [...(last ? [last.op ?? last.stamp] : []), `file-${Math.trunc(file.mtimeMs)}`];
 }
 
 /** 换进来还没成功打开过的那份有什么要说的：和它自己的清单对不上、里面有几处互相对不上。 */

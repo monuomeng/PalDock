@@ -67,12 +67,13 @@ export class RestoreGuard {
    * 换过的：外面先记下打算用的编号，再在一个事务里作废并换上它，最后外面改成正常。
    * 断在作废之前，下次从头走；断在作废之后，下次库里正是那个编号，只补最后一步。换进来的库原来的编号绝不写进 previous，否则会被当成同一份、跳过作废。
    * 外面写不进去就抛错，不启动。
+   * must：明着恢复的、库里没记着作废过，不管编号对不对得上都要作废（换进来的那份可能就是上次断在作废之后时做的）。
    */
-  finish(voidAll: () => void): void {
+  finish(voidAll: () => void, must = false): void {
     const known = this.read();
     const entry = known === 'unreadable' ? undefined : known[this.key];
     let boot = this.inside();
-    if (entry?.swapping !== boot) {
+    if (must || entry?.swapping !== boot) {
       boot = newBoot();
       this.save({ boot: entry?.boot ?? boot, previous: entry?.previous ?? null, swapping: boot, seq: entry?.seq ?? 0 });
       this.store.transaction(() => {
