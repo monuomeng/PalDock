@@ -14,7 +14,7 @@ import { clearPersonalData, exportPersonalData, restoreNotice, voidAfterRestore 
 import { LocalService, type ServiceOptions } from '@paldock/local-service';
 import { IpcClient, createIpcPath, createToken } from '@paldock/platform';
 import { INDEX_PAUSE } from '@paldock/domain';
-import { Database, migrate, MIGRATIONS, openStore, restoreBackup, unopenedRestoreAt, unopenedRestoreOps, type Store } from '@paldock/storage-sqlite';
+import { DataDamagedError, Database, migrate, MIGRATIONS, openStore, restoreBackup, unopenedRestoreAt, unopenedRestoreOps, type Store } from '@paldock/storage-sqlite';
 import { RestoreGuard } from '../../apps/local-service/src/restore-guard.js';
 import { beforeRestore } from '../../packages/application/src/restore-cutoff.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -932,6 +932,29 @@ describe('明着恢复的一定作废，只作废一次', () => {
     expect(left).toBeDefined();
     expect(logs).toContainEqual(expect.stringContaining('关不上'));
     expect(existsSync(join(dataRoot, 'paldock.lock'))).toBe(false);
+  });
+
+  it('启动断在半路，是因为库坏了：不关它（关的时候会把 -wal 并进坏库），锁留着', async () => {
+    let saves = 0;
+    const open = vi.spyOn(Database, 'open');
+    let db: Database | undefined;
+    try {
+      await watching(
+        (op, path) => {
+          if (op !== 'rename' || path !== guardPath || ++saves !== 4) return;
+          db = open.mock.results.at(-1)!.value as Database;
+          throw Object.assign(new Error('database disk image is malformed'), { code: 'ERR_SQLITE_ERROR', errcode: 11 });
+        },
+        () => expect(start({ restore: { backup: NAME, stamp: STAMP } })).rejects.toBeInstanceOf(DataDamagedError),
+      );
+      expect(db!.raw.isOpen).toBe(true);
+      expect(statSync(join(dataRoot, 'paldock.db-wal')).size).toBeGreaterThan(0);
+      expect(existsSync(join(dataRoot, 'paldock.lock'))).toBe(true);
+    } finally {
+      open.mockRestore();
+      // 真的服务进程这时就退了；这里不关，Windows 上目录删不掉
+      if (db?.raw.isOpen) db.close();
+    }
   });
 
   it('换进来的打不开、改成在这里从头开始：新库没有要作废的，记录删不掉也不动以后新做的', async () => {

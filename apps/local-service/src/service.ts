@@ -671,8 +671,9 @@ export class LocalService {
       return service;
     } catch (raw) {
       const error = asDamage(raw);
+      // 库坏了的不关，留给进程退出：最后一个连接关上时会把 -wal 并进库里，等于在坏库上接着写（同 main.ts 的 stopDamaged）
       try {
-        unattended?.close();
+        if (!(error instanceof DataDamagedError)) unattended?.close();
       } catch (problem) {
         log(`close after failed start failed: ${(problem as Error).message}`);
       }
