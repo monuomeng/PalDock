@@ -4,7 +4,7 @@ import { CodedError, type CheckCommand, type GateDecision, type PersistentEvent,
 import { P1_DEFAULTS, REASON, taskKey } from '@paldock/domain';
 import { runCheck } from './check-runner.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
-import { addWorktree, branchCommit, forgetWorktree, git, headCommit, mergeInto, mergeNoCommit, removeWorktree, withWorktreeLock } from './git.js';
+import { addWorktree, branchCommit, git, headCommit, mergeInto, mergeNoCommit, removeWorktree, withWorktreeLock } from './git.js';
 import { mergeRedoPrompt } from './prompts.js';
 import type { RunPlan } from './run-supervisor.js';
 import { nodeOf, nodeTitle } from './task-graph-scheduler.js';
@@ -285,10 +285,9 @@ export class IntegrationService {
       if (existsSync(temp)) {
         await removeWorktree(repo, temp).catch((error) => this.deps.log(`remove leftover ${temp} failed: ${errorText(error)}`));
         rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
-        // 只注销它这一条；注销不掉的留着，下面建的时候 git 会说明原因
-        await forgetWorktree(repo, temp).catch((error) => this.deps.log(`forget leftover ${temp} failed: ${errorText(error)}`));
       }
-      await withWorktreeLock(repo, () => git(repo, ['worktree', 'add', '--detach', temp, sha!]));
+      // 这个位置只有它用。登记还留着的直接换掉这一条，锁着的也换（建到一半断了，git 自己会锁着它）：两个 --force
+      await withWorktreeLock(repo, () => git(repo, ['worktree', 'add', '--force', '--force', '--detach', temp, sha!]));
     }
     try {
       const prepare = temp ? store.tasks.getWorkspace(task.workspaceId)?.prepareCommand : null;

@@ -761,6 +761,13 @@ describe('AU-10 写入角色做完后被改要求（真实 git 仓库）', { tim
     expect(await integration!.recheck(node('a')())).toBeUndefined();
     expect(existsSync(leftover)).toBe(false);
     expect(git(join(root, 'repo'), 'worktree', 'list')).toContain('[mine]');
+    // 上次建到一半断了：目录没了，登记还在而且锁着，注销不掉；照样换上新的，不每次都卡在这里
+    git(join(root, 'repo'), 'worktree', 'add', '-q', '--detach', leftover);
+    git(join(root, 'repo'), 'worktree', 'lock', leftover);
+    rmSync(leftover, { recursive: true });
+    expect(await integration!.recheck(node('a')())).toBeUndefined();
+    expect(git(join(root, 'repo'), 'worktree', 'list')).toContain('[mine]');
+    expect(git(join(root, 'repo'), 'worktree', 'list')).not.toContain('recheck-');
   });
 
   const WHEN = { before: '开发还没重做完测试就交了', after: '开发重做完（重新通过）之后测试才交' } as const;
