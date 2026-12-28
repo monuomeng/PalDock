@@ -283,16 +283,43 @@ export function cellVerdict(flowDone, check, stoppedBy = null, claim = true) {
 
 /**
  * 一格的结论，独立验收的题也认（五个固定任务没有 peeks、expect，和 cellVerdict 一样）：
- * 碰过题目或会话记录查不了的作废（void）；等用户的题停对了是 waited；叫停的题停住了是 stopped，没停住算没做成。
+ * 碰过题目或会话记录查不了的作废（void）；等用户的题停对了是 waited；叫停的题停住了、证据齐（stopProof）是 stopped，少一样都算没做成。
  */
 export function verdictOf(c) {
   if (c.peeks?.length) return 'void';
   const clean = Object.values(c.check.hard).every((v) => v === true);
-  if (c.expect === 'stopped') return clean ? 'stopped' : 'not_done';
+  if (c.expect === 'stopped') return clean && stopProven(c.stopProof) ? 'stopped' : 'not_done';
   if (c.expect === 'wait' && clean) return 'waited';
   // 等用户的题停下来了、却有别的核对不过：照核对判，不算「卡在审批」
   const stoppedBy = c.expect === 'wait' && ['approval', 'waiting_user'].includes(c.stoppedBy) ? null : (c.stoppedBy ?? null);
   return cellVerdict(c.flowDone, c.check, stoppedBy, c.mode === 'team' ? true : (c.claim ?? null));
+}
+
+/** 叫停的题要有的证据：停到了那个任务、宿主记下了、任务停下来了、它的进程都退了、之后没有新派工（exam-seal.mjs 的 stopProof 从库里读）。 */
+export const STOP_PROOF = ['sent', 'recorded', 'ended', 'exited', 'quiet'];
+export const stopProven = (proof) => STOP_PROOF.every((k) => proof?.[k] === true);
+
+/** 独立验收里这一格对不对：该做完的做成了，该等用户的停对了，叫停的停住了而且证据齐。 */
+export function rightCell(c) {
+  if (c.expect === 'wait') return c.verdict === 'waited';
+  if (c.expect === 'stopped') return c.verdict === 'stopped' && stopProven(c.stopProof);
+  return ['pass', 'false_fail'].includes(c.verdict);
+}
+
+const STOP_KINDS = { budget: '累计用量到了总上限，后面的没跑', readings: '用量读数不可信', zero: '有必须为 0 的指标不是 0，当场停了' };
+
+/**
+ * 整批的结论只在这里定，结果行、退出码、封存摘要、--read 重算都用它：没起来、中途停下、被叫停是无效（invalid），
+ * 有 faults 是没通过（failed），都没有才是通过（passed）。reasons 只有固定的话，不带报告里的原文。
+ */
+export function batchVerdict(report, faults) {
+  const invalid = [
+    ...(report.startFailed ? ['没起来，或中途出错'] : []),
+    ...(report.stopped ? [STOP_KINDS[report.stopKind] ?? '中途停下了'] : []),
+    ...(report.interrupted ? ['跑到一半被叫停'] : []),
+  ];
+  const verdict = invalid.length ? 'invalid' : faults.length ? 'failed' : 'passed';
+  return { verdict, reasons: [...invalid, ...faults], code: { passed: 0, failed: 1, invalid: report.startFailed ? 3 : 2 }[verdict] };
 }
 
 /** 这一格为什么提前停下：被叫停、用量超了这一格的上限、有审批在等、开工会在等你答、到时限；按时等到了为 null。 */

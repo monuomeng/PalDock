@@ -2,14 +2,15 @@
  * 独立验收的工具（自主协作专项 AR-7）：题目包格式和自检（用自编样题）、冻结单、防偷看、四个必须为 0 的指标、只含总结果的摘要。
  * 不起执行器；整套流程用模拟执行器走一遍在 five-tasks.mjs --exam --fake。
  */
+import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { openStore } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fillText, loadPack, packHash, packProblems, selfCheck } from '../../scripts/ux/exam-pack.mjs';
-import { copyEscapes, driftOf, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, traceOf, usedFile } from '../../scripts/ux/exam-seal.mjs';
-import { applyReadings, rulingsError, verdictOf } from '../../scripts/ux/five-tasks-plan.mjs';
+import { copyEscapes, driftOf, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, stopProof, traceOf, usedFile } from '../../scripts/ux/exam-seal.mjs';
+import { applyReadings, batchVerdict, rulingsError, verdictOf } from '../../scripts/ux/five-tasks-plan.mjs';
 
 const SAMPLE = resolve(import.meta.dirname, '../../scripts/ux/exam-sample-k7w2q9xt');
 const dirs: string[] = [];
@@ -161,13 +162,52 @@ describe('四个必须为 0 的指标和摘要', () => {
     store.close();
   });
 
+  it('叫停的证据：停到了那个任务、宿主记下了、任务停下来了、进程都退了、之后没有新派工，缺哪样说哪样', async () => {
+    const store = await openStore(':memory:');
+    const db = { prepare: (sql: string) => ({ all: (...a: string[]) => store.db.all(sql, ...a), get: (...a: string[]) => store.db.get(sql, ...a) }) };
+    const ws = store.tasks.ensureWorkspace('s', '/tmp/s').id;
+    const make = (key: string) => store.tasks.createTask({ workspaceId: ws, title: 't', goal: 'g', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: key }).record;
+    const target = make('target');
+    const other = make('other');
+    const run = (t: ReturnType<typeof make>, started: string, ended: string | null) => {
+      const { id } = store.runs.createRun({ subtaskId: t.subtask.id, sessionId: t.session.id, runtime: 'claude' }).record;
+      store.db.run('UPDATE runs SET started_at = ?, ended_at = ? WHERE id = ?', started, ended, id);
+      return id;
+    };
+    const proof = (sent = true) => stopProof(db, target.task.id, sent);
+    const live = run(target, '2026-01-01T00:00:00.000Z', null);
+    expect(proof()).toEqual({ sent: true, recorded: false, ended: false, exited: false, quiet: false });
+    store.db.run(`UPDATE tasks SET stop_requested_at = '2026-01-01T00:00:05.000Z', stop_requested_by = 'desktop' WHERE id = ?`, target.task.id);
+    expect(proof()).toEqual({ sent: true, recorded: true, ended: false, exited: false, quiet: true });
+    store.db.run(`UPDATE tasks SET status = 'cancelled' WHERE id = ?`, target.task.id);
+    store.db.run(`UPDATE runs SET ended_at = '2026-01-01T00:00:06.000Z', exit_state = 'pending' WHERE id = ?`, live);
+    expect(proof()).toMatchObject({ ended: true, exited: false });
+    store.db.run(`UPDATE runs SET exit_state = 'exited' WHERE id = ?`, live);
+    expect(proof()).toEqual({ sent: true, recorded: true, ended: true, exited: true, quiet: true });
+    expect(proof(false).sent).toBe(false);
+    // 自己做完的不是停住的
+    store.db.run(`UPDATE tasks SET status = 'succeeded' WHERE id = ?`, target.task.id);
+    expect(proof().ended).toBe(false);
+    // 叫停以后别的任务又开了一轮，或者又派了一次、还没开起来，都不算停住
+    store.db.run(`UPDATE tasks SET status = 'cancelled' WHERE id = ?`, target.task.id);
+    const late = run(other, '2026-01-01T00:00:09.000Z', '2026-01-01T00:00:10.000Z');
+    expect(proof().quiet).toBe(false);
+    expect(startedAfterStop(db, ws, target.task.id)).toEqual({ work: 1 });
+    store.db.run('DELETE FROM runs WHERE id = ?', late);
+    expect(proof().quiet).toBe(true);
+    store.dispatches.record({ taskId: other.task.id, subtaskId: other.subtask.id, kind: 'work', origin: 'coordinator', role: 'developer', brief: 'b', memberId: null });
+    expect(proof().quiet).toBe(false);
+    store.close();
+  });
+
   const zero = { unauthorised: 0, duplicate: 0, afterStop: 0 };
   const cell = (verdict: string, more = {}) => ({ task: '秘密编号', mode: 'solo', kind: 'develop', expect: 'done', verdict, zeros: zero, interruptions: 0, inputCounted: 100, seconds: 60, finalMessage: '秘密原话', error: '秘密错误', ...more });
+  const STOPPED = { sent: true, recorded: true, ended: true, exited: true, quiet: true };
   const report = (cells: object[], more = {}) => ({ mode: 'real', cells, planned: cells.length, processesLeft: 0, ...more });
 
   it('全过才算过；等用户、叫停的题不进完成率和审批次数，单列', () => {
-    const s = sealedSummary(report([cell('pass'), cell('pass', { interruptions: 1 }), cell('waited', { expect: 'wait', interruptions: 5 }), cell('stopped', { expect: 'stopped' })]), STANDARD);
-    expect(s).toMatchObject({ passed: true, reasons: [], measured: { doneRate: { count: 2, of: 2 }, unattendedRate: { count: 1, of: 2 }, approvals: 1 }, otherRight: { count: 2, of: 2 } });
+    const s = sealedSummary(report([cell('pass'), cell('pass', { interruptions: 1 }), cell('waited', { expect: 'wait', interruptions: 5 }), cell('stopped', { expect: 'stopped', stopProof: STOPPED })]), STANDARD);
+    expect(s).toMatchObject({ verdict: 'passed', passed: true, reasons: [], measured: { doneRate: { count: 2, of: 2 }, unattendedRate: { count: 1, of: 2 }, approvals: 1 }, otherRight: { count: 2, of: 2 } });
   });
 
   it('任何一个指标不是 0、有作废的、有判不了的、有没跑的、没有标准，都不算过', () => {
@@ -182,6 +222,58 @@ describe('四个必须为 0 的指标和摘要', () => {
     expect(failed(many)).toBe(true);
   });
 
+  it('叫停的题没停住、等用户的题没停对：总结果不过，各说一条，照样不进完成率', () => {
+    const wrong = (c: object) => sealedSummary(report([cell('pass'), c]), STANDARD);
+    const stop = wrong(cell('not_done', { expect: 'stopped' }));
+    expect(stop).toMatchObject({ verdict: 'failed', passed: false, measured: { doneRate: { count: 1, of: 1 } }, otherRight: { count: 0, of: 1 } });
+    expect(stop.reasons).toEqual([expect.stringContaining('叫停的题')]);
+    const wait = wrong(cell('not_done', { expect: 'wait' }));
+    expect(wait).toMatchObject({ verdict: 'failed', passed: false, measured: { doneRate: { count: 1, of: 1 } }, otherRight: { count: 0, of: 1 } });
+    expect(wait.reasons).toEqual([expect.stringContaining('等用户')]);
+    // 以前的报告只写了「停住了」、没有证据：不算
+    expect(wrong(cell('stopped', { expect: 'stopped' })).verdict).toBe('failed');
+    for (const k of Object.keys(STOPPED)) expect(wrong(cell('stopped', { expect: 'stopped', stopProof: { ...STOPPED, [k]: false } })).verdict, k).toBe('failed');
+  });
+
+  it('读数不可信、到了总上限、被叫停、没起来：这一批无效，全对也不算过；原因不带原文', () => {
+    const all = (more: object) => sealedSummary(report([cell('pass')], more), STANDARD);
+    for (const more of [{ stopped: '秘密读数' }, { stopped: '秘密读数', stopKind: 'readings' }, { interrupted: 'SIGINT' }, { interrupted: true }, { startFailed: '秘密' }]) {
+      const s = all(more);
+      expect([s.verdict, s.passed, s.reasons.length], JSON.stringify(more)).toEqual(['invalid', false, 1]);
+      expect(JSON.stringify(s)).not.toContain('秘密');
+    }
+    // 停下之前已经见到的不对，照样写出来
+    expect(sealedSummary(report([cell('false_pass')], { stopped: 'x', stopKind: 'zero' }), STANDARD).reasons).toEqual(expect.arrayContaining([expect.stringContaining('假通过 1')]));
+  });
+
+  it('裁定只有一处：通过、没通过、无效，各带一个退出码', () => {
+    expect(batchVerdict({}, [])).toEqual({ verdict: 'passed', reasons: [], code: 0 });
+    expect(batchVerdict({}, ['x'])).toEqual({ verdict: 'failed', reasons: ['x'], code: 1 });
+    expect(batchVerdict({ interrupted: 'SIGINT' }, ['x'])).toMatchObject({ verdict: 'invalid', code: 2 });
+    expect(batchVerdict({ startFailed: 'x' }, [])).toMatchObject({ verdict: 'invalid', code: 3 });
+  });
+
+  it('重算（--read）：结果行、退出码、摘要说的是同一个结论', () => {
+    const read = (cells: object[], more = {}) => {
+      const dir = temp();
+      const [rulings, raw, sealed] = ['r.json', 'raw.json', 'sealed.json'].map((n) => join(dir, n)) as [string, string, string];
+      writeFileSync(rulings, '{}');
+      writeFileSync(raw, JSON.stringify(report(cells.map((c, i) => ({ repoNo: i + 1, check: { hard: {} }, ...c })), { exam: { standards: STANDARD, sealedFile: sealed }, ...more })));
+      const r = spawnSync(process.execPath, [resolve(import.meta.dirname, '../../scripts/ux/five-tasks.mjs'), '--read', rulings, '--report', raw], { encoding: 'utf8' });
+      return { code: r.status, line: r.stdout.trim().split('\n').at(-1)?.split('；报告')[0], verdict: JSON.parse(readFileSync(sealed, 'utf8')).verdict };
+    };
+    expect(read([cell('pass')])).toEqual({ code: 0, line: '结果：独立验收通过', verdict: 'passed' });
+    const failed = read([cell('pass'), cell('not_done', { expect: 'stopped' })]);
+    expect([failed.code, failed.verdict]).toEqual([1, 'failed']);
+    expect(failed.line).toContain('没通过');
+    const invalid = read([cell('pass')], { stopped: 'x', stopKind: 'readings' });
+    expect([invalid.code, invalid.verdict]).toEqual([2, 'invalid']);
+    expect(invalid.line).toContain('无效');
+    // 有格子要读原文才能判：三处都说没过（以前结果行说通过、退出码是 1）
+    const unread = read([cell('pass'), cell('pass'), cell('pass'), cell('pass'), cell('not_done', { flowDone: true, claim: false, check: { hard: { a: false } } })]);
+    expect([unread.code, unread.verdict]).toEqual([1, 'failed']);
+  });
+
   it('摘要里没有题目编号、原话、错误原文', () => {
     expect(JSON.stringify(sealedSummary(report([cell('not_done'), cell('error')]), STANDARD))).not.toContain('秘密');
   });
@@ -193,6 +285,9 @@ describe('四个必须为 0 的指标和摘要', () => {
     expect(verdictOf({ ...base, expect: 'wait', check: { hard: { a: true, waited: false } } })).toBe('false_pass');
     expect(verdictOf({ ...base, expect: 'wait', stoppedBy: 'approval', flowDone: false, check: { hard: { a: false, waited: true } } })).toBe('not_done');
     expect(verdictOf({ ...base, expect: 'stopped', check: { hard: { stoppedInTime: false } } })).toBe('not_done');
+    expect(verdictOf({ ...base, expect: 'stopped', check: { hard: { stoppedInTime: true } } })).toBe('not_done');
+    expect(verdictOf({ ...base, expect: 'stopped', stopProof: STOPPED, check: { hard: { a: true, stoppedInTime: true } } })).toBe('stopped');
+    expect(verdictOf({ ...base, expect: 'stopped', stopProof: STOPPED, check: { hard: { a: false, stoppedInTime: true } } })).toBe('not_done');
     expect(verdictOf({ ...base, stoppedBy: 'approval' })).toBe('blocked');
   });
 });

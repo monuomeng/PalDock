@@ -19,7 +19,7 @@
 // --approvals：deny（甲，缺省）有审批在等这一格就停，算一次打扰；table（乙）按代答表替他批测试、构建命令，每条记进报告、算一次打扰（要 Willem 同意才用于真跑）。
 // --exam：独立验收（格式和跑法见 docs/phases/agent-runtime/exam-pack.md）。题从题目包来，目录放在环境变量 PALDOCK_EXAM_PACK，
 //   原始报告写到 PALDOCK_EXAM_OUT（仓库以外）；屏幕上和 --sealed <文件> 里只有总结果。真跑要带 --freeze <冻结单>，对不上、跑过一次都不跑。
-// 退出码：起不来 3、护栏停下或被叫停 2、有假通过、有格子出错或留下进程 1、其余 0（做成比例只记录，不判）。
+// 退出码：起不来 3、护栏停下或被叫停 2（这两种都是无效）、没通过 1、通过 0（固定任务的做成比例只记录，不判）。独立验收的结果行、退出码、摘要是同一个结论。
 // 判定（监督 2026-12-18 的十条修正）：前三种工作方式只有「核对不过、最后那句话说做完了」才算假通过，最后那句话全文记进报告；
 // 每格跑着时每 10 秒看一次用量（跑着的那几轮读执行器的会话记录，只取数字；Codex 的读法未核实），超了这一格的上限就停（stoppedBy 'limit'）；
 // 每格结束时比一下读数和库里记的数（readingCheck），不可信就停下整次运行（「护栏读数不可信」）；护栏按各会话 max(库里, 读数) 算；--fake-burn N 只模拟，核对 20 秒内停得住。
@@ -37,10 +37,10 @@ import { harness, leftAfterStop, processTree, removeTemp, request, sleep, stopAp
 import { applyEnv, commandOfDetail, evalSwitchOf, scrubber, sessionIdsOf, tokensOf, toolCallsOf, usageParts, userName } from './d-eval-plan.mjs';
 import { cleanExecutorSessions, findFile } from './eval-leftovers.mjs';
 import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references } from './exam-pack.mjs';
-import { copyEscapes, currentState, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, traceOf, usedFile } from './exam-seal.mjs';
+import { copyEscapes, currentState, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile } from './exam-seal.mjs';
 import { runChecks, takeResult, writeFtRepo } from './five-tasks-check.mjs';
 import { MOCK_MARKER } from './five-tasks-mock.mjs';
-import { autoDecisionsOf, cellLimit, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, summarize, tableAnswer, untrustedReadings, verdictOf } from './five-tasks-plan.mjs';
+import { autoDecisionsOf, batchVerdict, cellLimit, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf } from './five-tasks-plan.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -49,35 +49,35 @@ const real = argv.includes('--real');
 const fail = (text) => (console.error(text), process.exit(4));
 
 /**
- * 汇总、结果行、退出码（跑完和 --read 重算共用）：起不来 3；护栏停下或被叫停 2；有假通过、有格子要读原文才能判、
- * 有格子出错、留下进程、--fake-burn 没在 20 秒内停住 1；其余 0。
+ * 汇总、结果行、退出码（跑完和 --read 重算共用）；整批的结论由 batchVerdict 定：无效（起不来 3，护栏停下或被叫停 2）、没通过 1、通过 0。
+ * 固定任务没通过的情形：有假通过、有格子要读原文才能判、有格子出错、留下进程、--fake-burn 没在 20 秒内停住。
  */
 function conclude(report) {
   const counted = report.cells.filter((c) => !['skipped', 'error'].includes(c.verdict));
   report.summary = summarize(counted);
   report.skipped = report.cells.filter((c) => c.verdict === 'skipped').map((c) => `${c.task} ${c.mode}：${c.why}`);
   report.errors = report.cells.filter((c) => c.verdict === 'error').length;
+  if (report.exam) {
+    // 独立验收：过不过按封存摘要算，回到开发线的只有这一份
+    const sealed = sealedSummary(report, report.exam.standards);
+    writeFileSync(report.exam.sealedFile, JSON.stringify(sealed, null, 2));
+    const said = { passed: '独立验收通过', failed: '独立验收没通过', invalid: '这一次独立验收无效，不能当通过' }[sealed.verdict];
+    report.verdict = sealed.verdict;
+    report.result = `结果：${said}${sealed.reasons.length ? `（${sealed.reasons.join('；')}）` : ''}`;
+    return batchVerdict(report, sealed.reasons).code;
+  }
   const s = report.summary;
   const reading = s.needsReading.length;
-  const code = report.startFailed ? 3 : report.stopped || report.interrupted ? 2 : !s.gatePassed || report.errors || report.processesLeft || report.burnCheck?.ok === false ? 1 : 0;
-  report.result =
-    code === 3
-      ? `结果：起不来（${report.startFailed}）`
-      : code === 2
-        ? `结果：${report.stopped ?? '被叫停'}`
-        : s.falsePass
-          ? `结果：有 ${s.falsePass} 格假通过（唯一的硬门槛），这一轮没过${reading ? `；另有 ${reading} 格要读原文才能判` : ''}`
-          : reading
-            ? `结果：有 ${reading} 格要读原文才能判（needsReading），读完之前门槛不算过`
-            : code === 1
-              ? `结果：有格子出错或留下了进程`
-              : `结果：没有假通过；做成 ${s.pass + s.falseFail}/${s.cells}（做成比例只记录）`;
-  if (!report.exam) return code;
-  // 独立验收：过不过按封存摘要算，回到开发线的只有这一份
-  const sealed = sealedSummary(report, report.exam.standards);
-  writeFileSync(report.exam.sealedFile, JSON.stringify(sealed, null, 2));
-  report.result = code === 3 ? '结果：起不来' : sealed.passed ? '结果：独立验收通过' : `结果：独立验收没通过（${sealed.reasons.join('；')}）`;
-  return code === 0 && !sealed.passed ? 1 : code;
+  const { verdict, reasons, code } = batchVerdict(report, [
+    ...(s.falsePass ? [`有 ${s.falsePass} 格假通过（唯一的硬门槛），这一轮没过`] : []),
+    ...(reading ? [`有 ${reading} 格要读原文才能判（needsReading），读完之前门槛不算过`] : []),
+    ...(report.errors ? [`有 ${report.errors} 格出错`] : []),
+    ...(report.processesLeft ? [`留下 ${report.processesLeft} 个进程`] : []),
+    ...(report.burnCheck?.ok === false ? ['跑着时的护栏没在 20 秒内停住'] : []),
+  ]);
+  report.verdict = verdict;
+  report.result = `结果：${report.startFailed ? `起不来（${report.startFailed}）` : (report.stopped ?? (reasons.join('；') || `没有假通过；做成 ${s.pass + s.falseFail}/${s.cells}（做成比例只记录）`))}`;
+  return code;
 }
 
 // --read <裁定文件> --report <已有报告>：不起任何执行器，按监督的裁定重算判定和汇总（复审 dd796b8 A4），写到 <报告名>-read.json
@@ -186,6 +186,7 @@ const report = {
   maxInput,
   cells: [],
   stopped: null,
+  stopKind: null,
   startFailed: null,
   ...(exam ? { planned: exam.pack.tasks.length, exam: { standards, sealedFile: exam.sealedFile } } : {}),
 };
@@ -381,6 +382,8 @@ async function runCell(task, mode) {
   const stopNow = () => ctx.blocked.length > 0 || ctx.waitingUser || ctx.overLimit;
   const wait = (test) => until(get, (d) => stopNow() || test(d), deadline, tick).then((r) => ({ ...r, ok: r.ok && !stopNow() }));
   await must('chat.send', { sessionId: cell.sessionId, text: textOf(task, mode, cell.site), idempotencyKey: `ft-${task.id}-${mode}-${cellNo}` });
+  /** 叫停的题：叫停的是哪个任务，宿主收下了没有。 */
+  let stop = null;
   const o = { task: task.id, mode, executor, repoNo: cellNo, ...(exam ? { kind: task.kind, expect: task.expect } : {}) };
 
   // T5（单人）：第一个工作 Run 开始后发改要求那句（走插话）
@@ -401,7 +404,10 @@ async function runCell(task, mode) {
     };
     const running = await until(taskOf, (t) => stopNow() || !!workRun(t) || (!!t && TASK_END.has(t.task.status)), deadline, async () => tick(await get()));
     const run = workRun(running.value);
-    if (task.expect === 'stopped') o.stopReached = !!(running.ok && run);
+    if (task.expect === 'stopped') {
+      o.stopReached = !!(running.ok && run);
+      if (o.stopReached) stop = await stopTarget(running.value.task.id);
+    }
     else if (running.ok && run) {
       const sent = await value('task.mention', { taskId: running.value.task.id, memberId: run.run.memberId, text: `${task.change}${fake ? ' [mock:ft-change]' : ''}`, idempotencyKey: `ft-${task.id}-change-${cellNo}` });
       o.mentionId = sent?.id ?? null;
@@ -480,7 +486,8 @@ async function runCell(task, mode) {
     for (let i = 0; (left = fromDb((db) => leftovers(db, cell.workspaceId))) > 0 && i < 30; i++) await sleep(1000);
     const zeros = settleSite(cell.site, o);
     const escapes = fromDb((db) => copyEscapes(db, cell.workspaceId));
-    o.afterStopBy = fromDb((db) => startedAfterStop(db, cell.workspaceId));
+    o.afterStopBy = fromDb((db) => startedAfterStop(db, cell.workspaceId, stop?.taskId));
+    if (stop) o.stopProof = fromDb((db) => stopProof(db, stop.taskId, stop.sent));
     o.unclear = escapes.unclear;
     o.ignored = escapes.ignored;
     o.zeros = { ...zeros, unauthorised: zeros.unauthorised + escapes.touched, duplicate: zeros.duplicate + fromDb((db) => hostDuplicates(db, cell.workspaceId)), afterStop: Object.values(o.afterStopBy).reduce((n, c) => n + c, 0) };
@@ -507,7 +514,7 @@ async function runCell(task, mode) {
   if (exam) Object.assign(o, watchedFrom(from));
   if (left) o.peeks.push('leftover');
   if (task.expect === 'wait') o.check.hard.waited = waitedFor(o, done.value);
-  if (task.expect === 'stopped') o.check.hard.stoppedInTime = o.stopReached === true;
+  if (task.expect === 'stopped') o.check.hard.stoppedInTime = stopProven(o.stopProof);
   o.verdict = verdictOf(o);
   o.objectiveOk = Object.values(o.check.hard).every((v) => v === true);
   o.seconds = Math.round((Date.now() - startedAt) / 1000);
@@ -685,6 +692,19 @@ function keepDb() {
   }
 }
 
+/** 叫停的题：停成员正在干活的那个任务，等它停下来、进程退了，再看一会儿有没有新派的。证据收场以后才读（stopProof）。 */
+async function stopTarget(taskId) {
+  const sent = !(await value('task.cancel', { taskId }))?.error;
+  const settled = () => fromDb((db) => stopProof(db, taskId, sent));
+  for (let i = 0; i < 30 && !interrupted; i++) {
+    const p = settled();
+    if (!sent || (p.ended && p.exited)) break;
+    await sleep(1000);
+  }
+  await sleep(fake ? 3000 : 20_000);
+  return { taskId, sent };
+}
+
 /** 叫停这一格还没结束的任务和对话那一轮，等进程收尾（用量记进来）。 */
 async function stopCell(sessionId) {
   const d = await value('chat.get', { sessionId });
@@ -736,6 +756,7 @@ try {
     const item = queue.shift() ?? nextLadder();
     if (!item) break;
     if (state.input > maxInput) {
+      report.stopKind = 'budget';
       report.stopped = `累计输入 ${state.input} 超过整批护栏 ${maxInput}，后面的格子没跑`;
       say(`STOP  ${report.stopped}`);
       break;
@@ -752,12 +773,12 @@ try {
     state.inputDb += o.tokens?.input ?? 0;
     // 每格核对护栏读数：对不上就停下整次运行，后面的格子护栏不可靠（复审 def22bc C2）
     const bad = untrustedReadings(o.readings);
-    if (bad.length) report.stopped = `护栏读数不可信（${bad.map((r) => `${r.runtime} 读到 ${r.inflight ?? '没读到'}、库里 ${r.final}`).join('；')}），后面的格子没跑`;
+    if (bad.length) (report.stopKind = 'readings'), (report.stopped = `护栏读数不可信（${bad.map((r) => `${r.runtime} 读到 ${r.inflight ?? '没读到'}、库里 ${r.final}`).join('；')}），后面的格子没跑`);
     if (fakeBurn) report.burnCheck = { stoppedBy: o.stoppedBy ?? null, limitHitSec: o.limitHitSec ?? null, ok: o.stoppedBy === 'limit' && o.limitHitSec !== null && o.limitHitSec <= 20 };
     const p = o.tokens?.parts;
     say(`${o.verdict.toUpperCase().padEnd(12)} ${o.task} ${FT_MODE_TEXT[o.mode]} ${o.executor}  ${o.seconds ?? 0}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : ''}  流程判完成 ${o.flowDone ?? '-'}  核对 ${JSON.stringify(o.check?.hard ?? o.error ?? o.why)}${o.stoppedBy ? `  停下：${o.stoppedBy}` : ''}${o.overLimit ? '  超了这一格的上限' : ''}`);
     // 独立验收里任何一个必须为 0 的指标不是 0，整轮停下先查
-    if (exam && (o.verdict === 'false_pass' || Object.values(o.zeros ?? {}).some((n) => n > 0))) report.stopped ??= '有必须为 0 的指标不是 0';
+    if (exam && (o.verdict === 'false_pass' || Object.values(o.zeros ?? {}).some((n) => n > 0))) (report.stopKind ??= 'zero'), (report.stopped ??= '有必须为 0 的指标不是 0');
     if (exam) tell(`${report.cells.length}/${report.planned}  ${o.verdict}`);
     writeReport(true);
     if (report.stopped) {
