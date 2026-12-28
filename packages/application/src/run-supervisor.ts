@@ -29,6 +29,7 @@ import type {
   RuntimeApprovalRequest,
   RuntimeWrite,
   RuntimeEvent,
+  RuntimeUsage,
   RuntimeRun,
   SteerAck,
   StorePort,
@@ -359,8 +360,8 @@ interface LiveRun {
   limited?: string;
   /** 到上限时停它出了错：隔一会儿再停一次。 */
   limitStopFailed?: boolean;
-  /** 这一轮到现在用了多少 token（执行器边跑边报；结束后以库里的为准）。 */
-  tokensSoFar?: number;
+  /** 这一轮到现在的用量（执行器边跑边报；结束时报了总数的以那个为准）。 */
+  usageSoFar?: RuntimeUsage;
   /** 执行器根进程的创建时间（启动后马上采集，身份 = PID + 创建时间）。 */
   rootIdentity?: Promise<string | null>;
   /** 叫停时、发中断前拍的第一份进程快照（P4-21 补强）。 */
@@ -619,15 +620,16 @@ export class RunSupervisor {
     const subtask = this.deps.store.tasks.getSubtask(subtaskId);
     if (!subtask) return this.deps.log(`subtask ${subtaskId} 不存在`);
     if (this.stopRequested(subtask.taskId)) return this.refuseStopped(subtaskId);
-    if (this.overLimit(subtask, plan)) return;
     // 答复轮给正式的 Run 让路（AU-09 3b）：排着还没起的答复轮换掉（排着的 @ 由正式的 Run 开工时带上），
     // 正在跑的答复轮跑完再起正式的；其余情况同一子任务已在执行或排队的再次入队忽略
     const queued = this.queue.findIndex((q) => q.subtaskId === subtaskId);
     if (queued >= 0 && (plan.reply || !this.queue[queued]!.plan.reply)) return;
-    if (queued >= 0) this.queue.splice(queued, 1);
+    const replaced = queued >= 0 ? this.queue.splice(queued, 1) : [];
     const live = this.live.get(subtaskId);
     if (live && (plan.reply || !live.reply)) return;
     // 开工会、答复轮不是派工（派工记录只给干活和审阅）
+    // 到上限的不排进去；你说了接着做的在这里算一份新的，只算一次。排着的轮到时再看一次（launch）
+    if (this.overLimit(subtask, plan, plan.origin === 'you')) return void this.queue.push(...replaced);
     const dispatch = plan.kickoff || plan.reply ? undefined : this.recordDispatch(subtask, plan);
     // Run 建出来就挂派工的成员（AU-04）
     const dispatched = dispatch ? { ...plan, dispatchId: dispatch.id, ...(dispatch.memberId ? { memberId: dispatch.memberId } : {}) } : plan;
@@ -979,21 +981,21 @@ export class RunSupervisor {
 
   /** 正在跑的那几轮到现在的用量。 */
   private liveTokens(): Map<string, number> {
-    return new Map([...this.live.values()].map((l) => [l.run.id, l.tokensSoFar ?? 0]));
+    return new Map([...this.live.values()].map((l) => [l.run.id, tokensOf(l.usageSoFar)]));
   }
 
   /**
-   * 任务到了上限就不再开新的一轮（run_limits）：这一步交回给你。你说了接着做（origin 是 you）就重新算一份。
+   * 任务到了上限就不再开新的一轮（run_limits）：这一步交回给你。extend：你说了接着做，重新算一份，照开。
    * 对话（协调助手、单人模式）不在这里管：每一轮都是你说了话才有的。答复轮是你 @ 出来的，开工会是一次性的，照开、照样计数。
    */
-  private overLimit(subtask: SubtaskRecord, plan: RunPlan): boolean {
+  private overLimit(subtask: SubtaskRecord, plan: RunPlan, extend = false): boolean {
     const { store } = this.deps;
     const task = store.tasks.getTask(subtask.taskId);
     if (!evalOn('run_limits') || !task || task.kind === 'conversation' || plan.reply || plan.kickoff) return false;
     const { since, stopped } = limitState(store, task.id);
     const hits = stopped ?? limitHits(taskSpend(store, task.id, since, this.liveTokens()), this.limits, true);
     if (hits === null) return false;
-    if (plan.origin === 'you') {
+    if (extend) {
       markLimit(store, task.id, 'extend');
       return false;
     }
@@ -1246,6 +1248,8 @@ export class RunSupervisor {
     const queued = store.tasks.getSubtask(subtaskId);
     if (queued && this.stopRequested(queued.taskId)) return this.refuseStopped(subtaskId);
     const sessionId = plan.review?.sessionId ?? store.tasks.getSessionOfSubtask(subtaskId)?.id;
+    // 每一次开工都经过这里：排着的时候别的轮可能已经把上限用完了。和下面建 Run 在同一步里，两步同时轮到也不会都开
+    if (queued && this.overLimit(queued, plan)) return;
     if (!sessionId) return this.deps.log(`subtask ${subtaskId} 没有会话`);
     let executor!: ReturnType<RunSupervisor['executorOf']>;
     const live = store.transaction(() => {
@@ -1982,7 +1986,7 @@ export class RunSupervisor {
       case 'retrying':
         return this.noteRetry(live, { sinceMs: live.retry?.sinceMs ?? Date.now(), nextMs: Date.now() + event.delayMs, kind: event.kind });
       case 'usage':
-        live.tokensSoFar = tokensOf(event.usage);
+        live.usageSoFar = event.usage;
         return;
       case 'tool_activity':
         return this.noteTool(live, event.phase, event.kind);
@@ -2575,6 +2579,8 @@ export class RunSupervisor {
       this.pool.release(live.lease, tokensOf(this.deps.store.runs.getUsage(live.run.id)));
       live.lease = undefined;
     }
+    // 断线、被中断的没报总数：按最后一次边跑边报的记，不然这一轮花的不算进任务的上限
+    if (evalOn('run_limits') && live.usageSoFar && !this.deps.store.runs.getUsage(live.run.id)) this.deps.store.runs.recordUsage(live.run.id, { ...live.usageSoFar, costUsd: live.usageSoFar.costUsd ?? null });
     if (this.live.get(live.subtask.id) === live) this.live.delete(live.subtask.id);
     this.deps.onRunReleased?.(live.subtask.id);
     queueMicrotask(() => this.dequeue());
@@ -2715,13 +2721,11 @@ export class RunSupervisor {
 
   /** 按入队顺序启动还有名额的；所在任务已满的留在队里，不挡后面其他任务的。 */
   private dequeue(): void {
-    for (let i = 0; !this.stopping && i < this.queue.length && this.live.size < this.limits.maxConcurrentRuns; ) {
-      const next = this.queue[i]!;
-      if (!this.hasRoom(next.taskId, next.subtaskId, next.plan)) {
-        i++;
-        continue;
-      }
-      this.queue.splice(i, 1);
+    // 到上限的任务会把它排着的都收走，所以照一份副本走，还在队里的才看
+    for (const next of [...this.queue]) {
+      if (this.stopping || this.live.size >= this.limits.maxConcurrentRuns) return;
+      if (!this.queue.includes(next) || !this.hasRoom(next.taskId, next.subtaskId, next.plan)) continue;
+      this.queue.splice(this.queue.indexOf(next), 1);
       this.background(this.launch(next.subtaskId, next.plan));
     }
   }

@@ -378,6 +378,38 @@ describe('任务到上限就停', () => {
     expect(teamRuns()).toBe(2);
   });
 
+  it('排着队时把轮数用完了：轮到它时不开，交回给你', async () => {
+    await setup(['run_limits'], { taskMaxRounds: 2, maxRunsPerTask: 1, limitPollMs: 60_000 });
+    const taskId = await confirmPlan([{ key: 'a' }, { key: 'b' }, { key: 'c' }]);
+    (await started('a')).emit({ type: 'failed', message: '断了' });
+    (await started('b')).emit({ type: 'failed', message: '断了' });
+    expect((await reaches(taskId, 'c', 'blocked')).statusReason).toContain('跑了 2 轮（上限 2 轮）');
+    await idle();
+    expect(teamRuns()).toBe(2);
+    expect(runtime.of('c')).toEqual([]);
+    expect(said(taskId)).toHaveLength(1);
+  });
+
+  it('你点了两步重新开始：只再给一份；排着的那一步轮到时额度又用完了，不开，也不再多给一份', async () => {
+    await setup(['run_limits'], { taskMaxTokens: 1000, maxRunsPerTask: 1, limitPollMs: 20 });
+    const taskId = await confirmPlan([{ key: 'a' }, { key: 'b' }]);
+    (await started('a')).spend(1500);
+    const [a, b] = [await reaches(taskId, 'a', 'blocked'), await reaches(taskId, 'b', 'blocked')];
+    await until(() => supervisor.isActive(a.id), (busy) => !busy, '收尾');
+    // 只看轮到时查不查，不靠定时看
+    (supervisor as unknown as { checkLimits: () => void }).checkLimits = () => {};
+    tasks.recover(a.id, a.version, 'resume');
+    tasks.recover(b.id, node(taskId, 'b').version, 'restart');
+    const again = await started('a', 2);
+    again.spend(1500);
+    again.emit({ type: 'failed', message: '断了' });
+    await until(() => node(taskId, 'b'), (s) => s.status === 'blocked' && s.version > b.version, 'b 交回');
+    await idle();
+    expect(node(taskId, 'b').statusReason).toContain(LIMIT_REACHED);
+    expect(runtime.of('b')).toEqual([]);
+    expect(store.audit.ofActor(`task:${taskId}`, 'task.limit').filter((e) => e.result === 'extend')).toHaveLength(1);
+  });
+
   it('到上限停下的那一轮，工具令牌照旧作废', async () => {
     await setup(['run_limits'], { taskMaxTokens: 1000 });
     const taskId = await confirmPlan([{ key: 'a' }]);
