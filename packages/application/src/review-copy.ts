@@ -3,8 +3,9 @@ import { join } from 'node:path';
 import { hasConfusableChars, readOnlyCheck, shellWords } from '@paldock/domain';
 import { copyWithLinks, filesOnDisk, isInsideReal, nodeModulesDirs, removeWithLinks, type LinkCopyStats } from '@paldock/platform';
 import type { GitOpRecord } from '@paldock/contracts';
-import { branchAndHead, git, IDENTITY, snapshotTree, treeChangedFiles, withWorktreeLock } from './git.js';
+import { branchAndHead, forgetWorktree, git, IDENTITY, registeredWorktrees, samePath, snapshotTree, treeChangedFiles, withWorktreeLock } from './git.js';
 import { SENSITIVE_GIT } from './sensitive-path.js';
+import { errorText } from './util.js';
 
 /**
  * 审阅副本（第二段原型，review_copy 组，评估开关后面；设计 isolation/review-in-copy-design-2026-12-16.md，监督线程 2026-12-16 定）：
@@ -211,14 +212,15 @@ export async function outsideChanges(before: OutsideBaseline, ops: readonly GitO
   return [...(moved && !explained ? ['HEAD'] : []), ...changed].sort();
 }
 
-/** 删副本：先删链接本身再删其余（不用 git worktree remove --force，不对含链接的目录直接递归删），再 prune 掉登记。 */
+/** 删副本：先删链接本身再删其余（不用 git worktree remove --force，不对含链接的目录直接递归删），再注销它自己的登记（注销不掉抛出）。 */
 export async function removeReviewCopy(repo: string, path: string): Promise<void> {
   await removeWithLinks(path);
-  await withWorktreeLock(repo, () => git(repo, ['worktree', 'prune']));
+  await forgetWorktree(repo, path);
 }
 
 /**
- * 启动时清掉上次留下的副本（启动时没有审阅在跑）；返回清掉的路径和没清掉的（带原因）。repos 用来 prune 掉登记；
+ * 启动时清掉上次留下的副本（启动时没有审阅在跑）；返回清掉的路径和没清掉的（带原因）。
+ * 登记按 repos 里各仓库自己记的找：是谁的副本就只在那个仓库注销那一条；目录早没了、上次没注销掉的也在这里再试。
  * keep 是上次没退干净的执行器还占着的目录，在里面的副本留着，等它退了、下次启动再清。
  * 一项删不掉不影响别的项（监督复审 a5ce68c 第 3 条：copies 下的文件、链接、删不掉的目录都不能让整个清理停下）。
  */
@@ -226,16 +228,21 @@ export async function cleanCopies(dataRoot: string, repos: Iterable<string>, kee
   const dir = copiesDir(dataRoot);
   const removed: string[] = [];
   const failed: { path: string; error: string }[] = [];
-  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
-    const path = join(dir, name);
+  if (!existsSync(dir)) return { removed, failed };
+  const owned: { repo: string; path: string }[] = [];
+  // 读不出登记的（项目目录不在、不是 git 仓库）这次不管，下次启动再看
+  for (const repo of new Set(repos)) for (const path of await registeredWorktrees(repo).catch(() => [])) if (isInsideReal(dir, path)) owned.push({ repo, path });
+  const names = readdirSync(dir).map((name) => join(dir, name));
+  for (const path of [...names, ...owned.map((o) => o.path).filter((p) => !names.some((n) => samePath(n, p)))]) {
     if (keep.some((k) => isInsideReal(path, k))) continue;
+    const owner = owned.find((o) => samePath(o.path, path));
     try {
       await removeWithLinks(path);
+      if (owner) await forgetWorktree(owner.repo, path);
       removed.push(path);
     } catch (error) {
-      failed.push({ path, error: error instanceof Error ? error.message : String(error) });
+      failed.push({ path, error: errorText(error) });
     }
   }
-  if (removed.length > 0) for (const repo of repos) await withWorktreeLock(repo, () => git(repo, ['worktree', 'prune'])).catch(() => {});
   return { removed, failed };
 }

@@ -181,7 +181,7 @@ async function forgetWorktreeNow(repo: string, path: string): Promise<void> {
   if ((await worktreeEntries(repo)).some((e) => samePath(e.path, path))) await git(repo, ['worktree', 'remove', path]);
 }
 
-const samePath = (a: string, b: string) => realOrNearest(a).toLowerCase() === realOrNearest(b).toLowerCase();
+export const samePath = (a: string, b: string) => realOrNearest(a).toLowerCase() === realOrNearest(b).toLowerCase();
 
 /** 本仓库登记着的工作树（含主工作树）：路径和检出的分支（分离 HEAD 的没有）。只读。 */
 async function worktreeEntries(repo: string): Promise<{ path: string; branch?: string }[]> {

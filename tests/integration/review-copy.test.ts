@@ -6,7 +6,7 @@
  * 没依赖时跑准备命令、建不出副本时的退回、启动时清残留、开关关着时和原来一样。
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { cleanCopies, IntegrationService, McpGateway, PlanService, outsideChanges, ReviewGate, RunSupervisor, setEvalGroups, TaskGraphScheduler, watchOutside } from '@paldock/application';
@@ -281,6 +281,64 @@ describe('审阅放进一次性副本（review_copy）', () => {
     const { removed } = await cleanCopies(dataRoot, [repo], [join(dataRoot, 'copies', 'held')]);
     expect(removed).toEqual([join(dataRoot, 'copies', 'free')]);
     expect(existsSync(join(dataRoot, 'copies', 'held'))).toBe(true);
+  });
+
+  /** 用户自己的另一个工作树，目录暂时不在（移动硬盘拔掉了）；back 把目录放回来，看它还能不能用。 */
+  function awayWorktree() {
+    const [mine, away] = [join(root, 'mine'), join(root, 'away')];
+    git(repo, 'worktree', 'add', '-q', '--detach', mine, 'HEAD');
+    renameSync(mine, away);
+    return () => {
+      expect(registered()).toContain('/mine');
+      renameSync(away, mine);
+      expect(git(mine, 'status', '--porcelain')).toBe('');
+    };
+  }
+  const leftCopy = (name: string) => {
+    mkdirSync(join(dataRoot, 'copies'), { recursive: true });
+    const path = join(dataRoot, 'copies', name);
+    git(repo, 'worktree', 'add', '-q', '--detach', path, 'HEAD');
+    return path;
+  };
+
+  it('审阅结束删副本：只注销这个副本，用户暂时不在的工作树登记还在、放回来照常能用', async () => {
+    const plans = await setup('worktree');
+    const back = awayWorktree();
+    const { review } = await deliver(plans, { 'src/report.md': '# 报告\n' });
+    const name = basename(copyOf(review));
+    submitReview(review, 'rework');
+    review.succeed();
+    await until(registered, (text) => !text.includes(name), '副本的登记清掉');
+    back();
+  });
+
+  it('审阅结束时登记注销不掉（被锁住）：登记留着，记日志，不影响这一轮', async () => {
+    const plans = await setup('worktree');
+    const { dev, review } = await deliver(plans, { 'src/report.md': '# 报告\n' });
+    git(repo, 'worktree', 'lock', copyOf(review));
+    submitReview(review, 'accept');
+    review.succeed();
+    await until(() => store.tasks.getSubtask(dev.id)!.status, (s) => s === 'succeeded', '通过');
+    await until(() => logs.filter((l) => l.startsWith(`remove review copy ${copyOf(review)} failed`)), (l) => l.length === 1, '记日志');
+    expect(registered()).toContain(basename(copyOf(review)));
+  });
+
+  it('启动时清副本：只注销清掉的那几个；目录早没了、只剩登记的也收掉；注销不掉的留着并列出来，下次再试', async () => {
+    await setup('worktree');
+    const back = awayWorktree();
+    const [free, gone, locked] = [leftCopy('run_free'), leftCopy('run_gone'), leftCopy('run_locked')];
+    rmSync(gone, { recursive: true, force: true });
+    git(repo, 'worktree', 'lock', locked);
+    const items = await integration.recover();
+    expect(items).toContainEqual({ targetId: free, outcome: '清理审阅副本', detail: free });
+    const stuck = items.filter((i) => i.outcome === '审阅副本没清掉');
+    expect(stuck.map((i) => basename(i.targetId))).toEqual(['run_locked']);
+    expect(registered()).toMatch(/run_locked/);
+    expect(registered()).not.toMatch(/run_free|run_gone/);
+    git(repo, 'worktree', 'unlock', locked);
+    expect((await integration.recover()).filter((i) => i.outcome === '审阅副本没清掉')).toEqual([]);
+    expect(registered()).not.toMatch(/run_/);
+    back();
   });
 
   it('减掉 PalDock 自己按卡片做的提交和合并；合并以后又改过的、没有卡片的提交照样列出来', async () => {

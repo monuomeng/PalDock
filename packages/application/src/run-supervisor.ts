@@ -1642,7 +1642,7 @@ export class RunSupervisor {
       return copy.path;
     } catch (error) {
       store.audit.append(actor, 'review_copy.failed', errorText(error).slice(0, 600), current ? 'not_started' : 'fallback_readonly');
-      if (live.copy) await removeReviewCopy(repo, live.copy.path).catch(() => {});
+      if (live.copy) await removeReviewCopy(repo, live.copy.path).catch((e) => this.deps.log(`remove review copy ${live.copy!.path} failed: ${errorText(e)}`));
       live.copy = undefined;
       live.outside = undefined;
       if (current) throw new ReasonError(`审阅副本建不出来：${errorText(error)}`);
