@@ -256,6 +256,9 @@ export async function treeChangedFiles(repo: string, from: string, to: string): 
   return (await git(repo, ['diff', '--name-only', '-z', from, to])).split('\0').filter((f) => f !== '');
 }
 
+/** 撤回卡片真正撤了的内容留在哪（git-ops 在动手之前存，7 天）。 */
+export const revertedPatchFile = (dataRoot: string, opId: string): string => join(dataRoot, 'reverted', `${opId}.patch`);
+
 /** 带标准输入的 git 调用（update-index --index-info 之类）。 */
 export function gitInput(cwd: string, args: readonly string[], input: string, env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolvePromise, reject) => {

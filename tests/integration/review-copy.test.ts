@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { cleanCopies, IntegrationService, McpGateway, PlanService, outsideChanges, ReviewGate, RunSupervisor, setEvalGroups, TaskGraphScheduler, watchOutside } from '@paldock/application';
 import type { CheckCommand, EvalGroup, GitOpRecord, HostedProcessRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
+import { joinHunks, splitDiff } from '@paldock/domain';
 import { linksInto } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -339,6 +340,45 @@ describe('审阅放进一次性副本（review_copy）', () => {
     expect((await integration.recover()).filter((i) => i.outcome === '审阅副本没清掉')).toEqual([]);
     expect(registered()).not.toMatch(/run_/);
     back();
+  });
+
+  it('减掉按卡片撤回的：只免真撤了的那几块。只有撤回的不列；同一文件别处又改了、卡片上有但没勾的，照样列', async () => {
+    await setup('worktree');
+    const scratch = join(dataRoot, 'tmp');
+    const middle = 'line\n'.repeat(25);
+    const write = (name: string, head: string, tail: string) => writeFileSync(join(repo, name), `${head}\n${middle}${tail}\n`);
+    for (const name of ['two.txt', 'other.txt']) write(name, '头', '尾');
+    git(repo, 'add', '-A');
+    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'files');
+    for (const name of ['two.txt', 'other.txt']) write(name, '助手改的头', '助手改的尾');
+    writeFileSync(join(repo, 'made.txt'), '助手新建的\n');
+    git(repo, 'add', '-N', 'made.txt');
+    const hunks = splitDiff(git(repo, 'diff'));
+    git(repo, 'reset', '-q');
+    const [before] = await watchOutside(repo, null, scratch);
+    const op = { id: 'op1', kind: 'revert', request: { kind: 'revert', hunks: hunks.map((h) => ({ id: h.id, path: h.path, patch: joinHunks([h]) })) } } as unknown as GitOpRecord;
+    const after = (done: typeof hunks | null) => outsideChanges(before!, [op], scratch, () => (done ? joinHunks(done) : null));
+    const [head, tail] = hunks.filter((h) => h.path === 'two.txt');
+    const made = hunks.find((h) => h.path === 'made.txt')!;
+
+    write('two.txt', '头', '助手改的尾');
+    expect(await after([head!])).toEqual([]);
+    write('two.txt', '头', '尾');
+    expect(await after([head!, tail!])).toEqual([]);
+    // 新建的文件撤回就是删掉
+    rmSync(join(repo, 'made.txt'));
+    expect(await after([head!, tail!, made])).toEqual([]);
+    expect(await after([head!, tail!])).toEqual(['made.txt']);
+    // 只撤了头，尾却也变了
+    expect(await after([head!, made])).toEqual(['two.txt']);
+    write('two.txt', '头', '别人改的尾');
+    expect(await after([head!, made])).toEqual(['two.txt']);
+    // 卡片上列了 other.txt，但没勾
+    write('two.txt', '头', '助手改的尾');
+    write('other.txt', '头', '助手改的尾');
+    expect(await after([head!, made])).toEqual(['other.txt']);
+    // 找不到撤了什么：说不清，都列
+    expect(await after(null)).toEqual(['made.txt', 'other.txt', 'two.txt']);
   });
 
   it('减掉 PalDock 自己按卡片做的提交和合并；合并以后又改过的、没有卡片的提交照样列出来', async () => {

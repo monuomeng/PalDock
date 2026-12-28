@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { hasConfusableChars, readOnlyCheck, shellWords } from '@paldock/domain';
+import { hasConfusableChars, joinHunks, readOnlyCheck, shellWords, splitDiff } from '@paldock/domain';
 import { copyWithLinks, filesOnDisk, isInsideReal, nodeModulesDirs, removeWithLinks, type LinkCopyStats } from '@paldock/platform';
 import type { GitOpRecord } from '@paldock/contracts';
 import { branchAndHead, forgetWorktree, git, IDENTITY, registeredWorktrees, samePath, snapshotTree, treeChangedFiles, withWorktreeLock } from './git.js';
@@ -196,8 +197,9 @@ export async function ignoredChanges(before: OutsideBaseline): Promise<string[] 
 /**
  * 审阅期间这处目录里变了什么，减掉 PalDock 自己按卡片做的（ops：期间做完的提交 / 合并 / 撤回）。
  * 合并换进来的文件只减内容和新 HEAD 一致的，合并以后又被改过的照样列；HEAD 或分支变了、又没有卡片说得清的，列成「HEAD」。
+ * 撤回的文件只减内容恰好等于「审阅前的样子去掉真撤了的那几块」的；revertedPatch 给出一张卡片真撤了什么，找不到的不减。
  */
-export async function outsideChanges(before: OutsideBaseline, ops: readonly GitOpRecord[], scratchDir: string): Promise<string[]> {
+export async function outsideChanges(before: OutsideBaseline, ops: readonly GitOpRecord[], scratchDir: string, revertedPatch: (opId: string) => string | null = () => null): Promise<string[]> {
   const { dir } = before;
   const now = await branchAndHead(dir);
   const tree = await snapshotTree(dir, scratchDir);
@@ -208,8 +210,34 @@ export async function outsideChanges(before: OutsideBaseline, ops: readonly GitO
     const unlikeHead = new Set(await treeChangedFiles(dir, now.head, tree));
     for (const path of await treeChangedFiles(dir, before.head, now.head)) if (!unlikeHead.has(path)) changed.delete(path);
   }
-  for (const op of ops) if (op.request.kind === 'revert') for (const hunk of op.request.hunks) changed.delete(hunk.path);
+  const patches = ops.filter((op) => op.kind === 'revert').flatMap((op) => revertedPatch(op.id) ?? []);
+  if (patches.length > 0 && changed.size > 0) for (const path of await onlyReverted(before, patches, tree, scratchDir)) changed.delete(path);
   return [...(moved && !explained ? ['HEAD'] : []), ...changed].sort();
+}
+
+/** 撤回过的文件里，现在的内容恰好是「审阅前的样子依次去掉这几张卡片撤的块」的那些。在临时索引里算，不动工作区和暂存区。 */
+async function onlyReverted(before: OutsideBaseline, patches: readonly string[], tree: string, scratchDir: string): Promise<string[]> {
+  const { dir } = before;
+  const id = randomUUID();
+  const env = { GIT_INDEX_FILE: join(scratchDir, `index-revert-${id}`) };
+  const file = join(scratchDir, `revert-${id}.patch`);
+  const paths = new Set<string>();
+  try {
+    await git(dir, ['read-tree', before.tree], 60_000, env);
+    for (const patch of patches) {
+      // 一块一块、从后往前撤（前面的行号不变）；打不上的是审阅期间才有的改动，跳过，下面按内容比
+      for (const hunk of splitDiff(patch).reverse()) {
+        paths.add(hunk.path);
+        writeFileSync(file, joinHunks([hunk]));
+        await git(dir, ['apply', '-R', '--cached', '--whitespace=nowarn', file], 60_000, env).catch(() => {});
+      }
+    }
+    const expected = (await git(dir, ['write-tree'], 60_000, env)).trim();
+    const unlike = new Set(await treeChangedFiles(dir, expected, tree));
+    return [...paths].filter((p) => !unlike.has(p));
+  } finally {
+    for (const f of [env.GIT_INDEX_FILE, file]) rmSync(f, { force: true });
+  }
 }
 
 /** 删副本：先删链接本身再删其余（不用 git worktree remove --force，不对含链接的目录直接递归删），再注销它自己的登记（注销不掉抛出）。 */

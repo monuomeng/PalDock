@@ -16,7 +16,7 @@ import {
 } from '@paldock/contracts';
 import { classifyHunk, GIT_DOING, hunkFromPatch, INDEX_PAUSE, isIndexPause, joinHunks, revertKeptText, type DiffHunk } from '@paldock/domain';
 import { attributeHunks, LITERAL, type AttributedHunk } from './attribution.js';
-import { branchAndHead, git, gitInput, withWorktreeLock, indexTree, snapshotTree, treeChangedFiles } from './git.js';
+import { branchAndHead, git, gitInput, withWorktreeLock, indexTree, revertedPatchFile, snapshotTree, treeChangedFiles } from './git.js';
 import { titleForModel } from './handover.js';
 import { errorText } from './util.js';
 import { landingSession } from './landing-session.js';
@@ -521,7 +521,7 @@ export class GitOpsService {
     const dir = join(this.deps.dataRoot, 'reverted');
     mkdirSync(dir, { recursive: true });
     this.pruneReverted();
-    writeFileSync(join(dir, `${opId}.patch`), patch);
+    writeFileSync(revertedPatchFile(this.deps.dataRoot, opId), patch);
   }
 
   /**

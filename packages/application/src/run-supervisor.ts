@@ -104,6 +104,7 @@ import {
   stageAndDiffStat,
   treeChangedFiles,
   workingDiffStat,
+  revertedPatchFile,
 } from './git.js';
 import { accessOf, isSolo, modeOf, runPolicy, worksInProject, type RunPolicy } from './project-policy.js';
 import { redact } from './redact.js';
@@ -627,9 +628,9 @@ export class RunSupervisor {
     const replaced = queued >= 0 ? this.queue.splice(queued, 1) : [];
     const live = this.live.get(subtaskId);
     if (live && (plan.reply || !live.reply)) return;
-    // 开工会、答复轮不是派工（派工记录只给干活和审阅）
     // 到上限的不排进去；你说了接着做的在这里算一份新的，只算一次。排着的轮到时再看一次（launch）
     if (this.overLimit(subtask, plan, plan.origin === 'you')) return void this.queue.push(...replaced);
+    // 开工会、答复轮不是派工（派工记录只给干活和审阅）
     const dispatch = plan.kickoff || plan.reply ? undefined : this.recordDispatch(subtask, plan);
     // Run 建出来就挂派工的成员（AU-04）
     const dispatched = dispatch ? { ...plan, dispatchId: dispatch.id, ...(dispatch.memberId ? { memberId: dispatch.memberId } : {}) } : plan;
@@ -1247,9 +1248,9 @@ export class RunSupervisor {
     const { store } = this.deps;
     const queued = store.tasks.getSubtask(subtaskId);
     if (queued && this.stopRequested(queued.taskId)) return this.refuseStopped(subtaskId);
-    const sessionId = plan.review?.sessionId ?? store.tasks.getSessionOfSubtask(subtaskId)?.id;
     // 每一次开工都经过这里：排着的时候别的轮可能已经把上限用完了。和下面建 Run 在同一步里，两步同时轮到也不会都开
     if (queued && this.overLimit(queued, plan)) return;
+    const sessionId = plan.review?.sessionId ?? store.tasks.getSessionOfSubtask(subtaskId)?.id;
     if (!sessionId) return this.deps.log(`subtask ${subtaskId} 没有会话`);
     let executor!: ReturnType<RunSupervisor['executorOf']>;
     const live = store.transaction(() => {
@@ -1721,7 +1722,10 @@ export class RunSupervisor {
         const hidden = await ignoredChanges(before);
         if (hidden) ignored.push(...hidden.map((f) => `${project ? '项目目录' : '这一步的工作目录'} ${f}`));
         else ignoredSkipped = true;
-        const files = await outsideChanges(before, project ? store.git.doneOpsSince(live.task.workspaceId, watch.since) : [], join(this.deps.dataRoot, 'tmp'));
+        const files = await outsideChanges(before, project ? store.git.doneOpsSince(live.task.workspaceId, watch.since) : [], join(this.deps.dataRoot, 'tmp'), (opId) => {
+          const kept = revertedPatchFile(this.deps.dataRoot, opId);
+          return existsSync(kept) ? readFileSync(kept, 'utf8') : null;
+        });
         if (project && files.length > 0 && (watch.shared || this.projectBusy(live))) unclear = files;
         else touched.push(...files.map((f) => `${project ? '项目目录' : '这一步的工作目录'} ${f}`));
       }
@@ -2575,12 +2579,12 @@ export class RunSupervisor {
       this.background(this.readonlyDiff(live, live.worktree, live.readonlyBaseline).catch((error) => this.deps.log(`readonly diff ${live.run.id} failed: ${errorText(error)}`)));
       live.readonlyBaseline = undefined;
     }
+    // 断线、被中断的没报总数：按最后一次边跑边报的记，不然这一轮花的不算进任务的上限
+    if (evalOn('run_limits') && live.usageSoFar && !this.deps.store.runs.getUsage(live.run.id)) this.deps.store.runs.recordUsage(live.run.id, { ...live.usageSoFar, costUsd: live.usageSoFar.costUsd ?? null });
     if (live.lease) {
       this.pool.release(live.lease, tokensOf(this.deps.store.runs.getUsage(live.run.id)));
       live.lease = undefined;
     }
-    // 断线、被中断的没报总数：按最后一次边跑边报的记，不然这一轮花的不算进任务的上限
-    if (evalOn('run_limits') && live.usageSoFar && !this.deps.store.runs.getUsage(live.run.id)) this.deps.store.runs.recordUsage(live.run.id, { ...live.usageSoFar, costUsd: live.usageSoFar.costUsd ?? null });
     if (this.live.get(live.subtask.id) === live) this.live.delete(live.subtask.id);
     this.deps.onRunReleased?.(live.subtask.id);
     queueMicrotask(() => this.dequeue());
