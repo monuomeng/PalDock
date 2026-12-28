@@ -21,7 +21,7 @@ import { OldFiles } from './old-files.js';
 import { DiagnosticQueries } from './diagnostic-queries.js';
 import { GrantRepository } from './grant-repository.js';
 import { join } from 'node:path';
-import { CodedError, type BackupResult, type PersistentEvent, type RecoveryItem, type RecoveryReport, type RunEndCode, type StorePort } from '@paldock/contracts';
+import { CodedError, type BackupResult, type InterruptedExecutors, type PersistentEvent, type RecoveryItem, type RecoveryReport, type RunEndCode, type StorePort } from '@paldock/contracts';
 import { AgentRepository } from './agent-repository.js';
 import { AttentionQueries } from './attention.js';
 import { AuditLog } from './audit-log.js';
@@ -124,7 +124,7 @@ export interface Store extends StorePort {
   rolePrompts: RolePromptRepository;
   migration: MigrateResult;
   /** 中断所有未结束的工作（启动恢复、正常退出前）。 */
-  interruptActiveWork(reason: string, code?: RunEndCode): RecoveryReport;
+  interruptActiveWork(reason: string, code?: RunEndCode, executors?: InterruptedExecutors): RecoveryReport;
   recordRecovery(item: Omit<RecoveryItem, 'at'>): PersistentEvent;
   /** 能清的旧文件（P6-04）。在备份时不清，清的时候不备份。 */
   oldFiles: Pick<OldFiles, 'list' | 'remove'>;
@@ -217,7 +217,7 @@ export async function openStore(dataRoot: string | ':memory:', now: () => Date =
     userProfile: new UserProfileRepository(db, clock),
     rolePrompts: new RolePromptRepository(db, clock),
     migration,
-    interruptActiveWork: (reason, code) => interruptActiveWork(db, events, clock, reason, code),
+    interruptActiveWork: (reason, code, executors) => interruptActiveWork(db, events, clock, reason, code, executors),
     recordRecovery: ({ kind, targetId, outcome, detail }) =>
       events.append(targetId, { type: 'recovery.performed', payload: detail ? { kind, outcome, detail: detail.slice(0, 500) } : { kind, outcome } }),
     oldFiles: {

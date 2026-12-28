@@ -3,7 +3,7 @@ import type { Server, Socket } from 'node:net';
 import { hostname } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, OldRuns, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, lastSeen, OldRuns, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
 import { RestoreGuard } from './restore-guard.js';
 import {
   ClientFrame,
@@ -278,22 +278,21 @@ export class LocalService {
       // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍
       const personal = ensurePersonalSpace(store, dataRoot);
       // 启动时没有任何执行器连接：未结束的 Run 一律中断，由用户在「待我处理」里选择恢复、重新开始或放弃
-      const recoveryReport = store.interruptActiveWork('服务重启', 'service_restarted');
+      // 它们的执行器、执行器跑的命令可能还在写：同一步记成没核实，那几个目录先锁着，恢复程序核实完再说（P6-03）
+      const recoveryReport = store.interruptActiveWork('服务重启', 'service_restarted', lastSeen(lock.lastBeat));
       // 重启后只保留仍有效的任务授权：已结束任务的例外补一遍撤销
       store.grants.revokeEnded();
       const interruptedRuns = recoveryReport.interruptedRuns.length;
-      // 被打断的执行器、它跑的命令可能还在写：先把那几个目录锁上，恢复程序核实完再说（P6-03）
       let recovery: RecoveryService | undefined;
       const oldRuns = new OldRuns({
         store,
         publish: (events) => service.broadcast(events),
         log,
-        lastBeat: lock.lastBeat,
         ...options.oldRuns,
         waiting: (locked) => service.supervisor?.waitingFor(locked) ?? [],
         onReleased: (runId, resume) => void recovery?.resumeAfter(runId, resume),
       });
-      oldRuns.begin(recoveryReport.interruptedRuns.map((r) => r.id));
+      oldRuns.begin();
       const service = new LocalService(store, token, release, interruptedRuns, log, guard);
       const runtimes: Record<string, RuntimeAdapter> = options.runtimes ??
         (options.runtime
@@ -878,7 +877,8 @@ export class LocalService {
     // 退出时被中断的开工会那一轮不算失败：下次启动接着问（先停开工会再停执行器）
     this.kickoff.stop();
     // 托管的进程先停掉并核实（AU-14 规则 4），和结束执行器同时进行
-    await Promise.all([this.hosted.shutdown(), this.supervisor.stop()]);
+    const quitAt = Date.now();
+    const [, exited] = await Promise.all([this.hosted.shutdown(), this.supervisor.stop()]);
     // 项目记忆：队列先停（不再碰库），再关垫片，等手上那一步落完库（队列里没做的下次启动接着做）
     const memoryIdle = this.memory?.stop();
     // 巡检：不再排新的，等手上那一次查完落库（最多 10 秒），和记忆一起
@@ -888,7 +888,8 @@ export class LocalService {
     await this.integration.idle();
     // 改要求登记后还在算的三类差异（AU-10）：等它写完再关库
     await Promise.all(this.mentions?.diffsPending ?? []);
-    this.broadcast(this.store.interruptActiveWork('应用退出', 'app_quit').events);
+    // 没核实退了的执行器一起记下，下次打开先核实；正常退出的不自动接着做（他自己点「恢复」）
+    this.broadcast(this.store.interruptActiveWork('应用退出', 'app_quit', { ...lastSeen(quitAt), exited, resume: false }).events);
     for (const socket of this.sockets) socket.end();
     // 外部客户端不一定配合关连接：给一点时间收尾，然后强制断开
     const linger = setTimeout(() => {

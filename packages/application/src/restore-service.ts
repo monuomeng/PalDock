@@ -1,6 +1,7 @@
 import { OPEN_TODO_STATUSES, type MemoryAfterRestore, type PersistentEvent, type RestoreNotice, type RestoreRecord, type RestoreSummary, type StorePort } from '@paldock/contracts';
 import { dueFire, graphStep, INDEX_PAUSE, isIndexPause, memoryProjectOk, whenText } from '@paldock/domain';
 import { REPLAY_LOOKBACK } from './coordinator.js';
+import { lastSeen } from './old-runs.js';
 import { settleTask } from './transitions.js';
 
 /** 步骤停下来等他选的原因。 */
@@ -22,7 +23,9 @@ const KEPT_IDS = 50;
  * memory：记忆文件那边看到的；给了就把要对的项目记下，记忆进程起来以后由 MemoryService 对。
  */
 export function voidAfterRestore(store: StorePort, now: Date, lastRecordAt: string | null, from: string | null = null, seen: Pick<RestoreSummary, 'missingFiles' | 'altered' | 'brokenLinks' | 'oldCopy'> = {}, memory?: MemoryAfterRestore): RestoreRecord {
-  const blocked = store.interruptActiveWork(RESTORED, 'data_restored').blockedSubtasks;
+  // 那份里正跑着的，执行器这时也可能还在：起它的服务最晚到现在已经停了；它自己最后什么时候还在，这份数据说不出来
+  const { until } = lastSeen(now.getTime());
+  const blocked = store.interruptActiveWork(RESTORED, 'data_restored', { until, resume: false }).blockedSubtasks;
   // 上次没退干净的执行器锁着的目录照样锁着，停下以后不自动续做（P6-03）
   for (const { runId, lock } of store.runs.oldLocks()) store.runs.setOldLock(runId, { ...lock, resume: false });
   expireApprovals(store);

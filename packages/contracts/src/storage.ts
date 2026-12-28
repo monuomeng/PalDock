@@ -58,7 +58,8 @@ import type {
   TaskMessage,
   RunDetail,
   RunExitState,
-  OldRunLock,
+  InterruptedExecutors,
+  StoredOldRunLock,
   RunExitTree,
   LeftoverProcess,
   RunRecord,
@@ -442,9 +443,9 @@ export interface RunStorePort {
   setExitTree(runId: string, tree: RunExitTree): void;
   getExitTree(runId: string): RunExitTree | null;
   /** 上次的执行器还在、锁着目录（P6-03），和叫停时的快照放在同一列；null 是解开。 */
-  setOldLock(runId: string, lock: OldRunLock | null, reason?: string): PersistentEvent[];
+  setOldLock(runId: string, lock: StoredOldRunLock | null, reason?: string): PersistentEvent[];
   /** 还锁着的，启动时读一次。 */
-  oldLocks(): { runId: string; lock: OldRunLock }[];
+  oldLocks(): { runId: string; lock: StoredOldRunLock }[];
   /** 这一轮结束时随进程树被结束的进程（AU-14，runs.leftover）；没有的不记。 */
   setLeftover(runId: string, processes: LeftoverProcess[]): void;
   getLeftover(runId: string): LeftoverProcess[] | null;
@@ -790,7 +791,8 @@ export interface StorePort {
   rolePrompts: RolePromptStorePort;
   /** 多个写入合成一个事务（内层用 SAVEPOINT）。 */
   transaction<T>(fn: () => T): T;
-  interruptActiveWork(reason: string, code?: RunEndCode): RecoveryReport;
+  /** executors：对被打断的执行器知道什么。起过执行器、没核实退了的，和中断一起记成「还没核实」（oldLocks）。 */
+  interruptActiveWork(reason: string, code?: RunEndCode, executors?: InterruptedExecutors): RecoveryReport;
   /** 记一条重启恢复事件。 */
   recordRecovery(item: Omit<RecoveryItem, 'at'>): PersistentEvent;
 }

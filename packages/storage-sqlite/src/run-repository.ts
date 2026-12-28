@@ -22,7 +22,7 @@ import type {
   RunDetail,
   RunEndCode,
   RunLaunchFacts,
-  OldRunLock,
+  StoredOldRunLock,
   RunExitTree,
   LeftoverProcess,
   RunRecord,
@@ -286,9 +286,9 @@ export class RunRepository implements RunStorePort {
     return members && gaps ? { members, gaps } : null;
   }
 
-  setOldLock(runId: string, lock: OldRunLock | null, reason?: string): PersistentEvent[] {
+  setOldLock(runId: string, lock: StoredOldRunLock | null, reason?: string): PersistentEvent[] {
     const row = this.db.get<{ tree: string | null }>(SQL.getExitTree, runId);
-    const before = row?.tree ? (JSON.parse(row.tree) as { lock?: OldRunLock }).lock : undefined;
+    const before = row?.tree ? (JSON.parse(row.tree) as { lock?: StoredOldRunLock }).lock : undefined;
     if (lock) this.db.run(SQL.setOldLock, runId, JSON.stringify(lock));
     else this.db.run(SQL.dropOldLock, runId);
     // 还没核实完就不说；一核实就都没了的也不说
@@ -297,8 +297,8 @@ export class RunRepository implements RunStorePort {
     return [this.events.append(runId, { type: 'run.old_checked', payload: { state, ...(reason ? { reason: reason.slice(0, 500) } : {}) } })];
   }
 
-  oldLocks(): { runId: string; lock: OldRunLock }[] {
-    return this.db.all<{ runId: string; lock: string }>(SQL.oldLocks).map((r) => ({ runId: r.runId, lock: JSON.parse(r.lock) as OldRunLock }));
+  oldLocks(): { runId: string; lock: StoredOldRunLock }[] {
+    return this.db.all<{ runId: string; lock: string }>(SQL.oldLocks).map((r) => ({ runId: r.runId, lock: JSON.parse(r.lock) as StoredOldRunLock }));
   }
 
   setExitState(runId: string, state: 'exited' | 'unverified', reason?: string, tracked?: number): PersistentEvent[] {

@@ -1,5 +1,5 @@
 import { uptime } from 'node:os';
-import { CodedError, type OldRunLock, type OldRunView, type PersistentEvent, type RunExitTree, type RunRecord, type StorePort } from '@paldock/contracts';
+import { CodedError, type InterruptedExecutors, type OldRunLock, type OldRunView, type PersistentEvent, type RunExitTree, type RunRecord, type StorePort } from '@paldock/contracts';
 import { ancestorsOf, describe, findLeftBehind, isInsideReal, LOCK_BEAT_MS, withDescendants, workingDirs, type ProcessInfo } from '@paldock/platform';
 import { realProcessOps, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { runPolicy } from './project-policy.js';
@@ -21,8 +21,6 @@ export interface OldRunsDeps {
   log(message: string): void;
   /** 列进程、结束单个进程（测试替换）；缺省用 platform 的实现。 */
   processes?: ProcessOps;
-  /** 上一个服务最后一次说「还在」的时刻（毫秒）；不知道为 null。 */
-  lastBeat?: number | null;
   /** 解开以后：续做、推一下排着的。 */
   onReleased?: (runId: string, resume: boolean) => void;
   /** 在排队、等这一把锁的（哪个任务、任务或步骤的名字）。 */
@@ -46,6 +44,10 @@ const BEAT_SLACK_MS = 30_000;
  */
 const ROOT_SLACK_MS = LOCK_BEAT_MS + 2_000;
 
+/** 上一个服务最后一次说「还在」是什么时候（毫秒，不知道为 null）：被打断的执行器最晚活到什么时候按它算，和中断一起记下。 */
+export const lastSeen = (beat: number | null): Required<Pick<InterruptedExecutors, 'until' | 'rootSeenAt'>> =>
+  beat === null ? { until: null, rootSeenAt: null } : { until: new Date(beat + BEAT_SLACK_MS).toISOString(), rootSeenAt: new Date(beat + ROOT_SLACK_MS).toISOString() };
+
 const shown = ({ known: _, ...lock }: OldRunLock): string => JSON.stringify(lock);
 
 /** 锁着目录的原因，排队、提卡片时照着说。 */
@@ -59,7 +61,7 @@ export const oldRunText = (lock: OldRunLock): string => {
  * 上次没有正常退出时，被打断的执行器、它跑的命令可能还在写（P6-03；2026-12-24 Willem 定：确认不了就不续做，
  * 别的写入任务也不接手那个目录，认不出是谁的进程不自动结束）。
  *
- * 启动时先把每个被打断、会写东西的运行的目录锁上，再列进程核实：都没了就解开；还在、说不清就一直锁着，
+ * 中断写进库的同一步就把每个被打断的运行记成没核实（interruptActiveWork），启动时照着锁上，再列进程核实：都没了就解开；还在、说不清就一直锁着，
  * 每隔一会儿再看，它自己结束了就解开。锁记在库里，再重启也还在。这里从不自动结束进程，只有他点了才做。
  *
  * 只读的（开工会、答复轮、只读的对话）也核实，没退干净它那一步不接着跑；它不写东西，不锁目录。
@@ -85,17 +87,18 @@ export class OldRuns {
     this.windows = deps.windows ?? process.platform === 'win32';
   }
 
-  /** 服务打开库以后马上调（同步）：上次留下的锁读回来，这次被打断的先锁上，核实完再说。 */
-  begin(interrupted: readonly string[]): void {
+  /**
+   * 服务中断完上次没做完的以后马上调（同步）：库里记着没核实的都先锁上，核实完再说。只看库里的，不管是这次还是以前中断的。
+   * 还没看过会不会写的，这时看。
+   */
+  begin(): void {
     const { store } = this.deps;
-    for (const { runId, lock } of store.runs.oldLocks()) this.locks.set(runId, { ...lock, state: 'checking' });
-    const beat = this.deps.lastBeat ?? null;
-    const until = beat === null ? null : new Date(beat + BEAT_SLACK_MS).toISOString();
-    const rootSeenAt = beat === null ? null : new Date(beat + ROOT_SLACK_MS).toISOString();
-    for (const runId of interrupted) {
+    for (const { runId, lock } of store.runs.oldLocks()) {
       const run = store.runs.getRun(runId);
-      const place = run && this.placeOf(run);
-      if (place) this.lock(runId, { ...place, stopped: false, resume: true, until, rootSeenAt });
+      const writes = lock.writes ?? (run && this.placeOf(run)?.writes) ?? true;
+      const checked: OldRunLock = { ...lock, writes, state: 'checking' };
+      this.locks.set(runId, checked);
+      if (lock.writes === null) store.runs.setOldLock(runId, checked);
     }
   }
 

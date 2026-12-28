@@ -234,6 +234,14 @@ export interface OldRunLock {
   /** 核实不了的原因（列不出进程）；能列出来的为 null。 */
   why: string | null;
 }
+/** 库里存着的：writes 为 null 是刚中断、还没看它会不会写，启动时补上。 */
+export type StoredOldRunLock = Omit<OldRunLock, 'writes'> & { writes: boolean | null };
+
+/** 中断的那一刻，对这些执行器知道什么；和中断写在同一个事务里（P6-03）。缺省都是不知道。 */
+export interface InterruptedExecutors extends Partial<Pick<OldRunLock, 'until' | 'rootSeenAt' | 'resume'>> {
+  /** 已经核实整棵进程树都退了的 Run：不用记。漏报的只是下次启动多核实一遍。 */
+  exited?: readonly string[];
+}
 
 /** 「待我处理」和任务页上的一条：哪一步的执行器还在、锁着哪个目录、谁在等。 */
 export interface OldRunView extends Pick<OldRunLock, 'writes' | 'stopped' | 'resume'> {
