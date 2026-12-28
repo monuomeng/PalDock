@@ -3,7 +3,7 @@ import type { Server, Socket } from 'node:net';
 import { hostname } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, evalGroups, OldRuns, setEvalGroups, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
+import { AgentService, ApprovalConversation, ensurePersonalSpace, evalGroups, lastSeen, OldRuns, setEvalGroups, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
 import { RestoreGuard } from './restore-guard.js';
 import {
   ClientFrame,
@@ -31,7 +31,7 @@ import { acquireDataLock, LOCK_BEAT_MS, AwakeClock, listenIpc, MemoryHost, nodeR
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, memoryAfterRestore, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults, type Store } from '@paldock/storage-sqlite';
+import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, memoryAfterRestore, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults, unopenedRestoreOps, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -263,42 +263,51 @@ export class LocalService {
         log(`repaired: ${repair.kind} ${repair.stamp}`);
       }
       // 换进来以后上次没打开的，这次打开了，卡片上照样写从哪一份来的
-      const swappedFrom = unopenedRestoreAt(dataRoot);
-      const faults = unopenedRestoreFaults(dataRoot);
+      const swap = { ops: unopenedRestoreOps(dataRoot), from: unopenedRestoreAt(dataRoot), faults: unopenedRestoreFaults(dataRoot) };
       const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, computer: hostname(), desktopSettings: options.desktopSettingsPath });
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
       const guard = options.restoreGuardPath ? new RestoreGuard(store, options.restoreGuardPath, dataRoot, log) : undefined;
       // 换成了另一份数据（P6-02）：先把旧的都作废，下面照常的恢复就没有东西可以接着做、补发
       const replaced = guard?.begin(options.oldCopy) ?? options.oldCopy === true;
-      const restored = replaced || restore !== undefined;
+      // 明着恢复的看换文件时留下的记录：记录还在、库里没记着作废过的，一定作废；记着的，这次只是记录没删掉（独立审查 2026-12-27 P6-2）
+      const unhandled = swap.ops.length > 0 && !store.restores.voided(swap.ops);
+      const lastRecordAt = store.restores.lastRecordAt();
+      const restored = replaced || (unhandled && lastRecordAt !== null);
       if (restored) {
-        const lastRecordAt = store.restores.lastRecordAt();
         const memory = memoryAfterRestore(dataRoot);
-        const voidAll = () => void voidAfterRestore(store, new Date(), lastRecordAt, swappedFrom, { missingFiles: store.restores.missingFiles(dataRoot), ...faults, ...(options.oldCopy && !swappedFrom ? { oldCopy: true } : {}) }, memory);
-        if (guard) guard.finish(voidAll);
+        const { from, faults } = unhandled ? swap : { from: null, faults: {} };
+        let voided = false;
+        const voidAll = () => {
+          voidAfterRestore(store, new Date(), lastRecordAt, from, { missingFiles: store.restores.missingFiles(dataRoot), ...faults, ...(options.oldCopy && !from ? { oldCopy: true } : {}) }, memory);
+          store.restores.noteVoided(swap.ops);
+          voided = true;
+        };
+        if (guard) guard.finish(voidAll, unhandled);
         else store.transaction(voidAll);
-        log('data was replaced by another copy: old work voided');
+        if (voided) log('data was replaced by another copy: old work voided');
+      } else if (unhandled) {
+        // 换进来的没打开、改成从头开始的：新库是空的，没有要作废的；记录删不掉的话，以后也不能算到它头上
+        store.restores.noteVoided(swap.ops);
       }
       // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍
       const personal = ensurePersonalSpace(store, dataRoot);
       // 启动时没有任何执行器连接：未结束的 Run 一律中断，由用户在「待我处理」里选择恢复、重新开始或放弃
-      const recoveryReport = store.interruptActiveWork('服务重启', 'service_restarted');
+      // 它们的执行器、执行器跑的命令可能还在写：同一步记成没核实，那几个目录先锁着，恢复程序核实完再说（P6-03）
+      const recoveryReport = store.interruptActiveWork('服务重启', 'service_restarted', lastSeen(lock.lastBeat));
       // 重启后只保留仍有效的任务授权：已结束任务的例外补一遍撤销
       store.grants.revokeEnded();
       const interruptedRuns = recoveryReport.interruptedRuns.length;
-      // 被打断的执行器、它跑的命令可能还在写：先把那几个目录锁上，恢复程序核实完再说（P6-03）
       let recovery: RecoveryService | undefined;
       const oldRuns = new OldRuns({
         store,
         publish: (events) => service.broadcast(events),
         log,
-        lastBeat: lock.lastBeat,
         ...options.oldRuns,
         waiting: (locked) => service.supervisor?.waitingFor(locked) ?? [],
         onReleased: (runId, resume) => void recovery?.resumeAfter(runId, resume),
       });
-      oldRuns.begin(recoveryReport.interruptedRuns.map((r) => r.id));
+      oldRuns.begin();
       const service = new LocalService(store, token, release, interruptedRuns, log, guard);
       const runtimes: Record<string, RuntimeAdapter> = options.runtimes ??
         (options.runtime
@@ -416,7 +425,7 @@ export class LocalService {
       const limits = options.limits ? { limits: options.limits } : {};
       const integration = new IntegrationService({ store, supervisor: service.supervisor, dataRoot, publish, log, oldRuns, ...limits });
       service.integration = integration;
-      const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log });
+      const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log, showCurrent: (planId, sessionId) => service.channels.showPlan(planId, sessionId) });
       // 个人待办和提醒（P5 第一片）：宿主先认的说法、到点提醒
       service.todos = new TodoService({
         store,
@@ -885,7 +894,8 @@ export class LocalService {
     // 退出时被中断的开工会那一轮不算失败：下次启动接着问（先停开工会再停执行器）
     this.kickoff.stop();
     // 托管的进程先停掉并核实（AU-14 规则 4），和结束执行器同时进行
-    await Promise.all([this.hosted.shutdown(), this.supervisor.stop()]);
+    const quitAt = Date.now();
+    const [, exited] = await Promise.all([this.hosted.shutdown(), this.supervisor.stop()]);
     // 项目记忆：队列先停（不再碰库），再关垫片，等手上那一步落完库（队列里没做的下次启动接着做）
     const memoryIdle = this.memory?.stop();
     // 巡检：不再排新的，等手上那一次查完落库（最多 10 秒），和记忆一起
@@ -895,7 +905,8 @@ export class LocalService {
     await this.integration.idle();
     // 改要求登记后还在算的三类差异（AU-10）：等它写完再关库
     await Promise.all(this.mentions?.diffsPending ?? []);
-    this.broadcast(this.store.interruptActiveWork('应用退出', 'app_quit').events);
+    // 没核实退了的执行器一起记下，下次打开先核实；正常退出的不自动接着做（他自己点「恢复」）
+    this.broadcast(this.store.interruptActiveWork('应用退出', 'app_quit', { ...lastSeen(quitAt), exited, resume: false }).events);
     for (const socket of this.sockets) socket.end();
     // 外部客户端不一定配合关连接：给一点时间收尾，然后强制断开
     const linger = setTimeout(() => {

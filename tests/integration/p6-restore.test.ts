@@ -3,7 +3,8 @@
  * 同一份数据走三遍：没换过时该跑的照常跑、该发的照常发；换回备份以后一样都不自动做；之后正常重启也还是不做，他点了才动。
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +14,7 @@ import { clearPersonalData, exportPersonalData, restoreNotice, voidAfterRestore 
 import { LocalService, type ServiceOptions } from '@paldock/local-service';
 import { IpcClient, createIpcPath, createToken } from '@paldock/platform';
 import { INDEX_PAUSE } from '@paldock/domain';
-import { Database, migrate, MIGRATIONS, openStore, restoreBackup, unopenedRestoreAt, type Store } from '@paldock/storage-sqlite';
+import { Database, migrate, MIGRATIONS, openStore, restoreBackup, unopenedRestoreAt, unopenedRestoreOps, type Store } from '@paldock/storage-sqlite';
 import { RestoreGuard } from '../../apps/local-service/src/restore-guard.js';
 import { beforeRestore } from '../../packages/application/src/restore-cutoff.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -646,8 +647,9 @@ describe('从备份恢复以后', () => {
     expect(guard.begin()).toBe(true);
     guard.finish(() => {
       voidAfterRestore(store, new Date(), store.restores.lastRecordAt(), swappedFrom);
+      store.restores.noteVoided(unopenedRestoreOps(dataRoot));
       cut('正在作废、还没提交');
-    });
+    }, true);
     cut('作废完了、服务还没起来');
     store.close();
     // 库和产物，换下来、换进来
@@ -710,6 +712,197 @@ describe('从备份恢复以后', () => {
     await quit();
     await start({ openedBefore: true });
     expect(await call('restore.notice', {})).toBeNull();
+  });
+});
+
+/**
+ * 独立审查 2026-12-27 P6-2：备份是在同一次启动里做的，外面的编号认不出换过。断在换完文件、还没作废的时候，
+ * 下次普通启动只认编号，就把旧的都接着做了。换过没有看换文件时留下的记录，作废过没有看库里记的编号。
+ */
+describe('明着恢复的一定作废，只作废一次', () => {
+  const NAME = 'manual-2026-12-22T02-00-00-000Z';
+  const STAMP = '2026-12-23T10-00-00-000Z';
+  const record = () => join(dataRoot, 'restore-unopened.json');
+  let ids: Seeded;
+
+  /** 欠着一堆事的那份备份，编号和现在的一样。 */
+  beforeEach(async () => {
+    await bindFeishu();
+    await start();
+    await quit();
+    ids = await seed();
+    mkdirSync(join(dataRoot, 'backups', NAME), { recursive: true });
+    copyFileSync(db(), join(dataRoot, 'backups', NAME, 'paldock.db'));
+  });
+
+  type Hook = (op: 'rename' | 'rm', path: string) => void;
+  /** 改名、删文件之前先看一眼；抛错就是没做成。 */
+  async function watching<T>(hook: Hook, work: () => Promise<T>): Promise<T> {
+    const real = { rename: fs.renameSync, rm: fs.rmSync };
+    const spies = [
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => (hook('rename', String(to)), real.rename(from, to))),
+      vi.spyOn(fs, 'rmSync').mockImplementation((path, options) => (hook('rm', String(path)), real.rm(path, options))),
+    ];
+    syncBuiltinESMExports();
+    try {
+      return await work();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  }
+  /** 那份记录被别的程序占着，删不掉。 */
+  const heldRecord = <T>(work: () => Promise<T>) =>
+    watching((op, path) => {
+      if (op === 'rm' && path === record()) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${path}'`), { code: 'EBUSY' });
+    }, work);
+
+  const openOps = () => withStore((s) => s.tasks.listWorkspaces().flatMap((w) => s.git.openOps(w.id).map((o) => o.id)));
+  /** 恢复以后才提出来的一张 Git 卡片：不能跟着作废。 */
+  const newCard = () =>
+    withStore((s) => {
+      const head = git('rev-parse', 'HEAD');
+      return s.git.proposeOp({ workspaceId: s.tasks.getTask(ids.taskId)!.workspaceId, sessionId: ids.sessionId, runId: null, request: { kind: 'merge', source: 'later', target: 'main', sourceSha: head, targetSha: head, commits: [], totalCommits: 1, fastForward: true } }).record.id;
+    });
+  /** 起一次、等一会儿、退出：旧的一样都没自己起来，说明卡是哪一张。 */
+  async function calmStart(more: Partial<ServiceOptions> = {}): Promise<number> {
+    await start(more);
+    // 恢复程序跑完、外发扫过几轮
+    await pause(400);
+    quiet();
+    const notice = await call('restore.notice', {});
+    await quit();
+    return notice?.seq ?? 0;
+  }
+  /** 从现在盘上的样子连着起两次，中间提一张新卡片：旧的作废一次，新的不动。 */
+  async function voidedOnce(at: string): Promise<void> {
+    const first = await calmStart();
+    expect(first, at).toBeGreaterThan(0);
+    expect(await openOps(), at).toEqual([]);
+    const later = await newCard();
+    expect(await calmStart(), at).toBe(first);
+    expect(await openOps(), at).toEqual([later]);
+    await withStore((s) => {
+      expect(s.restores.list().map((r) => r.summary.from), at).toEqual(['2026-12-22T02:00:00.000Z']);
+      expect(s.db.all(`SELECT 1 FROM approvals WHERE status = 'pending'`), at).toEqual([]);
+      expect(s.db.all(`SELECT 1 FROM outbox WHERE status = 'pending'`), at).toEqual([]);
+    });
+  }
+
+  it('换完文件就断了，再正常打开：照样作废', async () => {
+    await restoreBackup(dataRoot, { backup: NAME, stamp: STAMP });
+    await voidedOnce('换完就断');
+    expect(existsSync(record())).toBe(false);
+  });
+
+  it('不记外面编号的也一样', async () => {
+    await restoreBackup(dataRoot, { backup: NAME, stamp: STAMP });
+    expect(await calmStart({ restoreGuardPath: undefined } as unknown as Partial<ServiceOptions>)).toBeGreaterThan(0);
+    expect(await openOps()).toEqual([]);
+  });
+
+  it('断在哪一步（写外面的编号、作废提交了、记录还没删），之后连着起两次：都只作废一次', { timeout: 60_000 }, async () => {
+    const cuts: { at: string; dir: string }[] = [];
+    const cut = (at: string) => {
+      const dir = join(root, 'cuts', String(cuts.length));
+      for (const part of ['data', 'user']) cpSync(join(root, part), join(dir, part), { recursive: true, preserveTimestamps: true, filter: (from) => !/(paldock\.(lock|db-shm)|\.sock)$/.test(from) });
+      cuts.push({ at, dir });
+    };
+    await watching(
+      (op, path) => {
+        if (op === 'rename' && path === guardPath) cut(`第 ${cuts.length + 1} 次写外面的编号之前`);
+        if (op === 'rm' && path === record()) cut('删记录之前');
+      },
+      () => start({ restore: { backup: NAME, stamp: STAMP } }),
+    );
+    await quit();
+    // 认成没换过、换新编号写两次；作废前后各一次；最后删记录
+    expect(cuts.map((c) => c.at)).toEqual([...[1, 2, 3, 4].map((n) => `第 ${n} 次写外面的编号之前`), '删记录之前']);
+    for (const { at, dir } of cuts) {
+      for (const part of ['data', 'user']) {
+        rmSync(join(root, part), { recursive: true, force: true });
+        cpSync(join(dir, part), join(root, part), { recursive: true, preserveTimestamps: true });
+      }
+      await voidedOnce(at);
+    }
+  });
+
+  it('换进来以后第一次没打开（从头查的时候断了），再正常打开：照样作废', async () => {
+    let checks = 0;
+    const onChecking = () => {
+      if (++checks === 2) throw new Error('断在这里');
+    };
+    await expect(start({ restore: { backup: NAME, stamp: STAMP }, check: true, onChecking })).rejects.toThrow('断在这里');
+    expect(existsSync(record())).toBe(true);
+    await voidedOnce('检查时断');
+  });
+
+  it('换进来以后第一次没打开（升级失败），后来能打开了：照样作废', async () => {
+    const copy = new DatabaseSync(join(dataRoot, 'backups', NAME, 'paldock.db'));
+    const applied = copy.prepare('SELECT * FROM schema_migrations WHERE version >= 73').all() as { version: number; name: string; applied_at: string }[];
+    copy.exec('DELETE FROM schema_migrations WHERE version >= 73');
+    copy.close();
+    await expect(start({ restore: { backup: NAME, stamp: STAMP } })).rejects.toThrow('升级数据没成功');
+    const fixed = new DatabaseSync(db());
+    for (const m of applied) fixed.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(m.version, m.name, m.applied_at);
+    fixed.close();
+    await voidedOnce('升级失败');
+  });
+
+  it('记录删不掉：之后再起几次都不再作废，新做的事不动；能删了就删掉', async () => {
+    await heldRecord(async () => {
+      const first = await calmStart({ restore: { backup: NAME, stamp: STAMP } });
+      expect(first).toBeGreaterThan(0);
+      const later = await newCard();
+      for (const round of [1, 2]) {
+        expect(await calmStart(), `第 ${round} 次`).toBe(first);
+        expect(await openOps()).toEqual([later]);
+        expect(existsSync(record())).toBe(true);
+      }
+    });
+    await calmStart();
+    expect(existsSync(record())).toBe(false);
+  });
+
+  it('记录读不懂、也删不掉：当成换过，作废一次，之后不再作废', async () => {
+    await restoreBackup(dataRoot, { backup: NAME, stamp: STAMP });
+    writeFileSync(record(), '{ 半份');
+    await heldRecord(async () => {
+      const first = await calmStart();
+      expect(first).toBeGreaterThan(0);
+      const later = await newCard();
+      expect(await calmStart()).toBe(first);
+      expect(await openOps()).toEqual([later]);
+    });
+  });
+
+  it('上一次作废完、外面的编号还没收尾就断了，接着恢复那时做的一份：编号对得上也照样作废', async () => {
+    let saves = 0;
+    await watching(
+      (op, path) => {
+        // 认成没换过写两次，作废之前一次，作废之后这一次
+        if (op === 'rename' && path === guardPath && ++saves === 4) throw new Error('断在这里');
+      },
+      () => expect(start({ restore: { backup: NAME, stamp: STAMP } })).rejects.toThrow('断在这里'),
+    );
+    expect(await openOps()).toEqual([]);
+    await newCard();
+    const again = 'manual-2026-12-23T10-30-00-000Z';
+    mkdirSync(join(dataRoot, 'backups', again));
+    copyFileSync(db(), join(dataRoot, 'backups', again, 'paldock.db'));
+    await calmStart({ restore: { backup: again, stamp: '2026-12-23T11-00-00-000Z' } });
+    expect(await openOps()).toEqual([]);
+    await withStore((s) => expect(s.restores.list()).toHaveLength(2));
+  });
+
+  it('换进来的打不开、改成在这里从头开始：新库没有要作废的，记录删不掉也不动以后新做的', async () => {
+    await restoreBackup(dataRoot, { backup: NAME, stamp: STAMP });
+    writeFileSync(db(), 'not a database, just some text that is long enough'.repeat(200));
+    for (const f of ['paldock.db-wal', 'paldock.db-shm']) rmSync(join(dataRoot, f), { force: true });
+    await heldRecord(async () => {
+      expect(await calmStart({ openedBefore: true, repair: { kind: 'start_over', stamp: '2026-12-23T12-00-00Z', seen: 'damaged' } })).toBe(0);
+      expect(await calmStart({ openedBefore: true })).toBe(0);
+    });
   });
 });
 

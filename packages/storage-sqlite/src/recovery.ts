@@ -1,4 +1,4 @@
-import type { InterruptedRun, RecoveryReport, RunEndCode, RunStatus, SubtaskStatus, TaskStatus } from '@paldock/contracts';
+import type { InterruptedExecutors, InterruptedRun, RecoveryReport, RunEndCode, RunStatus, StoredOldRunLock, SubtaskStatus, TaskStatus } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
@@ -15,6 +15,13 @@ const IN_PROGRESS = `status IN ('queued', 'running')`;
 
 const SQL = {
   activeRuns: `SELECT id, subtask_id AS subtaskId, status, native_thread_id AS nativeThreadId FROM runs WHERE ${ACTIVE}`,
+  // 起过执行器的（记了进程号，或者记下了启动时的样子）；目录是它启动时的那个。原来就锁着的不动
+  holdDirs: `
+    UPDATE runs SET exit_tree = json_set(coalesce(exit_tree, '{}'), '$.lock', json_set(?1, '$.dir', coalesce(
+             (SELECT cwd FROM run_launches WHERE run_id = runs.id),
+             (SELECT coalesce(s.worktree_path, w.root_path) FROM subtasks s JOIN tasks t ON t.id = s.task_id JOIN workspaces w ON w.id = t.workspace_id WHERE s.id = runs.subtask_id))))
+     WHERE ${ACTIVE} AND id NOT IN (SELECT value FROM json_each(?2)) AND exit_tree -> '$.lock' IS NULL
+       AND (pid IS NOT NULL OR EXISTS (SELECT 1 FROM run_launches WHERE run_id = runs.id))`,
   markRunsInterrupted: `
     UPDATE runs SET status = 'interrupted', version = version + 1, failure_reason = ?, end_code = ?
      WHERE ${ACTIVE}`,
@@ -45,16 +52,21 @@ const SQL = {
 
 /**
  * 服务启动时（此时没有任何执行器连接、排队也只在内存里）和正常退出前运行，同一事务：
+ * - 它们的执行器没核实退了没有的，记下来（哪个目录、最晚活到什么时候），下次启动核实完之前那个目录不给别人写。
+ *   和置为 interrupted 是同一步：断在中间，下次就再也没人知道该核实它们（独立审查 2026-12-27 P6-1）；
  * - 未结束的 Run 置为 interrupted，挂起的审批置为 cancelled（执行器侧请求已失效，恢复后会重新请求）；
  *   批准了还在等结果的审批记「执行器没有回报」（AU-06，结果收不到了）；
  * - 执行中或还在排队的子任务和任务一律置为 blocked，出现在「待我处理」里，由用户选择恢复、重新开始或放弃；
  * - 处理中的入站事件放回队列重做；发送中的出站消息记为 unknown，不重发。
  * 外部副作用是否已发生在这里无法判定，交给后续核实。
  */
-export function interruptActiveWork(db: Database, events: EventLog, clock: Clock, reason: string, code: RunEndCode = 'service_restarted'): RecoveryReport {
+export function interruptActiveWork(db: Database, events: EventLog, clock: Clock, reason: string, code: RunEndCode = 'service_restarted', executors: InterruptedExecutors = {}): RecoveryReport {
   return db.transaction(() => {
     const at = clock.iso();
     const active = db.all<InterruptedRun & { status: RunStatus }>(SQL.activeRuns);
+    const { exited = [], until = null, rootSeenAt = null, resume = true } = executors;
+    const unchecked: Omit<StoredOldRunLock, 'dir'> = { state: 'checking', writes: null, stopped: false, since: at, until, resume, processes: [], known: [], rootSeenAt, why: null };
+    db.run(SQL.holdDirs, JSON.stringify(unchecked), JSON.stringify(exited));
     db.run(SQL.markRunsInterrupted, reason, code);
     // 被中断的 Run 占着的角色会话放回空闲（续做时优先回到原来的原生会话）
     db.run(`UPDATE role_sessions SET status = 'idle' WHERE status = 'busy'`);

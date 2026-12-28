@@ -7,9 +7,10 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IntegrationService, McpGateway, PlanConfirmIntent, PlanService, preflightReply, ReviewGate, RunSupervisor, TaskGraphScheduler, TaskService, type AnswerVerdict } from '@paldock/application';
-import { CodedError, type PersistentEvent, type RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type SubtaskRecord } from '@paldock/contracts';
+import { CodedError, type PersistentEvent, type RunStartRequest, type RuntimeAdapter, type RuntimeEvent, type ConversationRecord, type SubtaskRecord } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { answerOrder } from '../../packages/application/src/answer-order.js';
 import { expectSendableEvents } from './sendable-events.js';
 import { reportGoalMet } from './fake-handoff.js';
 
@@ -602,5 +603,126 @@ describe('AU-00：开工预检', () => {
     expect(say('after')).toMatchObject({ handled: true });
     await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '说得清在后面');
     (await started('a')).succeed();
+  });
+
+  /** 独立审查 2026-12-27 P6-3：以前只和「提出计划」的时刻比，确认的却是现在这一版。 */
+  describe('计划后来又改过：说得清回的是现在这一版才算', () => {
+    const SECOND = 1_000;
+    const shown: string[] = [];
+    let sessionId: string;
+    let intent: PlanConfirmIntent;
+    const setupIntent = async () => {
+      await setup();
+      shown.length = 0;
+      store.tasks.setRemoteApprovalLevel(workspaceId, store.tasks.getWorkspace(workspaceId)!.version, 'L2');
+      sessionId = store.runs.getRun(proposerRunId)!.sessionId!;
+      intent = new PlanConfirmIntent({ store, plans: () => plans, publish: () => {}, log: (m) => logs.push(m), showCurrent: (id) => shown.push(id) > 0 });
+    };
+    /** 一分钟以前提的计划。 */
+    const proposedBefore = async (goal = '写 a.txt') => {
+      const { id } = await propose([{ key: 'a', goal }]);
+      store.db.run('UPDATE plans SET created_at = ? WHERE id = ?', new Date(Date.now() - 60 * SECOND).toISOString(), id);
+      return store.plans.getPlan(id)!;
+    };
+    const edit = (planId: string) => plans.editNode(planId, version(planId), { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+    /** 手机上说的一句：ago 秒以前发的，引用了 / 编号在这份计划的卡片后面。 */
+    const say = (text: string, ago: number, how: { planId?: string; provider?: 'feishu' | 'telegram' } = {}) => {
+      const sentAt = new Date(Date.now() - ago * SECOND);
+      const { planId, provider = 'feishu' } = how;
+      const cards = { channels: { subjectOfMessage: () => (planId ? `plan:${planId}` : undefined) }, outbox: { messageRef: () => (planId ? '50' : undefined) } };
+      const order = answerOrder(cards as never, { conversation: { id: 'c', provider } as ConversationRecord, sentAt: sentAt.toISOString(), ...(provider === 'telegram' ? { messageId: '51' } : planId ? { replyTo: '50' } : {}) });
+      return intent.intercept(sessionId, text, null, provider, sentAt, order);
+    };
+    const last = () => store.db.get<{ body: string }>(`SELECT body FROM messages ORDER BY id DESC LIMIT 1`)?.body ?? '';
+    const replies = () => store.db.get<{ n: number }>(`SELECT count(*) AS n FROM messages`)!.n;
+    const untouched = async (planId: string) => {
+      await new Promise((r) => setImmediate(r));
+      expect(store.plans.getPlan(planId)!.status).toBe('proposed');
+      expect(runs).toEqual([]);
+    };
+
+    it.each([
+      ['只有时间', false, 'feishu'],
+      ['引用了旧卡片', true, 'feishu'],
+      ['编号在旧卡片后面', true, 'telegram'],
+    ] as const)('改之前发的「可以」（%s）：什么都不开始，回一句、换上现在这一版的卡片；改过以后再说的才确认', async (_what, card, provider) => {
+      await setupIntent();
+      const plan = await proposedBefore();
+      edit(plan.id);
+      const before = replies();
+      expect(say('可以', 10, { provider, ...(card ? { planId: plan.id } : {}) })).toEqual({ handled: true, note: '宿主：这句以后计划又改过，不算回答' });
+      expect(replies()).toBe(before + 1);
+      expect(last()).toMatch(/的计划在你说「可以」以后又改过，没有当成对现在这一版的回答，什么都没开始。计划卡片已经换成现在这一版/);
+      expect(shown).toEqual([plan.id]);
+      await untouched(plan.id);
+      // 刚改完就发的，两边的钟只准到一两秒
+      expect(say('可以', 0, { provider, ...(card ? { planId: plan.id } : {}) })).toMatchObject({ handled: true, note: expect.stringContaining('分不清') });
+      await untouched(plan.id);
+      expect(say('可以', -10, { provider, ...(card ? { planId: plan.id } : {}) })).toEqual({ handled: true, note: '宿主：文字确认计划' });
+      await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '改过以后说的');
+      const run = await started('a');
+      expect(run.runtime).toBe('codex');
+      run.succeed();
+    });
+
+    it('没有手机卡片可看的：请他到电脑上看；正好有别的问题在等也不交给别处', async () => {
+      await setupIntent();
+      const plan = await proposedBefore();
+      edit(plan.id);
+      intent = new PlanConfirmIntent({ store, plans: () => plans, publish: () => {}, log: (m) => logs.push(m) });
+      vi.spyOn(store.questions, 'openOf').mockReturnValue({ id: 'q', createdAt: new Date(Date.now() - 30 * SECOND).toISOString() } as never);
+      expect(say('可以', 10)).toMatchObject({ handled: true });
+      expect(last()).toContain('在电脑上看过现在这一版以后再说一次');
+      await untouched(plan.id);
+    });
+
+    it('只是排定、撤回自动确认：内容没改，之前发的照样算', async () => {
+      await setupIntent();
+      const plan = await proposedBefore();
+      store.plans.setAutoConfirm(plan.id, version(plan.id), new Date(Date.now() + 3_600 * SECOND).toISOString());
+      store.plans.setAutoConfirm(plan.id, version(plan.id), null);
+      expect(say('可以', 10)).toMatchObject({ note: '宿主：文字确认计划' });
+      await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '确认');
+      (await started('a')).succeed();
+    });
+
+    it('核对完、确认做到一半时又改了：确认落空，什么都不开始', async () => {
+      await setupIntent();
+      untrackedTree();
+      const plan = await proposedBefore('运行 tools/tree.cjs');
+      commitAll('提交 tree');
+      // 确认前要重新预检（读 git），这时候改
+      expect(say('可以', 10)).toMatchObject({ note: '宿主：文字确认计划' });
+      edit(plan.id);
+      await until(last, (body) => /没能确认/.test(body), '确认落空');
+      await untouched(plan.id);
+    });
+
+    it('回答开工预检的四种说法一样：改之前发的不算，也不当成放弃', async () => {
+      await setupIntent();
+      untrackedTree();
+      const plan = await proposedBefore('运行 tools/tree.cjs');
+      edit(plan.id);
+      const preflight = store.plans.preflight(plan.id);
+      for (const text of ['照常开工', '改用共享当前分支', '重新检查', '放弃']) {
+        expect(say(text, 10, { planId: plan.id }), text).toMatchObject({ handled: true, note: '宿主：这句以后计划又改过，不算回答' });
+        await untouched(plan.id);
+      }
+      expect(store.plans.preflight(plan.id)).toEqual(preflight);
+      expect(say('放弃', -10, { planId: plan.id })).toMatchObject({ note: '宿主：开工预检后放弃计划' });
+      expect(store.plans.getPlan(plan.id)!.status).toBe('rejected');
+    });
+
+    it('卡片发出以后又重新查过：「照常开工」是对上一次结果说的，不算', async () => {
+      await setupIntent();
+      untrackedTree();
+      const plan = await proposedBefore('运行 tools/tree.cjs');
+      store.db.run('UPDATE plans SET escalated_at = ? WHERE id = ?', new Date(Date.now() - 50 * SECOND).toISOString(), plan.id);
+      expect(say('照常开工', 10, { planId: plan.id })).toMatchObject({ note: '宿主：这句以后计划又改过，不算回答' });
+      await untouched(plan.id);
+      expect(say('照常开工', -10, { planId: plan.id })).toMatchObject({ note: '宿主：文字确认计划' });
+      await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '照常开工');
+      (await started('a')).succeed();
+    });
   });
 });

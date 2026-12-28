@@ -1,4 +1,4 @@
-import type { StorePort } from '@paldock/contracts';
+import type { PlanRecord, StorePort } from '@paldock/contracts';
 import { canConfirmPlanRemotely, momentText, taskMachine, withLate } from '@paldock/domain';
 import { planSubject, questionSubject, SAY_AGAIN, type AnswerOrder } from './answer-order.js';
 import type { PlanService, PreflightAction } from './plan-service.js';
@@ -43,6 +43,8 @@ export interface PlanConfirmDeps {
   publish(events: ReturnType<StorePort['messages']['append']>['events']): void;
   log(message: string): void;
   now?: () => Date;
+  /** 他说的是改之前的那一版：手机上的卡片换成现在这一版（按钮带现在的版本号）。返回那边有没有卡片可看。 */
+  showCurrent?: (planId: string, sessionId: string) => boolean;
 }
 
 type Handled = { handled: false } | { handled: true; note: string };
@@ -86,6 +88,15 @@ export class PlanConfirmIntent {
       this.say(sessionId, when);
       return { handled: true, note: verdict === 'before' ? '宿主：这句早于计划，不算确认' : '宿主：分不清在计划之前还是之后，请他再说一次' };
     }
+    // 说得清是在这份计划之后，还要说得清是在最近一次改动之后：回的是改之前的那一版，不能当成同意现在这一版（独立审查 2026-12-27 P6-3）
+    const changedAt = this.changedAt(plan, reply);
+    const current = changedAt ? (order?.({ subjects: [planSubject(plan.id)], createdAt: plan.createdAt, editedAt: changedAt }) ?? 'after') : 'after';
+    if (current !== 'after') {
+      const shown = this.deps.showCurrent?.(plan.id, sessionId) ?? false;
+      const why = current === 'before' ? `「${title}」的计划在你说「${text.trim()}」以后又改过` : `「${title}」的计划刚改过，分不清你说「${text.trim()}」是在改之前还是改之后`;
+      say(`${why}，没有当成对现在这一版的回答，什么都没开始。${shown ? '计划卡片已经换成现在这一版，看过以后点卡片上的按钮，或者再说一次。' : '在电脑上看过现在这一版以后再说一次，或者点计划卡片。'}`);
+      return { handled: true, note: current === 'before' ? '宿主：这句以后计划又改过，不算回答' : '宿主：分不清在计划改动之前还是之后，请他再说一次' };
+    }
     const via = by === 'feishu' || by === 'telegram' ? by : 'desktop';
     if (reply) {
       const preflight = store.plans.preflight(plan.id);
@@ -122,6 +133,17 @@ export class PlanConfirmIntent {
       (error) => say(`「${title}」的计划没能确认：${errorText(error, 200)}`),
     );
     return { handled: true, note: '宿主：文字确认计划' };
+  }
+
+  /**
+   * 他要回答的那些内容最后一次变化的时刻；从提出、发出卡片起没变过为 undefined。
+   * 回答开工预检的，卡片发出以后重新查过也算变了：要他选的可能已经是另外几个文件。
+   */
+  private changedAt(plan: PlanRecord, reply: PreflightAction | 'abandon' | undefined): string | undefined {
+    const { plans } = this.deps.store;
+    const checkedAt = reply && plans.preflight(plan.id)?.checkedAt;
+    const rechecked = checkedAt && plan.escalatedAt && checkedAt > plan.escalatedAt ? checkedAt : null;
+    return [plans.editedAt(plan.id), rechecked].filter((at) => at !== null).sort().at(-1);
   }
 
   private say(sessionId: string, text: string): void {

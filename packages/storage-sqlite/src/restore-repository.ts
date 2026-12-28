@@ -10,6 +10,8 @@ const KEY = 'restore:';
 /** 记忆要对的项目、对完的（后面是事件号），和 KEY 一样在投递记录里各占一行。 */
 const CHECK = 'restore-memory:';
 const CHECKED = 'restore-memory-done:';
+/** 作废过旧的那几次换文件，后面是换的时候给的编号。 */
+const VOIDED = 'restore-op:';
 /** 停用着、等他确认的手机账号，后面是账号编号；acknowledged_at 是回过那一句了。 */
 export const WAITING_ACCOUNT = 'restore-account:';
 /** 前缀的那一段：冒号后面是分号。 */
@@ -49,6 +51,10 @@ const SQL = {
   // 投递记录里占一行：主键一段就能找到，不用翻事件表；算已解决，摘要和提醒都不会带上它
   record: `
     INSERT INTO deliveries (matter_key, class, workspace_id, title, resolved_at, created_at, updated_at) VALUES (?1, 'result', '', '从备份恢复', ?2, ?2, ?2)`,
+  noteVoided: `
+    INSERT INTO deliveries (matter_key, class, workspace_id, title, resolved_at, created_at, updated_at) VALUES (?1, 'result', '', '从备份恢复', ?2, ?2, ?2)
+    ON CONFLICT DO NOTHING`,
+  voided: `SELECT 1 FROM deliveries WHERE matter_key IN (SELECT ?1 || value FROM json_each(?2)) LIMIT 1`,
   keysOf: {
     [CHECK]: `SELECT substr(matter_key, ${CHECK.length + 1}) AS key FROM deliveries WHERE ${range(CHECK)} ORDER BY matter_key`,
     [CHECKED]: `SELECT substr(matter_key, ${CHECKED.length + 1}) AS key FROM deliveries WHERE ${range(CHECKED)}`,
@@ -138,6 +144,14 @@ export class RestoreRepository implements RestoreStorePort {
 
   lastRecordAt(): string | null {
     return this.db.get<{ at: string }>(SQL.lastEvent)?.at ?? null;
+  }
+
+  voided(ops: readonly string[]): boolean {
+    return this.db.get(SQL.voided, VOIDED, JSON.stringify(ops)) !== undefined;
+  }
+
+  noteVoided(ops: readonly string[]): void {
+    for (const op of ops) this.db.run(SQL.noteVoided, VOIDED + op, this.clock.iso());
   }
 
   record(summary: RestoreSummary): RestoreRecord {

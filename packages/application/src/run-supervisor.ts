@@ -458,6 +458,8 @@ interface PoolSlot {
 }
 
 const TERMINAL_EVENTS = new Set<RuntimeEvent['type']>(['completed', 'failed', 'interrupted', 'disconnected']);
+/** 退出时结束了执行器以后，最多等它带起来的进程多久。 */
+const QUIT_CHECK_MS = 1_000;
 const CANCELLED = '用户取消';
 /** 打断并纠偏（AU-09 第 6 条）的几句原因。 */
 const CORRECTING = '你打断了这一轮，要按你的纠偏接着做';
@@ -563,8 +565,11 @@ export class RunSupervisor {
     if (evalOn('run_limits')) (this.limitTimer = setInterval(() => this.checkLimits(), this.limits.limitPollMs)).unref();
   }
 
-  /** 正常退出：结束所有执行器进程树和检查命令；状态由存储层的恢复程序统一置为 interrupted。 */
-  async stop(): Promise<void> {
+  /**
+   * 正常退出：结束所有执行器进程树和检查命令；状态由存储层的恢复程序统一置为 interrupted。
+   * 返回核实过整棵进程树都退了的 Run；没在里面的，下次启动再核实（P6-03）。
+   */
+  async stop(): Promise<string[]> {
     this.stopping = true;
     clearInterval(this.expiryTimer);
     clearInterval(this.limitTimer);
@@ -575,17 +580,35 @@ export class RunSupervisor {
     const leaving = [...this.leaving.values()];
     for (const l of leaving) l.abort();
     await Promise.all(leaving.map((l) => l.handle.dispose()));
-    await Promise.all(
+    const exited = await Promise.all(
       [...this.live.values()].map(async (live) => {
         live.guard?.stop();
         this.flushOutput(live);
         live.check.abort();
-        await live.handle?.dispose();
+        return (await this.quitRun(live)) ? [live.run.id] : [];
       }),
     );
     // 等后台步骤做完再让调用方关库；等的时候由事件新起的（例如叫停后的退出核实）也一并等，最多几轮
     for (let round = 0; round < 5 && this.inflight.size > 0; round++) await Promise.allSettled([...this.inflight]);
     this.live.clear();
+    return exited.flat();
+  }
+
+  /**
+   * 退出时结束一个执行器，返回是不是核实了整棵进程树都退了：先拍一份快照，它自己退了还不算，它跑的命令可能留着。
+   * 只核实，不补杀；拍不到、到点还没看清的都算没核实。
+   */
+  private async quitRun(live: LiveRun): Promise<boolean> {
+    const { handle } = live;
+    if (!handle) return false;
+    // 没有独立进程的（只在测试的模拟执行器里）按 dispose 返回算
+    if (handle.pid === undefined) return handle.dispose().then(() => true);
+    const tree = await (live.exitSnapshot ?? this.snapshot(live));
+    await handle.dispose();
+    const { exitSnapshotMs: ms, exitPollMs: pollMs } = this.limits;
+    const checked = verifyAndKill(this.processes, tree, { deadline: Date.now() + QUIT_CHECK_MS, pollMs, rounds: 0, roundWaitMs: 0 });
+    const done = await waitAtMost(checked, ms).catch((error) => this.deps.log(`quit check ${live.run.id} failed: ${errorText(error)}`));
+    return !!done && !done.late && done.value.verdict.state === 'exited';
   }
 
   /**

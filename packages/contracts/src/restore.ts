@@ -137,6 +137,10 @@ export interface RestoreStorePort {
   lossSince(since: string): RestoreLoss;
   /** 库里最后一条记录的时刻；空库为 null。 */
   lastRecordAt(): string | null;
+  /** 这次换进来的已经作废过旧的（任何一个编号记过就算）。 */
+  voided(ops: readonly string[]): boolean;
+  /** 记下这次换进来的作废过了；在作废的那个事务里调用。 */
+  noteVoided(ops: readonly string[]): void;
   /** 记下这次恢复。 */
   record(summary: RestoreSummary): RestoreRecord;
   /** 库里记着、数据目录的 artifacts 里却没有的文件有几个；存到别处的不看。 */

@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { voidAfterRestore, type OldRuns, type ProcessOps, type RunSupervisor } from '@paldock/application';
+import { lastSeen, voidAfterRestore, type OldRuns, type ProcessOps, type RunSupervisor } from '@paldock/application';
 import type { CommandArgsOf, CommandName, CommandResultOf, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { INDEX_PAUSE } from '@paldock/domain';
 import { LocalService } from '@paldock/local-service';
@@ -128,13 +128,17 @@ async function seedReadOnly(purpose: 'work' | 'kickoff' = 'work'): Promise<strin
 }
 
 async function start(): Promise<void> {
+  await boot();
+  await until(() => store().events.since(0, 5000).some((e) => e.type === 'recovery.performed' && e.payload.kind === 'queued'), '恢复程序跑完');
+}
+/** 起来就算，不等恢复程序接着排什么：上一次断在半路的，这次没有东西可接着排。 */
+async function boot(): Promise<void> {
   runtime = new CountingRuntime();
   const token = createToken();
   const ipcPath = createIpcPath(dataRoot);
   service = await LocalService.start({ dataRoot, ipcPath, token, runtime, log: (m) => logs.push(m), oldRuns: { processes: ps, windows: true, pollMs: 20 } });
   client = new IpcClient(() => {});
   await client.connect(ipcPath, token);
-  await until(() => store().events.since(0, 5000).some((e) => e.type === 'recovery.performed' && e.payload.kind === 'queued'), '恢复程序跑完');
 }
 async function quit(): Promise<void> {
   await client?.close();
@@ -456,6 +460,199 @@ describe('上次的执行器没退干净', () => {
     await until(() => states().at(-1) === 'released', '解开');
     await settle();
     expect(runtime.started).toEqual([]);
+    expect(step(ids.a).status).toBe('blocked');
+  });
+});
+
+/** 独立审查 2026-12-27 P6-1：中断写进了库、锁还没写就断了，下一次就不知道有这么一个没核实的执行器，同一个目录里会起第二个。 */
+describe('中断和「没核实」一起写进库', () => {
+  const lockOf = (run: string) => store().runs.oldLocks().find((l) => l.runId === run)?.lock;
+  const restart = (id: string) => call('run.recover', { subtaskId: id, expectedVersion: step(id).version, action: 'restart' });
+  /** 盘上这时的样子就是被强杀后留下的。 */
+  function killedNow(name: string): string {
+    const to = join(root, name);
+    cpSync(dataRoot, to, { recursive: true, preserveTimestamps: true, filter: (from) => !/(paldock\.(lock|db-shm)|\.sock)$/.test(from) });
+    return to;
+  }
+  /** 另一个项目里也有一步，写的是别的目录。 */
+  async function seedElsewhere(): Promise<string> {
+    const elsewhere = join(root, 'repo-2');
+    cpSync(repo, elsewhere, { recursive: true });
+    const s = await openStore(dataRoot);
+    const fresh = s.tasks.ensureWorkspace('repo-2', elsewhere);
+    s.tasks.setWorkspaceMode(fresh.id, fresh.version, 'current');
+    const main = s.coordinator.createMainSession(fresh.id, '另一个').record;
+    const round = s.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record;
+    s.runs.transitionRun(round.id, round.version, 'failed', '测试');
+    const p = s.plans.propose({ workspaceId: fresh.id, title: '别处的活', goal: '做完', proposedByRunId: round.id, nodes: [{ key: 'n', role: 'developer', title: '别处的一步', goal: '做别处的', paths: [], dependsOn: [] }] }).record;
+    s.plans.confirm(p.id, s.plans.getPlan(p.id)!.version);
+    s.close();
+    return p.taskId;
+  }
+
+  it('刚中断就断了，再开两次都还锁着：同一个目录不开工，别的目录照常；它真的退了才开，只开一次', async () => {
+    const taskId = await seedElsewhere();
+    const s = await openStore(dataRoot);
+    expect(s.interruptActiveWork('服务重启', 'service_restarted').interruptedRuns.map((r) => r.id)).toEqual([ids.run]);
+    const elsewhere = s.tasks.listSubtasks(taskId)[0]!.id;
+    s.close();
+    ps.table = [proc(ROOT, 1, 0, 'claude.exe')];
+    await boot();
+    await until(() => lockOf(ids.run)?.state === 'alive', '认出来还在');
+    await quit();
+    await boot();
+    await until(() => lockOf(ids.run)?.state === 'alive', '再开还认得出');
+    await call('task.cancel', { taskId: ids.task });
+    await restart(ids.other);
+    await restart(elsewhere);
+    await held(ids.other);
+    await until(() => runtime.started.length === 1, '别的目录开工');
+    await settle();
+    expect(started()).toEqual([elsewhere]);
+    ps.table = [];
+    await until(() => runtime.started.length === 2, '小活开工');
+    await settle();
+    expect(started()).toEqual([elsewhere, ids.other]);
+    expect(store().runs.oldLocks()).toEqual([]);
+    expect(ps.killed).toEqual([]);
+  });
+
+  it('几个一起中断，记到一半出错：一个都不算中断，下次启动从头来，一个不漏', async () => {
+    const talk = await seedReadOnly();
+    const s = await openStore(dataRoot);
+    s.db.raw.exec(`CREATE TEMP TRIGGER cut BEFORE UPDATE OF exit_tree ON runs WHEN NEW.id = '${talk}' BEGIN SELECT RAISE(ABORT, '断在这里'); END`);
+    expect(() => s.interruptActiveWork('服务重启', 'service_restarted')).toThrow('断在这里');
+    expect([ids.run, talk].map((id) => s.runs.getRun(id)!.status)).toEqual(['running', 'running']);
+    expect(s.runs.oldLocks()).toEqual([]);
+    s.close();
+    ps.table = [proc(ROOT, 1, 0, 'claude.exe'), proc(TALK, 1, 0, 'claude.exe')];
+    await start();
+    expect(lockOf(ids.run)).toMatchObject({ dir: repo, writes: true, state: 'alive' });
+    expect(lockOf(talk)).toMatchObject({ dir: repo, writes: false, state: 'alive' });
+  });
+
+  it('只读的那一轮同样断在刚中断：不锁目录，别的照样写', async () => {
+    const talk = await seedReadOnly();
+    const s = await openStore(dataRoot);
+    s.interruptActiveWork('服务重启', 'service_restarted');
+    s.close();
+    ps.table = [talking()];
+    await boot();
+    await until(() => lockOf(talk)?.state === 'alive' && !lockOf(ids.run), '只剩对话那一轮');
+    await call('task.cancel', { taskId: ids.task });
+    await restart(ids.other);
+    await until(() => runtime.started.length === 1, '小活开工');
+    expect(started()).toEqual([ids.other]);
+    expect(lockOf(talk)).toMatchObject({ writes: false });
+  });
+
+  it('早就中断过、核实完的：再中断一次不会又变成没核实的', async () => {
+    await start();
+    await until(() => runtime.started.length === 1, '大活续做');
+    await quit();
+    const s = await openStore(dataRoot);
+    s.interruptActiveWork('服务重启', 'service_restarted');
+    expect(s.runs.oldLocks()).toEqual([]);
+    s.close();
+  });
+
+  it('最后一次说「还在」的时刻跟着记下：再开的时候按被打断的那次算，不按刚才那次', async () => {
+    const beat = Date.parse(rootStart) + 60_000;
+    const s = await openStore(dataRoot);
+    s.interruptActiveWork('服务重启', 'service_restarted', lastSeen(beat));
+    s.close();
+    // 那次「还在」以后很久才起的、父进程已经不在的：和它没有关系
+    ps.table = [proc(80_001, 79_999, 600_000, 'python.exe')];
+    await boot();
+    await until(() => store().runs.oldLocks().length === 0, '解开');
+    expect(states()).toEqual([]);
+  });
+
+  describe('正常退出', () => {
+    const SLOW = 71_000;
+    /** 大活续做着，执行器有自己的进程；dispose 由用例定。 */
+    async function working(dispose: () => Promise<void>): Promise<string> {
+      launch = () => ({ pid: SLOW, dispose });
+      await start();
+      await until(() => runtime.started.length === 1, '大活续做');
+      const run = runtime.started[0]!.runId;
+      await until(() => store().runs.getRun(run)!.pid === SLOW, '记下进程号');
+      store().runs.setRootStartedAt(run, after(60_000));
+      // 监管器也看这张假的进程表
+      const inner = supervisor() as unknown as { deps: object; live: Map<string, object> };
+      Object.assign(inner.deps, { processes: ps });
+      Object.assign(inner.live.get(ids.a)!, { rootIdentity: Promise.resolve(after(60_000)) });
+      ps.table = [proc(SLOW, 1, 60_000, 'claude.exe'), proc(SLOW + 1, SLOW, 61_000, 'node.exe')];
+      return run;
+    }
+
+    it('执行器说退了、它跑的命令还在：退出时就记下没核实，下次打开锁着；退了只解开，不自动接着做', async () => {
+      const run = await working(async () => void (ps.table = ps.table.filter((p) => p.pid !== SLOW)));
+      await quit();
+      ps.table = [proc(SLOW + 1, SLOW, 61_000, 'node.exe')];
+      await boot();
+      await until(() => ['alive', 'unclear'].includes(lockOf(run)?.state ?? ''), '还锁着');
+      await restart(ids.other);
+      await held(ids.other);
+      expect(lockOf(run)).toMatchObject({ dir: repo, writes: true, resume: false, stopped: false });
+      await settle();
+      expect(runtime.started).toEqual([]);
+      ps.table = [];
+      await until(() => store().runs.oldLocks().length === 0, '解开');
+      await settle();
+      expect(started()).not.toContain(ids.a);
+      expect(step(ids.a).status).toBe('blocked');
+    });
+
+    it('一整棵都退了：核实过，不留记录', async () => {
+      await working(async () => void (ps.table = []));
+      await quit();
+      const s = await openStore(dataRoot);
+      expect(s.runs.oldLocks()).toEqual([]);
+      s.close();
+    });
+
+    it('退出时列不出进程：当成没核实', async () => {
+      const run = await working(async () => void (ps.table = []));
+      ps.broken = true;
+      await quit();
+      const s = await openStore(dataRoot);
+      expect(s.runs.oldLocks().map((l) => l.runId)).toEqual([run]);
+      s.close();
+    });
+
+    it('执行器一直不退，服务等不及被结束：下次打开照样锁着', async () => {
+      let asked = false;
+      let letGo = () => {};
+      const run = await working(() => new Promise((resolve) => ((asked = true), (letGo = resolve))));
+      await client!.close();
+      const stopping = service!.stop();
+      await until(() => asked, '叫执行器退出');
+      const killed = killedNow('killed');
+      letGo();
+      await stopping;
+      client = service = undefined;
+      dataRoot = killed;
+      await boot();
+      await until(() => lockOf(run)?.state === 'alive', '认出来还在');
+      expect(runtime.started).toEqual([]);
+    });
+  });
+
+  it('恢复的那份里它正跑着、它也真的还在：照样锁着；退了只解开，不自动接着做', async () => {
+    const s = await openStore(dataRoot);
+    voidAfterRestore(s, new Date(), null);
+    s.close();
+    ps.table = [proc(ROOT, 1, 0, 'claude.exe')];
+    await boot();
+    await until(() => lockOf(ids.run)?.state === 'alive', '认出来还在');
+    expect(lockOf(ids.run)).toMatchObject({ dir: repo, writes: true, resume: false });
+    await restart(ids.other);
+    await held(ids.other);
+    ps.table = [];
+    await until(() => runtime.started.length === 1, '小活开工');
+    await settle();
+    expect(started()).toEqual([ids.other]);
     expect(step(ids.a).status).toBe('blocked');
   });
 });

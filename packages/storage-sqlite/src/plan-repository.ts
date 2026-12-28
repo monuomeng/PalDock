@@ -88,6 +88,8 @@ const SQL = {
     SELECT * FROM (SELECT ${COLUMNS.plan('p.')} FROM plans p JOIN runs r ON r.id = p.proposed_by_run_id
                     WHERE r.session_id = ? ORDER BY p.created_at DESC, p.revision DESC LIMIT ?)
      ORDER BY createdAt, revision`,
+  // 从最后的事件往回找，找到它改过或者提出的那一条为止，不翻整张表
+  lastContent: `SELECT type, occurred_at AS at FROM events WHERE aggregate_id = ? AND type IN ('plan.proposed', 'plan.edited') ORDER BY seq DESC LIMIT 1`,
   latestPlan: `SELECT ${COLUMNS.plan()} FROM plans WHERE task_id = ? ORDER BY revision DESC LIMIT 1`,
   // 主键 (plan_id, position)：按节点顺序读，不排序
   nodes: `SELECT ${COLUMNS.planNode()} FROM plan_nodes WHERE plan_id = ? ORDER BY position`,
@@ -285,6 +287,11 @@ export class PlanRepository implements PlanStorePort {
 
   confirmedPlan(taskId: string): PlanRecord | undefined {
     return this.db.get<PlanRecord>(SQL.confirmedOfTask, taskId);
+  }
+
+  editedAt(planId: string): string | null {
+    const last = this.db.get<{ type: string; at: string }>(SQL.lastContent, planId);
+    return last?.type === 'plan.edited' ? last.at : null;
   }
 
   /** 确认前改一个节点：执行器、检查命令，或删掉（有别的节点依赖它时拒绝）。计划版本 + 1。 */

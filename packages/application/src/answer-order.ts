@@ -10,6 +10,8 @@ export interface AnswerTarget {
   /** 这件事发到手机的卡片主题（提醒过的有两张）。 */
   subjects: readonly string[];
   createdAt: string;
+  /** 内容后来又改过的时刻：引用、消息编号只说明回的是哪件事，说明不了他看的是哪一版，要看时间。 */
+  editedAt?: string | undefined;
 }
 export type AnswerOrder = (target: AnswerTarget) => AnswerVerdict;
 
@@ -39,18 +41,22 @@ export function answerOrder(
 ): AnswerOrder {
   const { conversation, replyTo, messageId, sentAt, unsure } = said;
   const quoted = replyTo && store.channels.subjectOfMessage(conversation.id, replyTo);
-  return ({ subjects, createdAt }) => {
+  const timed = (from: string): AnswerVerdict => {
+    if (unsure || !sentAt) return 'unsure';
+    const since = Date.parse(sentAt) - Date.parse(from);
+    return since < 0 ? 'before' : since < MARGIN_MS ? 'unsure' : 'after';
+  };
+  return ({ subjects, createdAt, editedAt }) => {
+    if (quoted && !subjects.includes(quoted) && DECIDES.test(quoted)) return 'other';
+    if (editedAt) return timed(editedAt);
     if (quoted && subjects.includes(quoted)) return 'after';
-    if (quoted && DECIDES.test(quoted)) return 'other';
     // Telegram 同一个聊天里消息编号只增。编号比卡片小的接着看时间：卡片可能到得晚，他先在电脑上看见了
     if (conversation.provider === 'telegram' && messageId) {
       const cards = subjects.flatMap((s) => store.outbox.messageRef(conversation.id, s) ?? []);
       if (cards.some((ref) => Number(messageId) > Number(ref))) return 'after';
     }
-    if (unsure) return 'unsure';
-    if (!sentAt) return 'after';
-    const since = Date.parse(sentAt) - Date.parse(createdAt);
-    return since < 0 ? 'before' : since < MARGIN_MS ? 'unsure' : 'after';
+    // 平台没给时间的按刚收到算
+    return !unsure && !sentAt ? 'after' : timed(createdAt);
   };
 }
 

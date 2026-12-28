@@ -217,6 +217,11 @@ export class ChannelService {
     this.notifier.escalate();
   }
 
+  /** 他回的是改之前的计划：那个对话连着的聊天里换上现在这一版的卡片，返回有没有。 */
+  showPlan(planId: string, sessionId: string): boolean {
+    return this.notifier.showPlan(planId, sessionId);
+  }
+
   currentPresence(): DesktopPresence {
     return this.presence;
   }

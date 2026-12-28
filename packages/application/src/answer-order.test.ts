@@ -7,14 +7,14 @@ const at = (ms: number) => new Date(T + ms).toISOString();
 const question = { subjects: ['question:q1'], createdAt: at(0) };
 
 /** 发出去的卡片：主题 → 平台编号。 */
-const order = (provider: 'telegram' | 'feishu', cards: Record<string, string>, said: { replyTo?: string; messageId?: string; sentAt?: string; unsure?: boolean }) =>
+const order = (provider: 'telegram' | 'feishu', cards: Record<string, string>, said: { replyTo?: string; messageId?: string; sentAt?: string; unsure?: boolean }, editedAt?: string) =>
   answerOrder(
     {
       channels: { subjectOfMessage: (_c: string, ref: string) => Object.keys(cards).find((s) => cards[s] === ref) },
       outbox: { messageRef: (_c: string, subject: string) => cards[subject] },
     } as never,
     { conversation: { id: 'c1', provider } as ConversationRecord, ...said },
-  )(question);
+  )({ ...question, editedAt });
 
 describe('手机来的一句话是不是在回答那个问题', () => {
   const cards = { 'question:q1': '50', 'plan:p1': '60', 'receipt:9': '70' };
@@ -40,5 +40,17 @@ describe('手机来的一句话是不是在回答那个问题', () => {
     expect([-1, 0, 1_999, 2_000].map((ms) => order('feishu', {}, { sentAt: at(ms) }))).toEqual(['before', 'unsure', 'unsure', 'after']);
     expect(order('feishu', {}, { unsure: true })).toBe('unsure');
     expect(order('feishu', {}, {})).toBe('after');
+  });
+
+  it('内容后来改过的：引用、编号只说明回的是这件事，还要看是不是改过以后发的；没有时间可看就分不清', () => {
+    const edited = at(60_000);
+    expect(order('feishu', cards, { replyTo: '50', sentAt: at(30_000) }, edited)).toBe('before');
+    expect(order('feishu', cards, { replyTo: '50', sentAt: at(61_000) }, edited)).toBe('unsure');
+    expect(order('feishu', cards, { replyTo: '50', sentAt: at(62_000) }, edited)).toBe('after');
+    expect(order('feishu', cards, { replyTo: '60', sentAt: at(90_000) }, edited)).toBe('other');
+    expect(order('telegram', cards, { messageId: '51', sentAt: at(30_000) }, edited)).toBe('before');
+    expect(order('telegram', cards, { messageId: '51', sentAt: at(90_000) }, edited)).toBe('after');
+    expect(order('telegram', cards, { messageId: '51', unsure: true }, edited)).toBe('unsure');
+    expect(order('feishu', cards, { replyTo: '50' }, edited)).toBe('unsure');
   });
 });

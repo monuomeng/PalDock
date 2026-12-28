@@ -5,6 +5,7 @@ import type {
   Card,
   ChannelActionKind,
   PlanPreflightRecord,
+  PlanRecord,
   ChannelProvider,
   ConversationRecord,
   EscalationCandidate,
@@ -312,16 +313,41 @@ export class ChannelNotifier {
     const plan = store.plans.getPlan(planId);
     if (!plan || plan.status !== 'proposed' || this.old(plan.createdAt)) return;
     if (!plan.escalatedAt) return queueMicrotask(() => this.escalate());
+    this.refreshPlan(plan);
+  }
+
+  /**
+   * 他回的是改之前的计划（plan-confirm-intent.ts）：发过的卡片换成现在这一版，他说话的那个聊天里没有的补一张。
+   * 返回那个聊天里有没有卡片可看；不往手机发计划的项目（L0）没有。
+   */
+  showPlan(planId: string, sessionId: string): boolean {
+    const { store } = this.deps;
+    const plan = store.plans.getPlan(planId);
+    const linked = this.linkedOf(sessionId);
+    const task = plan && store.tasks.getTask(plan.taskId);
+    if (!task || plan.status !== 'proposed' || !linked || store.tasks.getWorkspace(task.workspaceId)?.remoteApprovalLevel === 'L0') return false;
+    return store.transaction(() => {
+      const shown = this.refreshPlan(plan, linked);
+      const event = shown && this.channels.markPlanEscalated(planId, [linked.provider]);
+      if (event) this.deps.publish([event]);
+      return shown;
+    });
+  }
+
+  /** 作废旧按钮，每个收到过这张卡片的单聊换成现在这一版；also 是没收到过也要发的。 */
+  private refreshPlan(plan: PlanRecord, also?: ConversationRecord): boolean {
+    const { store } = this.deps;
+    const planId = plan.id;
     const task = store.tasks.getTask(plan.taskId);
     const workspace = task && store.tasks.getWorkspace(task.workspaceId);
-    if (!task || !workspace) return;
+    if (!task || !workspace) return false;
     const base = this.planCardBase({ plan, remoteApprovalLevel: workspace.remoteApprovalLevel, workspaceName: workspace.name, taskTitle: task.title }, store.plans.preflight(planId));
     const subject = planSubject(planId);
     this.channels.voidActions(planId);
     const nowMs = this.deps.now().getTime();
-    for (const conversation of this.channels.activeDirectConversations()) {
-      if (store.outbox.hasSubject(conversation.id, subject)) this.deps.send(conversation, this.planCardFor(base, conversation, nowMs), subject);
-    }
+    const seen = this.channels.activeDirectConversations().filter((c) => c.id !== also?.id && store.outbox.hasSubject(c.id, subject));
+    for (const conversation of [...(also ? [also] : []), ...seen]) this.deps.send(conversation, this.planCardFor(base, conversation, nowMs), subject);
+    return true;
   }
 
   /** 已升级的审批被处理（桌面、外部或过期）：作废按钮，并更新每个单聊里的那张卡片。 */
