@@ -242,6 +242,8 @@ export class LocalService {
       lock.release();
     };
     if (lock.leftover) log('last exit was not clean: lock file left behind');
+    // 打开了、服务还没建好的库：这一段失败由这里关上。建好以后后台的活已经在用它，再失败就留给进程退出，关了反而让它们出错
+    let unattended: Store | undefined;
     try {
       const { repair, restore } = options;
       if (await undoHalfRestore(dataRoot)) log('last restore was cut off halfway: put the previous data back');
@@ -260,6 +262,7 @@ export class LocalService {
       // 换进来以后上次没打开的，这次打开了，卡片上照样写从哪一份来的
       const swap = { ops: unopenedRestoreOps(dataRoot), from: unopenedRestoreAt(dataRoot), faults: unopenedRestoreFaults(dataRoot) };
       const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, computer: hostname(), desktopSettings: options.desktopSettingsPath });
+      unattended = store;
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
       store.events.reportInvalid = (problem) => log(`event not sendable: ${problem}`);
       const guard = options.restoreGuardPath ? new RestoreGuard(store, options.restoreGuardPath, dataRoot, log) : undefined;
@@ -617,6 +620,7 @@ export class LocalService {
         runtime: Object.keys(runtimes).join(', '),
         dataRoot,
       }) };
+      unattended = undefined;
       // 都建好了，可以发事件了。上次退出时做到一半的 Git 卡片、工作目录清理如实收尾，不接着做（AU-06、AU-14）；
       // 换过数据的这次启动，这两样也只告诉桌面
       stage = restored ? 'desktop_only' : 'open';
@@ -667,6 +671,11 @@ export class LocalService {
       return service;
     } catch (raw) {
       const error = asDamage(raw);
+      try {
+        unattended?.close();
+      } catch (problem) {
+        log(`close after failed start failed: ${(problem as Error).message}`);
+      }
       // 库坏了、或者上次没正常退出这次又没起来：锁留着当记号，下次启动再从头查。
       // 放掉的话下次算正常退出、不查，坏一页的库又打开了
       clearInterval(beat);

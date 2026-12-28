@@ -3,7 +3,7 @@
  * 同一份数据走三遍：没换过时该跑的照常跑、该发的照常发；换回备份以后一样都不自动做；之后正常重启也还是不做，他点了才动。
  */
 import { execFileSync } from 'node:child_process';
-import fs, { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -757,6 +757,18 @@ describe('明着恢复的一定作废，只作废一次', () => {
       if (op === 'rm' && path === record()) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${path}'`), { code: 'EBUSY' });
     }, work);
 
+  /** 库还开着没有：关好的 -wal 会并进去删掉；Linux 上再看本进程手里的文件。Windows 上开着的文件改不了名，下一次恢复就换不成。 */
+  const stillOpen = () => [
+    ...readdirSync(dataRoot).filter((f) => /^paldock\.db-(wal|shm)$/.test(f)),
+    ...(process.platform === 'linux' ? readdirSync('/proc/self/fd').flatMap((fd) => {
+      try {
+        return [readlinkSync(`/proc/self/fd/${fd}`)].filter((f) => f.startsWith(join(dataRoot, 'paldock.db')));
+      } catch {
+        return []; // 列目录自己用的那个，列完就没了
+      }
+    }) : []),
+  ];
+
   const openOps = () => withStore((s) => s.tasks.listWorkspaces().flatMap((w) => s.git.openOps(w.id).map((o) => o.id)));
   /** 恢复以后才提出来的一张 Git 卡片：不能跟着作废。 */
   const newCard = () =>
@@ -885,6 +897,7 @@ describe('明着恢复的一定作废，只作废一次', () => {
       },
       () => expect(start({ restore: { backup: NAME, stamp: STAMP } })).rejects.toThrow('断在这里'),
     );
+    expect(stillOpen()).toEqual([]);
     expect(await openOps()).toEqual([]);
     await newCard();
     const again = 'manual-2026-12-23T10-30-00-000Z';
@@ -893,6 +906,32 @@ describe('明着恢复的一定作废，只作废一次', () => {
     await calmStart({ restore: { backup: again, stamp: '2026-12-23T11-00-00-000Z' } });
     expect(await openOps()).toEqual([]);
     await withStore((s) => expect(s.restores.list()).toHaveLength(2));
+  });
+
+  it('启动断在半路，库也关不上：说的还是原来的错，锁照旧放掉，关不上的只记日志', async () => {
+    let saves = 0;
+    let left: DatabaseSync | undefined;
+    const real = DatabaseSync.prototype.close;
+    const close = vi.spyOn(DatabaseSync.prototype, 'close');
+    try {
+      await watching(
+        (op, path) => {
+          if (op !== 'rename' || path !== guardPath || ++saves !== 4) return;
+          close.mockImplementationOnce(function (this: DatabaseSync) {
+            left = this;
+            throw new Error('关不上');
+          });
+          throw new Error('断在这里');
+        },
+        () => expect(start({ restore: { backup: NAME, stamp: STAMP } })).rejects.toThrow('断在这里'),
+      );
+    } finally {
+      close.mockRestore();
+      if (left) real.call(left);
+    }
+    expect(left).toBeDefined();
+    expect(logs).toContainEqual(expect.stringContaining('关不上'));
+    expect(existsSync(join(dataRoot, 'paldock.lock'))).toBe(false);
   });
 
   it('换进来的打不开、改成在这里从头开始：新库没有要作废的，记录删不掉也不动以后新做的', async () => {
