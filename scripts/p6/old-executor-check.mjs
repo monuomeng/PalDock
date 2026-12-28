@@ -248,11 +248,15 @@ async function one({ name, kind, mode, cli, expect, graceful }) {
     const second = await boot({ KIND: 'idle' });
     await until(() => /LOG old run|LOG migration/.test(second.out), 5_000);
     const startedAgain = () => startsOf().length > 1;
-    const view = async () => (await second.call('oldRun.list', {})).result[0];
+    // 强杀时协调助手那一轮也在，同一个目录有两把锁：要看的是干活这一步的，按 Run 编号取，不靠顺序
+    const locks = async () => (await second.call('oldRun.list', {})).result;
+    const view = async () => (await locks()).find((l) => l.runId === run.id);
+    const shown = (all) => all.map((l) => ({ run: l.runId === run.id ? '这一步' : '别的', state: l.state, writes: l.writes, why: l.why, processes: l.processes.map((p) => ({ pid: p.pid, name: p.name, mine: mine.has(p.pid) })) }));
     // Windows 上列一次进程要一两秒，机器忙时更久；列不出来的下一轮会再列
     await until(async () => startedAgain() || (await view())?.why === null, graceful ? 4_000 : 60_000);
-    const lock = await view();
-    seen.lock = lock ? { state: lock.state, processes: lock.processes.map((p) => ({ pid: p.pid, name: p.name, mine: mine.has(p.pid) })), why: lock.why } : null;
+    const all = await locks();
+    const lock = all.find((l) => l.runId === run.id);
+    seen.locks = shown(all);
     seen.startedAgain = startedAgain();
     const stillWriting = seen.executorLeft || seen.commandLeft;
     check(!(stillWriting && seen.startedAgain), '旧的还在，又起了一个');
@@ -261,7 +265,7 @@ async function one({ name, kind, mode, cli, expect, graceful }) {
       // 机器上正好有别的来路不明的进程时也会先问他：不算错，记下来是哪些
       check(seen.startedAgain || (lock?.state === 'unclear' && lock.processes.every((p) => !mine.has(p.pid))), '都退了却没有续做');
     }
-    if (expect === 'none') check(!stillWriting && !lock && !seen.startedAgain, '正常退出以后应该停下等他选');
+    if (expect === 'none') check(!stillWriting && all.length === 0 && !seen.startedAgain, '正常退出以后应该停下等他选');
     if (expect === 'alive' || expect === 'unclear') {
       check(stillWriting, '应该留下来的没留下');
       check(lock?.state === expect, `应该是 ${expect}`);
@@ -272,14 +276,17 @@ async function one({ name, kind, mode, cli, expect, graceful }) {
       const rest = await running([...mine]);
       check(rest.length === 0, `点了以后还在：${rest.map((p) => p.pid).join('、')}`);
       // 结束完还有来路不明的别的进程时会接着问他
-      const next = await view();
-      check(next === undefined || next.state === 'unclear', '点了以后还说认得出的还在');
+      const after = await locks();
+      seen.locksAfterEnd = shown(after);
+      const next = after.find((l) => l.runId === run.id);
+      check(after.every((l) => l.state === 'unclear'), '点了以后还说认得出的还在');
       if (!next) check(await until(startedAgain, 10_000), '都结束了却没有续做');
     }
     if (expect === 'unclear' && lock) {
       seen.refused = (await second.call('oldRun.end', { runId: lock.runId })).error ?? null;
       check(seen.refused !== null, '认不出的不该替他结束');
       seen.clear = await second.call('oldRun.clear', { runId: lock.runId });
+      seen.locksAfterClear = shown(await locks());
       check(await until(startedAgain, 10_000), '点了「我看过了」却没有续做');
       check((await running(beats)).length > 0, '「我看过了」不该结束进程');
     }
