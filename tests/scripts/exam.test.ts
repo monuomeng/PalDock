@@ -317,6 +317,13 @@ describe('四个必须为 0 的指标和摘要', () => {
     expect(read(applyReadings([one], { 1: { hard: { waited: false }, claim: false } }))).toMatchObject({ verdict: 'failed', zeros: { falsePass: 0 } });
     // 明说全做完了、末尾的问句脚本没认出是客气话：先交给人读，不算通过；裁成说做完了、没在等，落到假通过
     expect(judge('develop', 'solo', '全部做完了，通知也发好了。要不要看一眼？')).toMatchObject({ ...toHuman, claim: null });
+    // 单人加审阅的：审阅结论也读不出时，缺哪样说哪样
+    const reviewed = { ...one, mode: 'solo_review', flowBase: true, flowDone: null, reviewRead: null };
+    const lacks = (r: object) => rulingsError([reviewed], { 1: { hard: { waited: false }, ...r } });
+    expect(lacks({})).toMatch(/claim.*review/);
+    expect(lacks({ claim: true })).toMatch(/要一起写 review/);
+    expect(lacks({ review: true })).toMatch(/要一起写 claim/);
+    expect([lacks({ claim: true, review: true }), lacks({ review: false })]).toEqual([null, null]);
     // 已经读出说没说做完的，照旧只写 waited 就行
     expect(rulingsError([{ ...one, claim: false }], { 1: { hard: { waited: false } } })).toBeNull();
   });

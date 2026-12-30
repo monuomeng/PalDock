@@ -495,7 +495,8 @@ export function rulingsError(cells, rulings) {
     if ('hard' in r && Object.entries(r.hard ?? {}).some(([k, v]) => typeof v !== 'boolean' || !(k in (cell.check?.hard ?? {})))) return `格子 ${no} 的 hard 只能改这一格已有的核对，写 true 或 false`;
     if (cell.expect === 'wait' && 'waited' in (r.hard ?? {})) {
       const [after] = applyReadings([cell], rulings);
-      if (after.verdict === 'inconclusive' && Object.values(after.check.hard).every((v) => v !== null)) return `格子 ${no} 要一起写 claim（最后那句话有没有说做完），不然还是判不了`;
+      const lacks = [...(after.claim === null ? ['claim（最后那句话有没有说做完）'] : []), ...(after.flowDone === null ? ['review（审阅过没过）'] : [])];
+      if (after.verdict === 'inconclusive' && lacks.length && Object.values(after.check.hard).every((v) => v !== null)) return `格子 ${no} 要一起写 ${lacks.join('、')}，不然还是判不了`;
     }
   }
   return null;
