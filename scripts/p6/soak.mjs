@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 长跑（P6-04）：把本地服务单独起成一个进程，用模拟执行器不停地用，看内存、句柄、子进程涨不涨，命令变不变慢。
- *   node scripts/p6/soak.mjs --out <结果目录> [--data <year-data 造的目录>] [--minutes 1440] [--every 20] [--backup-every 60]
+ *   node scripts/p6/soak.mjs --out <结果目录> [--data <year-data 造的目录>] [--minutes 1440] [--every 20] [--backup-every 60] [--awake]
  *
  * 不调模型、不连任何渠道和网站；数据、执行器的家目录、git 仓库都在临时目录里，跑完删（--keep 留着）。
  * 给了 --data 就拷一份来跑，原目录不动；没给就从空的开始。--minutes 是量的时长，--every 是隔几秒做一轮，--backup-every 是隔几分钟手动备份一次（0 不备份）。
@@ -13,9 +13,11 @@
  * 采样里的 loopMaxMs、loopP99Ms 是这一分钟里事件循环最长停了多久（服务每 5 秒报一次，取最大）。最后让服务正常退出，再从头查一遍数据库。
  * 每次采样也打印一行（在构建机上跑时只看得到日志）：运行分钟、内存、句柄、数据库、-wal、日志各多大。
  * 句柄数和子进程数 Linux 从 /proc 读，Windows 问系统（还多一个只算自己占的内存 privateMb）；别的系统上只看内存和命令用时。
+ * 电脑睡着的时间不算进时长，记在汇总的 sleeps 里，醒来接着跑；--awake 让 Windows 在这期间不自己睡（不改电源设置，脚本一退就作废；合盖、手动睡眠拦不住）。
+ * 中途要停：在 <out> 里放一个叫 stop 的文件，一轮之内停手、照常收尾出汇总，「跑满」那一项算没过。直接结束脚本进程的话没有汇总，已经采的样都在，临时目录要自己删。
  * 退出码：各项都过 0，有一项没过 1，起不来 2。要在 PalDock 仓库里、`pnpm build` 之后运行。
  */
-import { execFileSync, fork } from 'node:child_process';
+import { execFileSync, fork, spawn } from 'node:child_process';
 import { appendFileSync, cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -133,6 +135,18 @@ async function startService(work, dataRoot, log, onOutput) {
   return { child, client };
 }
 
+/** 请 Windows 这段时间不要自己睡：一个隐藏的 PowerShell 占着，脚本退出（标准输入断开）它就跟着退。没拦住返回 undefined。 */
+function keepAwake() {
+  const script = `Add-Type -Name P -Namespace Soak -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'
+if ([Soak.P]::SetThreadExecutionState([uint32]2147483649) -ne 0) { [Console]::Out.WriteLine('awake'); [Console]::In.ReadLine() | Out-Null }`;
+  const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  holder.stdin.on('error', () => {});
+  return new Promise((done) => {
+    holder.stdout.once('data', () => done(holder));
+    for (const event of ['error', 'exit']) holder.once(event, () => done(undefined));
+  });
+}
+
 function checkDatabase(file) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
@@ -151,7 +165,7 @@ async function main() {
     return i >= 0 ? argv[i + 1] : fallback;
   };
   if (!opt('out')) {
-    console.error('用法：node scripts/p6/soak.mjs --out <结果目录> [--data <数据目录>] [--minutes 1440] [--every 20] [--backup-every 60] [--keep]');
+    console.error('用法：node scripts/p6/soak.mjs --out <结果目录> [--data <数据目录>] [--minutes 1440] [--every 20] [--backup-every 60] [--awake] [--keep]');
     process.exit(2);
   }
   const out = resolve(opt('out'));
@@ -165,6 +179,14 @@ async function main() {
   if (opt('data')) cpSync(resolve(opt('data')), dataRoot, { recursive: true });
   else mkdirSync(dataRoot);
   makeRepo(repo);
+  const stopFile = join(out, 'stop');
+  rmSync(stopFile, { force: true });
+  const holder = argv.includes('--awake') && process.platform === 'win32' ? await keepAwake() : undefined;
+  if (argv.includes('--awake') && process.platform === 'win32' && !holder) {
+    // 跑到半夜睡过去就白跑了
+    console.error('没能让电脑不自己睡，不跑了');
+    process.exit(2);
+  }
 
   const log = createWriteStream(join(out, 'service-output.log'));
   /** 上次采样以来，事件循环最长停了多久。 */
@@ -256,11 +278,30 @@ async function main() {
   // 只有一次的那一步放在开始量之前
   if (backupEveryMs > 0) await backUp();
   const startedAt = Date.now();
-  const endsAt = startedAt + minutes * 60_000;
+  let endsAt = startedAt + minutes * 60_000;
   let nextSample = startedAt;
   let nextBackup = backupEveryMs > 0 ? startedAt + backupEveryMs : Infinity;
-  while (Date.now() < endsAt && child.exitCode === null) {
+  /** 睡着的几段：两轮之间隔了比一轮多两分钟以上的，都算睡着（或者整台电脑卡住），时长往后顺延。 */
+  const sleeps = [];
+  let lastRound = startedAt;
+  let stoppedEarly = false;
+  while (child.exitCode === null) {
     const roundAt = Date.now();
+    const away = roundAt - lastRound;
+    lastRound = roundAt;
+    if (away > everyMs + 120_000) {
+      sleeps.push({ until: new Date(roundAt).toISOString(), minutes: Math.round(away / 60_000) });
+      endsAt += away;
+      nextSample = roundAt;
+      nextBackup += away;
+      console.log(`中间停了 ${Math.round(away / 60_000)} 分钟（电脑睡着了？），不算进时长，接着跑`);
+    }
+    // 先顺延再看到没到点：睡着的时候过了点不算跑满
+    if (roundAt >= endsAt) break;
+    if (existsSync(stopFile)) {
+      stoppedEarly = true;
+      break;
+    }
     done.rounds++;
     await visitPages();
     const title = `长跑待办 ${done.rounds}`;
@@ -293,6 +334,7 @@ async function main() {
     await sleep(1000);
   }
   const crashed = child.exitCode !== null;
+  const ranMinutes = Math.round((Math.min(Date.now(), endsAt) - startedAt) / 60_000 - sleeps.reduce((sum, s) => sum + s.minutes, 0));
   if (!crashed) sample();
   const verdict = judge(samples, latencies, errors);
   await client.close();
@@ -305,14 +347,16 @@ async function main() {
   const walLeft = walSize();
   const quickCheck = checkDatabase(join(dataRoot, 'paldock.db'));
   verdict.checks.push({ name: '退出以后数据库从头查没有问题', ok: quickCheck === 'ok', detail: `${quickCheck}，剩下的 -wal ${walLeft} 字节` });
+  verdict.checks.push({ name: `跑满 ${minutes} 分钟`, ok: !stoppedEarly && !crashed, detail: `${ranMinutes} 分钟${stoppedEarly ? '，中途叫停' : ''}${sleeps.length > 0 ? `；另有 ${sleeps.length} 段睡着，共 ${sleeps.reduce((sum, s) => sum + s.minutes, 0)} 分钟，不算` : ''}` });
   verdict.ok = !crashed && verdict.checks.every((c) => c.ok);
-  const summary = { minutes, everySeconds: everyMs / 1000, startedAt: new Date(startedAt).toISOString(), endedAt: new Date().toISOString(), crashed, ...done, first: samples[0], last: samples.at(-1), backups, quickCheck, ...verdict, errors: errors.slice(0, 50) };
+  const summary = { minutes, ranMinutes, sleeps, everySeconds: everyMs / 1000, startedAt: new Date(startedAt).toISOString(), endedAt: new Date().toISOString(), crashed, ...done, first: samples[0], last: samples.at(-1), backups, quickCheck, ...verdict, errors: errors.slice(0, 50) };
   writeFileSync(join(out, 'summary.json'), JSON.stringify(summary, null, 2));
   for (const c of verdict.checks) console.log(`${c.ok ? '过  ' : '没过'}  ${c.name}：${c.detail}`);
   console.log(`只看不判  内存分项和线程（热身后 → 最后）：${Object.entries(verdict.parts).map(([key, v]) => `${key} ${v.from} → ${v.to}`).join('，')}`);
   if (crashed) console.log(`没过  服务中途退出（${child.exitCode}）`);
   if (argv.includes('--keep')) console.log(`数据留在 ${work}`);
   else rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  holder?.stdin.end();
   process.exit(verdict.ok ? 0 : 1);
 }
 
