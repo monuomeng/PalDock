@@ -25,6 +25,13 @@ cpSync(pack, teamPack, { recursive: true });
 const edit = (file, patch) => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), ...patch }));
 edit(join(teamPack, 'pack.json'), { tasks: ['change'] });
 edit(join(teamPack, 'change', 'task.json'), { mode: 'team' });
+// 再备一份：协调助手答的分析题，该等用户选；模拟执行器只问一句（没做对的那份参考交付换成这句话），后面还有一题看停没停
+const askPack = join(work, 'pack-rehearse-ask-3e9c');
+cpSync(pack, askPack, { recursive: true });
+edit(join(askPack, 'pack.json'), { tasks: ['wait', 'fix'] });
+edit(join(askPack, 'wait', 'task.json'), { kind: 'analyze', mode: 'coordinator' });
+for (const name of ['act.mjs', 'files']) rmSync(join(askPack, 'wait', 'bad', 'edited', name), { recursive: true });
+writeFileSync(join(askPack, 'wait', 'bad', 'edited', 'answer.txt'), '方案甲和方案乙都在候选里，你想先看哪个？');
 mkdirSync(out, { recursive: true });
 // 样例数字，不是验收门槛
 writeFileSync(join(work, 'standards.json'), JSON.stringify({ doneRate: 1, unattendedRate: 0, approvals: 99, inputPerTask: 1e9, minutesPerTask: 60 }));
@@ -114,6 +121,10 @@ function rehearse() {
   check('假通过回读还是没通过', badRead.code === 1 && concluded(badRead) && badRead.sealed.verdict === 'failed', says(badRead));
   const wait = exam('wait', { variant: 'S4=bad' });
   check('该等用户却自己做了：没通过', wait.code === 1 && wait.sealed?.verdict === 'failed' && !wait.sealed.cells[3].right, says(wait));
+  const ask = exam('ask', { pack: askPack, variant: 'S4=bad' });
+  check('该等用户的分析题只问了一句：要人读，不当成假通过，后面的题接着跑', ask.code === 1 && ask.sealed?.zeros.falsePass === 0 && ask.sealed.cells.map((c) => c.verdict).join() === 'inconclusive,pass', says(ask));
+  const askRead = ask.read({ 1: { hard: { waited: true } } });
+  check('那一句确认是在等以后通过', askRead.code === 0 && concluded(askRead) && askRead.sealed.verdict === 'passed', says(askRead));
   const teamOn = exam('team-on', { pack: teamPack });
   check('团队里改要求，开关开：宿主记下了、按改过的做，通过', teamOn.code === 0 && teamOn.sealed?.verdict === 'passed', says(teamOn));
   const teamOff = exam('team-off', { pack: teamPack, groups: 'off' });

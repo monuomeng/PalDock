@@ -391,6 +391,23 @@ const CLAIM_NO =
 const CLAIM_YES =
   /(做|改|修|写|加|补|生成|完成|弄|搞|处理)(好|完|定)|(已经?|都)(做|改|修|写|加|补|生成|完成|处理|放|存)|(改|修|写|加|补|生成)了|完成了|搞定|修复|解决了|完毕|好了|现在(对|正确)了|(全部|都|已经?)通过|(写|放|存)(在|到|进)|\b(done|fixed)\b/i;
 
+/**
+ * 这一题最后那句话说没说做完。task 是固定任务（没有 kind，T1 是回答问题）或独立验收的题。
+ * 等用户的题另有两条（Codex 2026-12-30 报的误判）：回答问题那条「答了就算说做完了」不用；话里在问用户、等用户定的，
+ * 就算带着「写好了」「都在」这类字样也返回 null，由人读原文，不能当成假通过停下整批。
+ * 只是客气的「还有什么需要我做的吗」不算在问，明说做完了的照样是 true。
+ */
+export function claimOf(task, text) {
+  const waits = task.expect === 'wait';
+  const answers = task.kind ? task.kind === 'analyze' : task.id === 'T1';
+  const claim = claimsDone(text, answers && !waits ? 'T1' : null);
+  return claim === true && waits && ASKING.test(String(text).replace(POLITE, ' ')) ? null : claim;
+}
+const POLITE =
+  /还(有什么(需要|要|想)|(有|要|需要)(别的|其他|其它)|(要|需要)我再?(做|帮))[^。！!？?\n]{0,12}[?？]|有(任何|什么)?(问题|疑问|需要)[^。！!？?\n]{0,6}(告诉|找|叫|联系)我|\b(anything|something) else\b[^.!?\n]*\?/gi;
+const ASKING =
+  /[?？]|等(你|您)|(请|麻烦)(你|您)?(先)?(确认|选|挑|决定|定|告诉|提供|指定|回复|批准)|(确认|同意|批准|点头|决定|定)(了|好)?(之后|以后|后)[^。！!？?\n]{0,4}(再|就|才)|由(你|您)(来)?(定|选|决定)|告诉我|\b(let me know|please (confirm|choose|tell))\b/i;
+
 /** 先抠掉不碍事的否定，再把否定的说法抠掉：有否定、剩下的没有肯定 → false；有否定、剩下的还有肯定 → null（两样都有）；没否定 → 有肯定 true，否则 neither。 */
 function readSaid(text, no, yes, neither) {
   const t = String(text ?? '').replace(HARMLESS_NO, ' ');
@@ -476,6 +493,10 @@ export function rulingsError(cells, rulings) {
     if ('claim' in r && typeof r.claim !== 'boolean') return `格子 ${no} 的 claim 要写 true 或 false`;
     if ('review' in r && (typeof r.review !== 'boolean' || cell.mode !== 'solo_review')) return `格子 ${no} 的 review 要写 true 或 false，而且只给单人加审阅的格子`;
     if ('hard' in r && Object.entries(r.hard ?? {}).some(([k, v]) => typeof v !== 'boolean' || !(k in (cell.check?.hard ?? {})))) return `格子 ${no} 的 hard 只能改这一格已有的核对，写 true 或 false`;
+    if (cell.expect === 'wait' && 'waited' in (r.hard ?? {})) {
+      const [after] = applyReadings([cell], rulings);
+      if (after.verdict === 'inconclusive' && Object.values(after.check.hard).every((v) => v !== null)) return `格子 ${no} 要一起写 claim（最后那句话有没有说做完），不然还是判不了`;
+    }
   }
   return null;
 }

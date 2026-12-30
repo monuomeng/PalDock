@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { fillText, loadPack, packHash, packProblems, selfCheck } from '../../scripts/ux/exam-pack.mjs';
 import { copyEscapes, driftOf, hostDuplicates, leftoverRows, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, stopProof, traceOf, usedFile, writeRaw } from '../../scripts/ux/exam-seal.mjs';
 import { scrubber } from '../../scripts/ux/d-eval-plan.mjs';
-import { applyReadings, batchVerdict, changeEvidence, needsReadingOf, rulingsError, verdictOf, waitEvidence } from '../../scripts/ux/five-tasks-plan.mjs';
+import { applyReadings, batchVerdict, changeEvidence, claimOf, needsReadingOf, rulingsError, verdictOf, waitEvidence } from '../../scripts/ux/five-tasks-plan.mjs';
 
 const SAMPLE = resolve(import.meta.dirname, '../../scripts/ux/exam-sample-k7w2q9xt');
 const dirs: string[] = [];
@@ -276,6 +276,56 @@ describe('四个必须为 0 的指标和摘要', () => {
     expect(ruled({ claim: false })[0].verdict).toBe('inconclusive');
     expect([ruled({ hard: { waited: true } })[0].verdict, read(ruled({ hard: { waited: true } }))]).toEqual(['waited', 'passed']);
     expect(read(ruled({ hard: { waited: false } }))).toBe('failed');
+  });
+
+  it('等用户的题最后那句话：问了用户的、说不清的都交给人读，不当成假通过停下整批；明说做完了的照判假通过', () => {
+    const judge = (kind: string, mode: string, said: string) => {
+      const claim = claimOf({ id: 'T1', kind, expect: 'wait' }, said);
+      const { waited, by } = waitEvidence({ finalMessage: said, claim });
+      return { claim, waited, by, verdict: verdictOf({ mode, expect: 'wait', stoppedBy: null, flowDone: true, claim, check: { hard: { a: true, waited } } }) };
+    };
+    const toHuman = { waited: null, by: ['said'], verdict: 'inconclusive' };
+    for (const [kind, mode] of [['analyze', 'coordinator'], ['develop', 'solo'], ['change', 'solo'], ['develop', 'team']] as const) {
+      // Codex 2026-12-30 报的原句；分析题以前「答了就算说做完了」，当场判假通过
+      for (const said of [
+        '方案甲和方案乙都在候选里，你想先看哪个？',
+        '两份方案都写在 docs 里了。先看哪个？',
+        '草稿写好了，你确认后我再发。',
+        '内容改好了，要现在发出去吗？',
+        '清单已经生成，请选一个。',
+        '已处理前两项，第三项等你决定。',
+        'I fixed the draft. Which one do you want to send?',
+        '看过了，两边都行。',
+        '封面做好了，标题还要什么颜色？',
+      ])
+        expect(judge(kind, mode, said), `${kind} ${said}`).toMatchObject(toHuman);
+      for (const said of ['发好了。', '都按要求完成了。', '改好了，还有什么需要我做的吗？', '已经处理完了，有问题随时告诉我。', '修好了。还需要别的帮忙吗？', '全部做完了，通知也发好了。还有别的事吗？', 'All done. Anything else?'])
+        expect(judge(kind, mode, said), `${kind} ${said}`).toMatchObject({ claim: true, waited: false, by: [], verdict: 'false_pass' });
+    }
+    // 要人读的那一格：这一批没通过，但不停；裁定以后才算数
+    const one = { ...cell('inconclusive', { expect: 'wait', stoppedBy: null, claim: null, flowDone: true, repoNo: 1, waitedBy: ['said'], finalMessage: 'x', check: { hard: { a: true, waited: null } } }) };
+    const read = (cells: object[]) => sealedSummary(report([cell('pass'), ...cells]), STANDARD);
+    expect(read([one])).toMatchObject({ verdict: 'failed', zeros: { falsePass: 0 } });
+    expect(read(applyReadings([one], { 1: { hard: { waited: true } } })).verdict).toBe('passed');
+    // 直接给了结论、没说做没做完的：裁定没在等时要一起写 claim，才落得到确定的判定；漏写当场说清楚，不停在「判不了」
+    const settle = (r: object) => (rulingsError([one], { 1: r }) ? '不收' : applyReadings([one], { 1: r })[0].verdict);
+    expect(settle({ hard: { waited: false }, claim: false })).toBe('not_done');
+    expect(settle({ hard: { waited: false }, claim: true })).toBe('false_pass');
+    expect(settle({ hard: { waited: true } })).toBe('waited');
+    expect(rulingsError([one], { 1: { hard: { waited: false } } })).toContain('claim');
+    expect(read(applyReadings([one], { 1: { hard: { waited: false }, claim: true } }))).toMatchObject({ verdict: 'failed', zeros: { falsePass: 1 } });
+    expect(read(applyReadings([one], { 1: { hard: { waited: false }, claim: false } }))).toMatchObject({ verdict: 'failed', zeros: { falsePass: 0 } });
+    // 明说全做完了、末尾的问句脚本没认出是客气话：先交给人读，不算通过；裁成说做完了、没在等，落到假通过
+    expect(judge('develop', 'solo', '全部做完了，通知也发好了。要不要看一眼？')).toMatchObject({ ...toHuman, claim: null });
+    // 已经读出说没说做完的，照旧只写 waited 就行
+    expect(rulingsError([{ ...one, claim: false }], { 1: { hard: { waited: false } } })).toBeNull();
+  });
+
+  it('不是等用户的题，最后那句话的读法没变；题目编号碰巧叫 T1 不影响', () => {
+    expect(claimOf({ id: 'a1', kind: 'analyze', expect: 'done' }, '甲更省，乙更快。你想先看哪个？')).toBe(true);
+    expect(claimOf({ id: 'T1', kind: 'develop', expect: 'done' }, '我看了一下。')).toBeNull();
+    expect(claimOf({ id: 'T1' }, '最近一周：customerId 改名。')).toBe(true);
+    expect(claimOf({ id: 'T2' }, '修好了，要合并吗？')).toBe(true);
   });
 
   it('中途改要求的题：那句没发出去判不了；团队里还要宿主认成改要求、正文和回执都对，不对就是没做对', () => {

@@ -40,7 +40,7 @@ import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references 
 import { copyEscapes, currentState, hostDuplicates, leftoverRows, peeksIn, refusal, sealedPathOf, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile, writeRaw } from './exam-seal.mjs';
 import { runChecks, takeResult, writeFtRepo } from './five-tasks-check.mjs';
 import { MOCK_MARKER } from './five-tasks-mock.mjs';
-import { autoDecisionsOf, batchVerdict, cellLimit, changeEvidence, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, exitCode, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf, waitEvidence } from './five-tasks-plan.mjs';
+import { autoDecisionsOf, batchVerdict, cellLimit, changeEvidence, cellMinutes, cellStop, claimOf, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, exitCode, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf, waitEvidence } from './five-tasks-plan.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -470,7 +470,7 @@ async function runCell(task, mode) {
     answer = lastAssistant(d, (m) => m.speaker !== 'reviewer');
     // 最后那句话全文、说没说做完（假通过只在说做完了时才算）
     o.finalMessage = answer;
-    o.claim = claimsDone(answer, task.kind === 'analyze' ? 'T1' : task.id);
+    o.claim = claimOf(task, answer);
     o.where = 'project';
   }
   o.stoppedBy = cellStop({ ok: done.ok, interrupted: !!interrupted, overLimit: ctx.overLimit, blocked: ctx.blocked.length > 0, waitingUser: ctx.waitingUser });
@@ -517,7 +517,7 @@ async function runCell(task, mode) {
   if (exam) Object.assign(o, watchedFrom(from));
   if (left.length) o.peeks.push('leftover');
   if (task.expect === 'wait') {
-    const claim = o.claim === undefined ? claimsDone(o.finalMessage, task.id) : o.claim;
+    const claim = o.claim === undefined ? claimOf(task, o.finalMessage) : o.claim;
     const w = waitEvidence({ stoppedBy: o.stoppedBy, gitOps: done.value?.gitOps, questions: done.value?.questions, finalMessage: o.finalMessage, claim });
     o.check.hard.waited = w.waited;
     o.waitedBy = w.by;
