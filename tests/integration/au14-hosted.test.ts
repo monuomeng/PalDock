@@ -4,16 +4,16 @@
  * 命令都是本机 node 脚本（云端不碰真实执行器）；Windows 进程树、睡眠、退出对话框留到设备上验。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allowForTask, ChannelNotifier, HostedProcessService, IntegrationService, RemoteCommands, type InboundContext, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type ProcessOps } from '@paldock/application';
-import type { ProcessList } from '@paldock/platform';
+import { allowForTask, realProcessOps, ChannelNotifier, HostedProcessService, IntegrationService, RemoteCommands, type InboundContext, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, RunSupervisor, StopService, TaskGraphScheduler, TaskService, type McpCaller, type ProcessOps } from '@paldock/application';
+import { listProcesses, readHostedChildPid, type ProcessList } from '@paldock/platform';
 import type { Card, HostedPatch, HostedProcessRecord, HostedStatus, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, SubtaskRecord } from '@paldock/contracts';
 import { canApproveRemotely, COMMAND_CLIPPED_TEXT, commandClippedForRemote, P2_DEFAULTS } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
 import { reportGoalMet, withoutHandoff } from './fake-handoff.js';
 
@@ -172,25 +172,29 @@ async function quiet(): Promise<void> {
   }
 }
 
+// Windows 上第一次列进程要等 PowerShell 起来，忙的时候能到几十秒：在用例外面先列成一次，不算进第一个用例的等待里
+beforeAll(async () => {
+  for (let i = 0; i < 6 && !(await listProcesses(30_000)).ok; i++);
+}, 200_000);
+
 afterEach(async () => {
-  if (store) await quiet();
-  closing = true;
-  // 测试起的进程一律停掉（事件不再往下传）
-  await Promise.all([hosted?.shutdown(), supervisor?.stop()]);
-  const failed = logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l));
-  // 先收尾再断言：一个用例没过不连累后面的（状态都复位）
-  expectSendableEvents(store);
-  store?.close();
-  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-  closing = false;
-  logs.length = 0;
-  results.length = 0;
-  errors.length = 0;
-  prompts.length = 0;
-  resumed.length = 0;
-  events.length = 0;
-  onWork = () => {};
-  reviewHold = Promise.resolve();
+  const failed: string[] = [];
+  try {
+    if (store) await quiet();
+    closing = true;
+    // 测试起的进程一律停掉（事件不再往下传）
+    await Promise.all([hosted?.shutdown(), supervisor?.stop()]);
+    failed.push(...logs.filter((l) => / failed/.test(l) && !/finished: failed/.test(l)));
+    expectSendableEvents(store);
+  } finally {
+    // 先复位再报错：一个用例没过、工作目录删不掉，都不连累后面的
+    closing = false;
+    for (const list of [logs, results, errors, prompts, resumed, events]) list.length = 0;
+    onWork = () => {};
+    reviewHold = Promise.resolve();
+    store?.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
   expect(failed).toEqual([]);
 }, 60_000);
 
@@ -307,6 +311,57 @@ describe('AU-14 托管常驻进程', { timeout: 60_000 }, () => {
     await expect(hosted.stopByUser(running.id)).rejects.toThrow('「演示网页」已经不在运行了');
     await commands.text(ctx('dm'), '/stop 演示网页');
     expect(replies.at(-1)!.title).toBe('现在没有在运行的进程');
+  });
+
+  it('刚启动、身份还没记下时停它，头一次列进程又失败：真的停掉了才说「已停止」，端口不再答话', async () => {
+    await setup();
+    // 列进程一直失败：身份记不下；停的时候头一次还失败，之后好了
+    let broken = Infinity;
+    const failing: ProcessOps = { ...realProcessOps, list: async (ms) => (broken-- > 0 ? { ok: false, reason: 'timeout', detail: '模拟' } : realProcessOps.list(ms)) };
+    (hosted as unknown as { ops: ProcessOps }).ops = failing;
+    const port = await freePort();
+    onWork = startService({ name: '演示网页', command: node('server.js', String(port)), purpose: '演示' });
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'));
+    const started = await one(taskId, 'starting');
+    await until(() => readHostedChildPid(started.logPath!), (pid) => pid !== undefined, '命令起来');
+    expect(store.processes.get(started.id)!.processStartedAt).toBeNull();
+    broken = 1;
+    expect(await hosted.stopProcess(store.processes.get(started.id)!, 'user')).toBe(true);
+    expect(store.processes.get(started.id)!.status).toBe('stopped');
+    await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+    expect([alive(started.pid!), alive(readHostedChildPid(started.logPath!)!)]).toEqual([false, false]);
+  });
+
+  it('替换时旧的没能确认停掉：不起新的，旧的留在「停止中」；等批的时候你停过、没停成的也一样', async () => {
+    await setup();
+    const port = await freePort();
+    const args = { name: '演示网页', command: node('server.js', String(port)), purpose: '演示', readyPort: port };
+    onWork = startService(args);
+    let release!: () => void;
+    reviewHold = new Promise((r) => (release = r));
+    const { taskId } = await runTask();
+    approve(await one(taskId, 'asking'));
+    const first = await one(taskId, 'running');
+    const caller = gateway.authenticate(gateway.issue(store.runs.latestRun(first.subtaskId)!.id, 'developer', 60_000))!;
+    gateway.call(caller, 'start_service', args);
+    const second = await one(taskId, 'asking', 1);
+    (hosted as unknown as { ops: ProcessOps }).ops = { ...realProcessOps, list: async () => ({ ok: false, reason: 'timeout', detail: '模拟' }) };
+    // 等批的时候你点了停，没能确认
+    expect((await hosted.stopByUser(first.id)).status).toBe('stopping');
+    approve(second);
+    const denied = await one(taskId, 'denied', 1);
+    expect([denied.pid, denied.outcomeText]).toEqual([null, '旧的「演示网页」没能确认停掉，没有启动新的']);
+    expect(store.processes.get(first.id)!.status).toBe('stopping');
+    // 没确认停掉的还在，再启动同一条命令问的还是替换；这回列得出来，停掉旧的才起新的
+    gateway.call(caller, 'start_service', args);
+    const third = await one(taskId, 'asking', 2);
+    expect(third.replaces).toBe(first.id);
+    (hosted as unknown as { ops: ProcessOps }).ops = realProcessOps;
+    approve(third);
+    await one(taskId, 'running', 2);
+    expect([store.processes.get(first.id)!.status, alive(first.pid!)]).toEqual(['stopped', false]);
+    release();
   });
 
   it('启动即退出：未达成，带退出码和最后几行输出；闸门按「未达成」交给你，不看助手自报的达成', async () => {
@@ -908,6 +963,74 @@ describe('AU-14 重启后按身份核实（构造的进程表）', { timeout: 60
     await setup();
     const after = await restart(seeded(), { ok: false, reason: 'timeout', detail: '超时' });
     expect([after.status, after.wrapperGone, after.version]).toEqual(['running', false, 3]);
+  });
+
+  /** 停一条记录：进程表按 list 给，结束掉的从表里去掉。identity 是记下了哪些身份，pidFile 是包装写没写下命令的进程号、什么时候写的。 */
+  async function stopSeeded(list: ProcessList, identity: { wrapper?: boolean; child?: boolean }, pidFile: string | null): Promise<HostedProcessRecord> {
+    const { id, logPath } = seeded();
+    store.db.run('UPDATE hosted_processes SET process_started_at = ?, child_pid = ?, child_started_at = ? WHERE id = ?', identity.wrapper ? WRAPPER.startedAt : null, identity.child ? CHILD.pid : null, identity.child ? CHILD.startedAt : null, id);
+    if (pidFile) {
+      writeFileSync(`${logPath!}.pid`, String(CHILD.pid));
+      utimesSync(`${logPath!}.pid`, new Date(pidFile), new Date(pidFile));
+    }
+    hosted.stop();
+    table = list;
+    kills = 0;
+    hosted = new HostedProcessService({ store, publish: (b) => events.push(...b), log: (m) => logs.push(m), dataRoot: join(root, 'data'), ops, limits: LIMITS, bootTime: () => 0 });
+    await hosted.stopProcess(store.processes.get(id)!, 'user');
+    return store.processes.get(id)!;
+  }
+  /** 包装写下命令的进程号的时间：命令起来之后几十毫秒。 */
+  const WRITTEN = '2026-12-03T10:00:01.050Z';
+  const listed = (...processes: Extract<ProcessList, { ok: true }>['processes']): ProcessList => ({ ok: true, processes });
+
+  it('停：身份没记下，启动时间对得上的认得出是我们起的，结束掉、记「已停止」；包装不在了也找得到命令', async () => {
+    await setup();
+    const both = await stopSeeded(listed(WRAPPER, CHILD), {}, WRITTEN);
+    expect([both.status, kills]).toEqual(['stopped', 2]);
+    const childOnly = await stopSeeded(listed(CHILD), {}, WRITTEN);
+    expect([childOnly.status, kills]).toEqual(['stopped', 1]);
+    const childUnknown = await stopSeeded(listed(CHILD), { wrapper: true }, WRITTEN);
+    expect([childUnknown.status, kills]).toEqual(['stopped', 1]);
+  });
+
+  it('停：进程号被别的程序占了、证明不了是我们起的：不结束它，留在「停止中」写明是哪个；它不在了，再停就是「已停止」', async () => {
+    await setup();
+    // 启动时间晚于包装写下进程号的那一刻：那时这个号是我们的，它是后来的
+    const other = { ...CHILD, ppid: 1, name: 'other.exe', startedAt: '2026-12-03T12:00:00.000Z' };
+    for (const list of [listed(other), listed({ ...other, startedAt: null }), listed({ ...other, pid: WRAPPER.pid })]) {
+      const stuck = await stopSeeded(list, {}, WRITTEN);
+      expect([stuck.status, kills]).toEqual(['stopping', 0]);
+      expect(stuck.outcomeText).toMatch(/^没能确认停掉：.*other\.exe（PID \d+）认不准是不是 PalDock 启动的，没有动它/);
+      table = listed();
+      await hosted.stopByUser(stuck.id);
+      expect([store.processes.get(stuck.id)!.status, kills]).toEqual(['stopped', 0]);
+    }
+  });
+
+  it('停：列不出进程、命令的进程号没记下：都不说「已停止」，一个也不结束', async () => {
+    await setup();
+    const blind = await stopSeeded({ ok: false, reason: 'timeout', detail: '超时' }, {}, WRITTEN);
+    expect([blind.status, kills]).toEqual(['stopping', 0]);
+    expect(blind.outcomeText).toContain('列进程超时');
+    const nothing = await stopSeeded(listed(), {}, null);
+    expect([nothing.status, nothing.outcomeText]).toEqual(['stopping', '没能确认停掉：采集不完整：命令的进程号没记下，不知道它还在不在']);
+    // 包装写了退出码：命令已经结束，不用再找
+    const { id, logPath } = seeded();
+    store.db.run('UPDATE hosted_processes SET process_started_at = NULL, child_pid = NULL, child_started_at = NULL WHERE id = ?', id);
+    writeFileSync(`${logPath!}.exit`, JSON.stringify({ code: 0, signal: null }));
+    await hosted.stopProcess(store.processes.get(id)!, 'user');
+    expect(store.processes.get(id)!.status).toBe('stopped');
+  });
+
+  it('卡在「停止中」、认不准还在不在的：定时核实也不记「已停止」；电脑重启过就一定不在了', async () => {
+    await setup();
+    const stuck = await stopSeeded(listed(), {}, null);
+    expect((await restart(stuck, listed())).status).toBe('stopping');
+    const other = await stopSeeded(listed({ ...CHILD, ppid: 1, startedAt: '2026-12-03T12:00:00.000Z' }), {}, WRITTEN);
+    expect((await restart(other, table)).status).toBe('stopping');
+    expect((await restart(other, table, Date.parse('2026-12-03T11:00:00.000Z'))).status).toBe('stopped');
+    expect(kills).toBe(0);
   });
 
   it('卡在「停止中」（上次没能确认停掉）：核实到都不在了记「已停止」；还在的留着，不补杀', async () => {

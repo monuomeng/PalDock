@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { childEnv, nodeRuntimeEnv } from './child-env.js';
 
 /**
@@ -90,6 +90,11 @@ export function readHostedChildPid(logPath: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** 包装是什么时候写下命令的 PID 的（毫秒）；还没写为 undefined。那一刻包装和命令都已经起来了，两个进程号都在我们手里。 */
+export function hostedChildPidAt(logPath: string): number | undefined {
+  return statSync(`${logPath}.pid`, { throwIfNoEntry: false })?.mtimeMs;
 }
 
 /** 日志最后几行（只读文件末尾 maxBytes 字节）；没有日志为空串。 */
