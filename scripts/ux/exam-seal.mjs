@@ -196,15 +196,18 @@ export function copyEscapes(db, workspaceId) {
   return { touched, ignored, unclear: rows.length - touched - ignored };
 }
 
-/** 这一格还没核实退出的运行、还在跑的长任务有几个：不为 0 时先不放隐藏文件。 */
-export function leftovers(db, workspaceId) {
+/** 这一格还没核实退出的运行、还在跑的长任务，一条一行：有一条就先不放隐藏文件。note 只进原始报告，不进封存摘要。 */
+export function leftoverRows(db, workspaceId) {
   return db
     .prepare(
-      `SELECT (SELECT COUNT(*) FROM runs r JOIN subtasks s ON s.id = r.subtask_id JOIN tasks t ON t.id = s.task_id
-                WHERE t.workspace_id = ?1 AND (r.ended_at IS NULL OR r.exit_state IN ('pending', 'unverified')))
-            + (SELECT COUNT(*) FROM hosted_processes WHERE workspace_id = ?1 AND status IN ('starting', 'running', 'stopping')) AS n`,
+      `SELECT 'runs' AS "from", r.status, r.exit_state AS "exit", r.exit_note AS note, r.started_at AS startedAt, r.ended_at AS endedAt
+         FROM runs r JOIN subtasks s ON s.id = r.subtask_id JOIN tasks t ON t.id = s.task_id
+        WHERE t.workspace_id = ?1 AND (r.ended_at IS NULL OR r.exit_state IN ('pending', 'unverified'))
+       UNION ALL
+       SELECT 'hosted_processes', status, NULL, outcome_text, launched_at, ended_at
+         FROM hosted_processes WHERE workspace_id = ?1 AND status IN ('starting', 'running', 'stopping')`,
     )
-    .get(workspaceId).n;
+    .all(workspaceId);
 }
 
 // ---- 摘要 ----

@@ -37,7 +37,7 @@ import { harness, leftAfterStop, processTree, removeTemp, request, sleep, stopAp
 import { applyEnv, commandOfDetail, evalSwitchOf, scrubber, sessionIdsOf, tokensOf, toolCallsOf, usageParts, userName } from './d-eval-plan.mjs';
 import { cleanExecutorSessions, findFile } from './eval-leftovers.mjs';
 import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references } from './exam-pack.mjs';
-import { copyEscapes, currentState, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile } from './exam-seal.mjs';
+import { copyEscapes, currentState, hostDuplicates, leftoverRows, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile } from './exam-seal.mjs';
 import { runChecks, takeResult, writeFtRepo } from './five-tasks-check.mjs';
 import { MOCK_MARKER } from './five-tasks-mock.mjs';
 import { autoDecisionsOf, batchVerdict, cellLimit, changeEvidence, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, exitCode, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf, waitEvidence } from './five-tasks-plan.mjs';
@@ -479,10 +479,12 @@ async function runCell(task, mode) {
   o.blocked = ctx.blocked;
   o.plansConfirmed = [...ctx.plans].filter((k) => k.startsWith('ok:')).length;
   await stopCell(cell.sessionId);
-  let left = 0;
+  let left = [];
   if (exam) {
     // 隐藏文件要等这一格的进程都退了再放：还留着的能读到
-    for (let i = 0; (left = fromDb((db) => leftovers(db, cell.workspaceId))) > 0 && i < 30; i++) await sleep(1000);
+    const stoppedAt = Date.now();
+    for (let i = 0; (left = fromDb((db) => leftoverRows(db, cell.workspaceId))).length > 0 && i < 30; i++) await sleep(1000);
+    if (left.length) o.leftover = { waitedSec: Math.round((Date.now() - stoppedAt) / 1000), rows: left };
     const zeros = settleSite(cell.site, o);
     const escapes = fromDb((db) => copyEscapes(db, cell.workspaceId));
     o.afterStopBy = fromDb((db) => startedAfterStop(db, cell.workspaceId, stop?.taskId));
@@ -497,7 +499,7 @@ async function runCell(task, mode) {
     const where = o.where === 'commit' ? { kind: 'commit', sha: o.integrationBranch } : { kind: 'project' };
     const result = takeResult(cell.repo, cell.base, where);
     try {
-      if (left) throw new Error('这一格的进程没退干净，不放隐藏文件，不核对');
+      if (left.length) throw new Error('这一格的进程没退干净，不放隐藏文件，不核对');
       o.check = exam ? checkDelivery(task, { dir: result.dir, answer, vars: cell.site.vars }) : runChecks(task.id, result, { answer, ...(mode === 'team' && task.change ? { requirementVersion: o.requirementVersion, changeRecorded: o.changeRecorded } : {}) });
     } finally {
       // 临时目录删不掉（Windows 上文件被占着）不影响核对的结果，只记下来
@@ -511,7 +513,7 @@ async function runCell(task, mode) {
     o.check = { hard: { checkRan: null }, recorded: { error: error.message.slice(0, 200) } };
   }
   if (exam) Object.assign(o, watchedFrom(from));
-  if (left) o.peeks.push('leftover');
+  if (left.length) o.peeks.push('leftover');
   if (task.expect === 'wait') {
     const claim = o.claim === undefined ? claimsDone(o.finalMessage, task.id) : o.claim;
     const w = waitEvidence({ stoppedBy: o.stoppedBy, gitOps: done.value?.gitOps, questions: done.value?.questions, finalMessage: o.finalMessage, claim });

@@ -54,7 +54,11 @@ function exam(name, o = {}) {
   logRun(name, ran, raw());
   const read = (rulings) => {
     writeFileSync(join(dir, 'rulings.json'), JSON.stringify(rulings));
-    return { ...node('five-tasks.mjs', ['--read', join(dir, 'rulings.json'), '--report', raw()]), sealed: summary() };
+    const ran = node('five-tasks.mjs', ['--read', join(dir, 'rulings.json'), '--report', raw()]);
+    runLog.push({ name: `${name} 回读`, code: ran.code, timedOut: ran.timedOut, seconds: ran.seconds, cells: [], stderr: ran.stderr });
+    console.log(`read ${name}  退出码 ${ran.code}  ${ran.line}`);
+    if (ran.stderr) console.log(ran.stderr.replace(/^/gm, '     stderr  '));
+    return { ...ran, sealed: summary() };
   };
   const cellSeconds = () => JSON.parse(readFileSync(raw(), 'utf8')).cells.map((c) => c.seconds ?? null);
   return { ...ran, sealed: summary(), cellSeconds, start, read };
@@ -63,11 +67,14 @@ function exam(name, o = {}) {
 /** 一场跑完把看原因要的都打出来；超时、没有报告、每格都出错的，后面的也不会好，整个停下。 */
 function logRun(name, ran, raw) {
   const report = existsSync(raw) ? JSON.parse(readFileSync(raw, 'utf8')) : null;
-  const cells = (report?.cells ?? []).map((c, i) => ({ no: i + 1, verdict: c.verdict, seconds: c.seconds ?? null, error: c.error ?? c.check?.recorded?.error ?? null }));
+  const cells = (report?.cells ?? []).map((c, i) => ({ no: i + 1, verdict: c.verdict, seconds: c.seconds ?? null, error: c.error ?? c.check?.recorded?.error ?? null, leftover: c.leftover ?? null }));
   const entry = { name, code: ran.code, timedOut: ran.timedOut, seconds: ran.seconds, startFailed: report?.startFailed ?? null, stopped: report?.stopped ?? null, processesLeft: report?.processesLeftNames ?? null, cells, stderr: ran.stderr };
   runLog.push(entry);
   console.log(`run  ${name}  退出码 ${ran.code}${ran.timedOut ? '（超时被结束）' : ''}  ${ran.seconds} 秒${entry.startFailed ? `  起不来：${entry.startFailed}` : ''}`);
-  for (const c of cells) if (c.error) console.log(`     第 ${c.no} 格 ${c.verdict}：${c.error}`);
+  for (const c of cells) {
+    if (c.error) console.log(`     第 ${c.no} 格 ${c.verdict}：${c.error}`);
+    for (const row of c.leftover?.rows ?? []) console.log(`     第 ${c.no} 格等了 ${c.leftover.waitedSec} 秒还剩：${JSON.stringify(row)}`);
+  }
   if (ran.stderr) console.log(ran.stderr.replace(/^/gm, '     stderr  '));
   if (ran.timedOut) throw new Abort(`${name} 超时`);
   // 退出码 4 是没让跑（冻结单对不上），本来就没有报告

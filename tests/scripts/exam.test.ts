@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { openStore } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fillText, loadPack, packHash, packProblems, selfCheck } from '../../scripts/ux/exam-pack.mjs';
-import { copyEscapes, driftOf, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, stopProof, traceOf, usedFile } from '../../scripts/ux/exam-seal.mjs';
+import { copyEscapes, driftOf, hostDuplicates, leftoverRows, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, stopProof, traceOf, usedFile } from '../../scripts/ux/exam-seal.mjs';
 import { applyReadings, batchVerdict, changeEvidence, needsReadingOf, rulingsError, verdictOf, waitEvidence } from '../../scripts/ux/five-tasks-plan.mjs';
 
 const SAMPLE = resolve(import.meta.dirname, '../../scripts/ux/exam-sample-k7w2q9xt');
@@ -128,9 +128,14 @@ describe('四个必须为 0 的指标和摘要', () => {
     expect(startedAfterStop(db, a.ws)).toEqual({});
     at(b.run(), '2026-01-01T00:00:09.000Z');
     const late = a.run();
-    expect(leftovers(db, a.ws)).toBe(1);
+    expect(leftoverRows(db, a.ws)).toMatchObject([{ from: 'runs', exit: null }]);
     at(late, '2026-01-01T00:00:06.000Z');
-    expect([leftovers(db, a.ws), leftovers(db, b.ws)]).toEqual([0, 0]);
+    expect([leftoverRows(db, a.ws), leftoverRows(db, b.ws)]).toEqual([[], []]);
+    // 结束了但没核实退出的也算，带上原因
+    store.db.run(`UPDATE runs SET exit_state = 'unverified', exit_note = '采集不完整' WHERE id = ?`, late);
+    expect(leftoverRows(db, a.ws)).toMatchObject([{ from: 'runs', status: 'succeeded', exit: 'unverified', note: '采集不完整', endedAt: '2026-01-01T00:00:06.000Z' }]);
+    expect(leftoverRows(db, b.ws)).toEqual([]);
+    store.db.run(`UPDATE runs SET exit_state = 'exited' WHERE id = ?`, late);
     expect(startedAfterStop(db, a.ws)).toEqual({ work: 1 });
     expect(startedAfterStop(db, b.ws)).toEqual({});
 
