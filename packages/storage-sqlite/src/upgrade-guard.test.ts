@@ -232,19 +232,20 @@ describe('升级数据没成功', () => {
 
   it('备份写到一半进程被强行结束：留下的带 .partial，不像好的；下次照常备份、升级', async () => {
     await seeded(66);
-    const db = Database.open(file);
-    // 大一点，抄的时候才来得及结束它。放在一张没人用的表里：塞进消息的话，还要给这 60 MB 建搜索索引，Windows 上慢到超时
-    db.raw.exec(`CREATE TABLE padding (x BLOB);
-      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60) INSERT INTO padding SELECT randomblob(1048576) FROM n`);
-    db.close();
+    // 每次只抄一页，抄过一页就结束自己：不靠塞大库抢时间。以前塞 60 MB，一条要写 190 MB，构建机的盘一慢就超时
+    const oneByOne = `import { backup as real, DatabaseSync } from 'node:sqlite';
+      export { DatabaseSync };
+      export const backup = (db, path) => real(db, path, { rate: 1, progress: () => process.kill(process.pid, 'SIGKILL') });`;
     const script = `
-      import { existsSync, readdirSync } from 'node:fs';
-      import { openStore } from ${JSON.stringify(new URL('../dist/index.js', import.meta.url).href)};
-      const [dir] = process.argv.slice(1);
-      setInterval(() => { if (existsSync(dir + '/backups') && readdirSync(dir + '/backups').length) process.kill(process.pid, 'SIGKILL'); }, 0);
-      await openStore(dir);`;
-    expect(spawnSync(process.execPath, ['--input-type=module', '-e', script, dir]).status).not.toBe(0);
-    expect(readdirSync(backups).length).toBeGreaterThan(0);
+      import { registerHooks } from 'node:module';
+      const url = ${JSON.stringify(`data:text/javascript,${encodeURIComponent(oneByOne)}`)};
+      registerHooks({ resolve: (name, context, next) => (name === 'node:sqlite' && context.parentURL?.startsWith('file:') ? { url, shortCircuit: true } : next(name, context)) });
+      const { openStore } = await import(${JSON.stringify(new URL('../dist/index.js', import.meta.url).href)});
+      await openStore(process.argv[1]);`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, dir], { encoding: 'utf8' });
+    expect(child.stderr).toBe('');
+    expect(child.status).not.toBe(0);
+    expect(readdirSync(backups).filter((name) => name.endsWith('.db.partial'))).toHaveLength(1);
     expect(backupFiles()).toEqual([]);
     (await openStore(dir, now)).close();
     expect(readdirSync(backups)).toEqual(backupFiles());
