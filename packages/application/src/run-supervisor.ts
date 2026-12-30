@@ -539,10 +539,10 @@ export class RunSupervisor {
     for (const timer of this.routeTimers) clearTimeout(timer);
     this.routeTimers.clear();
     this.queue.length = 0;
-    // 已经结束、正在记这一轮留下的进程的：不等了，直接结束它们的进程树（不然进程还占着工作目录）
+    // 已经结束、正在记这一轮留下的进程的：不等了，直接结束它们的进程树（不然进程还占着工作目录）；叫停过的先等第一份快照拍完（限时）
     const leaving = [...this.leaving.values()];
     for (const l of leaving) l.abort();
-    await Promise.all(leaving.map((l) => l.handle.dispose()));
+    await Promise.all(leaving.map((l) => l.end()));
     const exited = await Promise.all(
       [...this.live.values()].map(async (live) => {
         live.guard?.stop();
@@ -1190,7 +1190,8 @@ export class RunSupervisor {
           // 评估开关开着时协调助手那一轮不给 PowerShell：宿主的只读判断只认得 Bash 那种写法（监督线程 2026-12-09 定）；
           // Codex 不起自己的子代理（multi_agent）：子代理不走 PalDock 的派工，审批和沙箱都没验证过（重跑 B 第二段之后定）
           ...(this.coordinatorReadOnlyRound(live) ? { disallowedTools: ['PowerShell'], disabledFeatures: ['multi_agent'] } : {}),
-          beforeExit: () => this.recordLeftover(live),
+          // 执行器自己结束进程树之前，也要等叫停时的第一份快照拍完（限时，见 checkExit）
+          beforeExit: () => Promise.all([this.recordLeftover(live), live.exitSnapshot]).then(() => undefined),
         },
         (event) => this.onEvent(live, event),
       );
@@ -2248,7 +2249,7 @@ export class RunSupervisor {
   }
 
   /** 这一轮已结束、正在记留下的进程的 Run（AU-14）：服务停止时放手并直接结束执行器进程树。 */
-  private readonly leaving = new Map<string, { abort: () => void; handle: RuntimeRun }>();
+  private readonly leaving = new Map<string, { abort: () => void; end: () => Promise<void> }>();
 
   private get processes(): ProcessOps {
     return this.deps.processes ?? realProcessOps;
@@ -2283,7 +2284,7 @@ export class RunSupervisor {
     // 服务要停时不等列进程：放手让执行器马上结束进程树（stop() 里也直接结束它）
     const cut = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), ms);
-      this.leaving.set(live.run.id, { abort: () => resolve(null), handle });
+      this.leaving.set(live.run.id, { abort: () => resolve(null), end: () => Promise.resolve(live.exitSnapshot).catch(() => undefined).then(() => handle.dispose()) });
     });
     const tree = await Promise.race([work, cut])
       .catch((error) => (this.deps.log(`leftover ${live.run.id} failed: ${errorText(error)}`), null))
@@ -2356,6 +2357,10 @@ export class RunSupervisor {
       this.publish(store.runs.setExitState(live.run.id, 'exited', '执行器还没起来就叫停了', 0));
       return null;
     }
+    // 先等第一份快照拍完再结束进程树（和 quitRun 一样的顺序）：叫停撤销审批后执行器可能马上自己做完，先结束它快照就找不到根进程了
+    // 拍快照出错（存不进库）也照样结束执行器，错误等下面用到快照时再抛
+    const shot = handle.pid === undefined ? null : (live.exitSnapshot ?? this.snapshot(live));
+    await shot?.catch(() => undefined);
     const deadline = Date.now() + this.limits.exitWaitMs;
     let timer: NodeJS.Timeout | undefined;
     const mainExited = await Promise.race([
@@ -2363,13 +2368,12 @@ export class RunSupervisor {
       new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), this.limits.exitWaitMs))),
     ]).finally(() => clearTimeout(timer));
     // 执行器没有独立进程（只在测试的模拟执行器里）：没有可追踪的进程，按 dispose 是否返回判断
-    if (handle.pid === undefined) {
+    if (!shot) {
       const reason = mainExited ? undefined : REASON.exitUnconfirmed(live.run.runtime, Math.round(this.limits.exitWaitMs / 1000));
       this.publish(store.runs.setExitState(live.run.id, mainExited ? 'exited' : 'unverified', reason, 0));
       return null;
     }
-    const first = await (live.exitSnapshot ?? this.snapshot(live));
-    const { tree, verdict } = await verifyAndKill(this.processes, first, {
+    const { tree, verdict } = await verifyAndKill(this.processes, await shot, {
       deadline,
       pollMs: this.limits.exitPollMs,
       rounds: this.limits.exitKillRounds,
