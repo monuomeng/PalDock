@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { judge, percentile } from '../../scripts/p6/soak.mjs';
+import { awakeClock, judge, PAUSE_MS, percentile, powerEvents, sortPauses, withLimit } from '../../scripts/p6/soak.mjs';
 import { buildYear, sizeOf } from '../../scripts/p6/year-data.mjs';
 
 let dir: string;
@@ -79,4 +79,74 @@ describe('长跑的判断', () => {
     expect(percentile([5, 1, 4, 2, 3], 0.95)).toBe(5);
     expect(percentile(Array.from({ length: 100 }, (_, i) => i + 1), 0.95)).toBe(96);
   });
+});
+
+describe('长跑：睡着还是卡住', () => {
+  const T0 = Date.parse('2026-12-30T20:00:00.000Z');
+  const at = (minute: number) => T0 + minute * 60_000;
+  const iso = (minute: number) => new Date(at(minute)).toISOString();
+  const pause = { from: at(10), until: at(40) };
+  const kinds = (events: Parameters<typeof sortPauses>[1], pauses = [pause]) => {
+    const { sleeps, stalls } = sortPauses(pauses, events);
+    return [sleeps.length, stalls.length];
+  };
+
+  it('系统日志记着睡过又醒来，算睡着：三种记法都认', () => {
+    expect(kinds([{ id: 1, at: iso(40.1), sleep: iso(9.9), wake: iso(40) }])).toEqual([1, 0]);
+    expect(kinds([{ id: 107, at: iso(40) }, { id: 42, at: iso(10) }])).toEqual([1, 0]);
+    expect(kinds([{ id: 506, at: iso(5) }, { id: 507, at: iso(40.5) }])).toEqual([1, 0]);
+    // 睡下又醒、马上又睡：几段合起来盖得住就行
+    expect(kinds([{ id: 1, at: iso(20), sleep: iso(10), wake: iso(20) }, { id: 1, at: iso(40), sleep: iso(20.2), wake: iso(40) }])).toEqual([1, 0]);
+  });
+
+  it('查不到日志、没有醒来的记录、醒来在别的时候：都算卡住', () => {
+    expect(kinds(null)).toEqual([0, 1]);
+    expect(kinds([])).toEqual([0, 1]);
+    expect(kinds([{ id: 42, at: iso(10) }])).toEqual([0, 1]);
+    expect(kinds([{ id: 107, at: iso(40) }])).toEqual([0, 1]);
+    expect(kinds([{ id: 1, at: iso(5), sleep: iso(1), wake: iso(5) }])).toEqual([0, 1]);
+    expect(kinds([{ id: 506, at: iso(5) }, { id: 507, at: iso(90) }])).toEqual([0, 1]);
+    expect(sortPauses([pause], null).stalls[0]).toMatchObject({ from: iso(10), until: iso(40), minutes: 30, why: expect.stringContaining('查不到系统日志') });
+  });
+
+  it('只睡了一小会儿，剩下的是卡住；同一段记了两遍的不重复算', () => {
+    const short = { id: 1, at: iso(12), sleep: iso(10), wake: iso(20) };
+    expect(kinds([short])).toEqual([0, 1]);
+    expect(kinds([short, short, short])).toEqual([0, 1]);
+  });
+
+  it('电脑停着的时间不算醒着，记成一段；对时往回拨不减', () => {
+    let now = T0;
+    const clock = awakeClock(() => now);
+    now += 1_000;
+    expect(clock.read()).toBe(1_000);
+    now += PAUSE_MS;
+    expect(clock.read()).toBe(1_000);
+    now -= 5_000;
+    expect(clock.read()).toBe(1_000);
+    now += 2_000;
+    expect(clock.read()).toBe(3_000);
+    expect(clock.pauses).toEqual([{ from: T0 + 1_000, until: T0 + 1_000 + PAUSE_MS }]);
+  });
+
+  it('服务一直不回：到时限报错，不记成电脑停过；中间睡过的不算它的用时', async () => {
+    let now = T0;
+    const clock = awakeClock(() => (now += 1_000));
+    await expect(withLimit(clock, 30_000, () => new Promise(() => {}), 1)).rejects.toMatchObject({ code: 'soak_timeout' });
+    expect(clock.pauses).toEqual([]);
+
+    const slept = withLimit(clock, 30_000, () => new Promise((r) => {
+      now += 60 * 60_000;
+      setTimeout(() => r('好了'), 5);
+    }), 1);
+    await expect(slept).resolves.toMatchObject({ value: '好了' });
+    expect((await slept).ms).toBeLessThan(30_000);
+    expect(clock.pauses).toHaveLength(1);
+  });
+
+  it('系统日志：Windows 上查得到（没有就是空的），别的系统给 null', () => {
+    const events = powerEvents(Date.now() - 60_000);
+    if (process.platform === 'win32') expect(events).toBeInstanceOf(Array);
+    else expect(events).toBeNull();
+  }, 90_000);
 });

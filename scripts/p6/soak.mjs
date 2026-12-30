@@ -13,7 +13,10 @@
  * 采样里的 loopMaxMs、loopP99Ms 是这一分钟里事件循环最长停了多久（服务每 5 秒报一次，取最大）。最后让服务正常退出，再从头查一遍数据库。
  * 每次采样也打印一行（在构建机上跑时只看得到日志）：运行分钟、内存、句柄、数据库、-wal、日志各多大。
  * 句柄数和子进程数 Linux 从 /proc 读，Windows 问系统（还多一个只算自己占的内存 privateMb）；别的系统上只看内存和命令用时。
- * 电脑睡着的时间不算进时长，记在汇总的 sleeps 里，醒来接着跑；--awake 让 Windows 在这期间不自己睡（不改电源设置，脚本一退就作废；合盖、手动睡眠拦不住）。
+ * 脚本自己每秒看一次钟，隔了一分钟以上才轮到，就是整台电脑停过。停的时间不算进时长，接着跑；收尾时查 Windows 的系统日志：记着这段时间睡过又醒来的，进 sleeps；
+ * 日志里没有、查不到、不是 Windows 的，一律进 stalls，「没有卡住过」算没过，是不是睡着由人看。
+ * 对服务的每次调用都计时、有时限（一般 30 秒，备份 5 分钟），到了时限记报错接着跑；连着 10 次到时限，就当服务不会回了，停手收尾。
+ * --awake 让 Windows 在这期间不自己睡（不改电源设置，脚本一退就作废；合盖、手动睡眠拦不住）。
  * 中途要停：在 <out> 里放一个叫 stop 的文件，一轮之内停手、照常收尾出汇总，「跑满」那一项算没过。直接结束脚本进程的话没有汇总，已经采的样都在，临时目录要自己删。
  * 退出码：各项都过 0，有一项没过 1，起不来 2。要在 PalDock 仓库里、`pnpm build` 之后运行。
  */
@@ -30,6 +33,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 过不过的线：句柄数涨 5 个或 5%（Windows 上平时就有几百个）以内都算平；内存、句柄拿热身之后那一段和最后一段的中位数比；命令用时看第 95 百分位（旧标准：切页 100 毫秒）。 */
 export const LIMITS = { memoryGrowth: 0.2, handleGrowth: 5, handleShare: 0.05, p95Ms: 100 };
+
+/** 隔这么久才轮到一次，算整台电脑停过。要比问一次系统内存最久的 30 秒长，那是脚本自己占着。 */
+export const PAUSE_MS = 60_000;
+/** 一次调用最多等多久；连着这么多次等不到，不再等。 */
+const CALL_MS = 30_000;
+const BACKUP_MS = 5 * 60_000;
+const START_MS = 3 * 60_000;
+const HUNG_AFTER = 10;
+/** 一轮比该用的多出这么久，也算卡住：每次调用都没到时限，加起来却很久。 */
+const SLOW_ROUND_MS = 120_000;
 
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 export const percentile = (values, p) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))];
@@ -61,6 +74,105 @@ export function judge(samples, latencies, errors) {
   }
   checks.push({ name: '命令没有报错', ok: errors.length === 0, detail: `${errors.length} 次` });
   return { ok: checks.every((c) => c.ok), checks, parts };
+}
+
+/** 数脚本醒着的时间：每次看钟都加上隔了多久；隔了 PAUSE_MS 以上的不加，记成停过一段。 */
+export function awakeClock(now = Date.now) {
+  let last = now();
+  let awake = 0;
+  const pauses = [];
+  return {
+    pauses,
+    read() {
+      const at = now();
+      // 对时会往回拨，不能减
+      const passed = Math.max(0, at - last);
+      if (passed >= PAUSE_MS) pauses.push({ from: last, until: at });
+      else awake += passed;
+      last = at;
+      return awake;
+    },
+  };
+}
+
+/** 等一次调用，最多等醒着的 limitMs；停着的时间不算它的。返回结果和用时，到了时限就报错。 */
+export async function withLimit(clock, limitMs, run, tickMs = 1000) {
+  const from = clock.read();
+  let timer;
+  const late = new Promise((_, fail) => {
+    timer = setInterval(() => {
+      if (clock.read() - from >= limitMs) fail(Object.assign(new Error(`等了 ${limitMs / 1000} 秒没有回`), { code: 'soak_timeout' }));
+    }, tickMs);
+  });
+  try {
+    const value = await Promise.race([run(), late]);
+    return { value, ms: clock.read() - from };
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/**
+ * 从系统日志的电源事件认出睡着的几段。Power-Troubleshooter 1 自己带着睡下和醒来的时刻；
+ * Kernel-Power 42 睡下、107 醒来，506、507 是新式待机的进和出，两两配对，配不上的不要。
+ */
+export function sleepSpans(events) {
+  const spans = [];
+  const open = {};
+  for (const e of [...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
+    if (e.id === 1) spans.push({ from: Date.parse(e.sleep), until: Date.parse(e.wake) });
+    else if (e.id === 42 || e.id === 506) open[e.id] = Date.parse(e.at);
+    else {
+      const entered = e.id === 107 ? 42 : 506;
+      if (open[entered] !== undefined) spans.push({ from: open[entered], until: Date.parse(e.at) });
+      delete open[entered];
+    }
+  }
+  return spans.filter((s) => s.until > s.from);
+}
+
+/**
+ * 停过的每一段是睡着还是卡住：Windows 记着这段时间里醒来过、而且睡着的时间盖得住它（差一分钟以内），才算睡着。
+ * events 是系统日志里的电源事件，查不到或者不是 Windows 给 null，那就都算卡住。
+ */
+export function sortPauses(pauses, events) {
+  const spans = events ? sleepSpans(events) : [];
+  const sleeps = [];
+  const stalls = [];
+  for (const { from, until } of pauses) {
+    const slept = spans.filter((s) => s.from < until && s.until > from).sort((a, b) => a.from - b.from);
+    let covered = 0;
+    let reached = from;
+    for (const s of slept) {
+      covered += Math.max(0, Math.min(s.until, until) - Math.max(s.from, reached));
+      reached = Math.max(reached, Math.min(s.until, until));
+    }
+    const woke = slept.some((s) => s.until <= until + PAUSE_MS);
+    const entry = { from: new Date(from).toISOString(), until: new Date(until).toISOString(), minutes: Math.round((until - from) / 6000) / 10 };
+    if (woke && until - from - covered < PAUSE_MS) sleeps.push(entry);
+    else stalls.push({ ...entry, why: !events ? '整台电脑停过，查不到系统日志，分不清是不是睡着' : woke ? '系统日志里睡着的时间比这段短得多' : '整台电脑停过，系统日志里没有这段时间醒来的记录' });
+  }
+  return { sleeps, stalls };
+}
+
+/** 问 Windows 这段时间的电源事件；查不到、不是 Windows 返回 null，查到了一条都没有是 []。 */
+export function powerEvents(since) {
+  if (process.platform !== 'win32') return null;
+  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$since = [DateTimeOffset]::FromUnixTimeMilliseconds(${Math.floor(since)}).LocalDateTime
+try { $found = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1, 42, 107, 506, 507; StartTime = $since }) }
+catch { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $found = @() } else { throw } }
+$rows = @($found | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Kernel-Power' -or ($_.ProviderName -eq 'Microsoft-Windows-Power-Troubleshooter' -and $_.Id -eq 1) } | ForEach-Object {
+  $row = @{ id = $_.Id; at = $_.TimeCreated.ToUniversalTime().ToString('o') }
+  if ($_.Id -eq 1) { foreach ($d in ([xml]$_.ToXml()).Event.EventData.Data) { if ($d.Name -eq 'SleepTime') { $row.sleep = $d.'#text' } elseif ($d.Name -eq 'WakeTime') { $row.wake = $d.'#text' } } }
+  $row
+})
+ConvertTo-Json -InputObject $rows -Compress`;
+  try {
+    return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 60_000 }));
+  } catch {
+    return null;
+  }
 }
 
 /** 进程占多少：常驻内存（MB）、线程、打开的句柄、直接的子进程；读不到的给 null。 */
@@ -124,14 +236,20 @@ async function startService(work, dataRoot, log, onOutput) {
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => onOutput(String(chunk)));
   const token = createToken();
   const ipcPath = createIpcPath(dataRoot);
-  await new Promise((done, fail) => {
-    child.on('message', (m) => (m.type === 'ready' ? done() : m.type === 'fatal' ? fail(new Error(m.message)) : undefined));
-    child.once('exit', (code) => fail(new Error(`服务退出了（${code}）`)));
-    // 带上认库的编号文件：每 5 分钟记一次（先把 -wal 并进主库），停多久算进 loopMaxMs，超过 100 毫秒的服务自己写日志
-    child.send({ type: 'init', dataRoot, ipcPath, token, restoreGuardPath: join(work, 'user-data', 'restore-guard.json') });
-  });
   const client = new IpcClient(() => {});
-  await client.connect(ipcPath, token);
+  const clock = awakeClock();
+  try {
+    await withLimit(clock, START_MS, () => new Promise((done, fail) => {
+      child.on('message', (m) => (m.type === 'ready' ? done() : m.type === 'fatal' ? fail(new Error(m.message)) : undefined));
+      child.once('exit', (code) => fail(new Error(`服务退出了（${code}）`)));
+      // 带上认库的编号文件：每 5 分钟记一次（先把 -wal 并进主库），停多久算进 loopMaxMs，超过 100 毫秒的服务自己写日志
+      child.send({ type: 'init', dataRoot, ipcPath, token, restoreGuardPath: join(work, 'user-data', 'restore-guard.json') });
+    }));
+    await withLimit(clock, CALL_MS, () => client.connect(ipcPath, token));
+  } catch (error) {
+    child.kill('SIGKILL');
+    throw error;
+  }
   return { child, client };
 }
 
@@ -198,13 +316,22 @@ async function main() {
     for (const [, used, external, buffers] of text.matchAll(/memory heapUsed ([\d.]+)MB external ([\d.]+)MB arrayBuffers ([\d.]+)MB/g)) heap = { heapUsedMb: Number(used), externalMb: Number(external), arrayBuffersMb: Number(buffers) };
   };
   let service;
+  let clock;
+  let workspace;
+  let sessionId;
   try {
     service = await startService(work, dataRoot, log, readLoop);
+    clock = awakeClock();
+    setInterval(clock.read, 1000).unref();
+    workspace = (await withLimit(clock, BACKUP_MS, () => service.client.request('workspace.add', { rootPath: repo }))).value;
+    ({ sessionId } = (await withLimit(clock, BACKUP_MS, () => service.client.request('chat.newSession', { workspaceId: workspace.id, title: '长跑' }))).value);
   } catch (error) {
+    service?.child.kill('SIGKILL');
     console.error(`起不来：${error.message}`);
     process.exit(2);
   }
   const { child, client } = service;
+  const gone = () => child.exitCode !== null || child.signalCode !== null;
   if (process.platform === 'win32' && processUse(child.pid).rssMb === null) {
     // 跑几个小时却没有内存数就白跑了
     child.kill();
@@ -215,6 +342,8 @@ async function main() {
   writeFileSync(samplesFile, '');
   const samples = [];
   const latencies = {};
+  /** 每个命令的用时，不归哪一页的也在；只看不判。 */
+  const callMs = {};
   const errors = [];
   const errorsFile = join(out, 'errors.jsonl');
   writeFileSync(errorsFile, '');
@@ -222,25 +351,32 @@ async function main() {
   const openTasks = new Set();
   const done = { rounds: 0, tasks: 0, says: 0 };
 
-  /** 调一个命令；page 给了就把用时记到这一页名下。报错只记命令和原因，接着跑。 */
-  const call = async (name, args, page) => {
-    const t0 = performance.now();
+  /** 连着多少次等到时限也没有回。 */
+  let unanswered = 0;
+  const hung = () => unanswered >= HUNG_AFTER;
+
+  /** 调一个命令；page 给了就把用时也记到这一页名下。报错只记命令和原因，接着跑；认定服务不会回了就不再调。 */
+  const call = async (name, args, page, limitMs = CALL_MS) => {
+    if (hung()) return undefined;
     try {
-      const value = await client.request(name, args);
-      if (page) (latencies[page] ??= []).push(Math.round(performance.now() - t0));
+      const { value, ms } = await withLimit(clock, limitMs, () => client.request(name, args));
+      unanswered = 0;
+      (callMs[name] ??= []).push(ms);
+      if (page) (latencies[page] ??= []).push(ms);
       return value;
     } catch (error) {
+      unanswered = error.code === 'soak_timeout' ? unanswered + 1 : 0;
       errors.push({ at: new Date().toISOString(), name, message: error.message });
       appendFileSync(errorsFile, `${JSON.stringify({ ...errors.at(-1), code: error.code, stack: error.stack })}\n`);
       if (errors.length <= 50) console.log(`报错 ${JSON.stringify(errors.at(-1))}`);
+      if (hung()) console.log(`连着 ${HUNG_AFTER} 次没有回，不等了，停手收尾`);
       return undefined;
     }
   };
   const walSize = () => statSync(join(dataRoot, 'paldock.db-wal'), { throwIfNoEntry: false })?.size ?? 0;
   const backUp = async () => {
-    const t0 = performance.now();
-    const result = await call('maintenance.backup', {});
-    if (result) backups.push({ at: new Date().toISOString(), ms: Math.round(performance.now() - t0), mb: Math.round(sizeOf(result.path) / 1e6), named: result.named });
+    const result = await call('maintenance.backup', {}, undefined, BACKUP_MS);
+    if (result) backups.push({ at: new Date().toISOString(), ms: callMs['maintenance.backup'].at(-1), mb: Math.round(sizeOf(result.path) / 1e6), named: result.named });
   };
   const sample = () => {
     const s = { at: new Date().toISOString(), ...done, open: openTasks.size, errors: errors.length, ...processUse(child.pid), ...heap, ...loop, backups: backups.length, backupMs: backups.at(-1)?.ms ?? null, dbMb: inUnit(bytes(join(dataRoot, 'paldock.db')), 1e6, 1), walMb: inUnit(walSize(), 1e6, 1), logsKb: inUnit(bytes(join(dataRoot, 'logs')), 1e3), dataMb: inUnit(bytes(dataRoot), 1e6) };
@@ -250,9 +386,6 @@ async function main() {
     const { at, ...shown } = s;
     console.log(`第 ${Math.round((Date.now() - startedAt) / 60_000)} 分钟 ${JSON.stringify(shown)}`);
   };
-
-  const workspace = await client.request('workspace.add', { rootPath: repo });
-  const { sessionId } = await client.request('chat.newSession', { workspaceId: workspace.id, title: '长跑' });
 
   const visitPages = async () => {
     await call('attention.list', {}, '待我处理');
@@ -281,20 +414,21 @@ async function main() {
   let endsAt = startedAt + minutes * 60_000;
   let nextSample = startedAt;
   let nextBackup = backupEveryMs > 0 ? startedAt + backupEveryMs : Infinity;
-  /** 睡着的几段：两轮之间隔了比一轮多两分钟以上的，都算睡着（或者整台电脑卡住），时长往后顺延。 */
-  const sleeps = [];
-  let lastRound = startedAt;
+  const awakeAtStart = clock.read();
+  /** 已经顺延过的停顿有几段。 */
+  let extended = clock.pauses.length;
+  /** 电脑没停过、一轮却用了很久的几段。 */
+  const slowRounds = [];
   let stoppedEarly = false;
-  while (child.exitCode === null) {
+  while (!gone() && !hung()) {
+    const awakeAt = clock.read();
     const roundAt = Date.now();
-    const away = roundAt - lastRound;
-    lastRound = roundAt;
-    if (away > everyMs + 120_000) {
-      sleeps.push({ until: new Date(roundAt).toISOString(), minutes: Math.round(away / 60_000) });
-      endsAt += away;
+    for (const { from, until } of clock.pauses.slice(extended)) {
+      extended++;
+      endsAt += until - from;
       nextSample = roundAt;
-      nextBackup += away;
-      console.log(`中间停了 ${Math.round(away / 60_000)} 分钟（电脑睡着了？），不算进时长，接着跑`);
+      nextBackup += until - from;
+      console.log(`整台电脑停了 ${Math.round((until - from) / 60_000)} 分钟，不算进时长，接着跑；是不是睡着，收尾时查系统日志`);
     }
     // 先顺延再看到没到点：睡着的时候过了点不算跑满
     if (roundAt >= endsAt) break;
@@ -324,36 +458,50 @@ async function main() {
       sample();
       nextSample += 60_000;
     }
+    const took = clock.read() - awakeAt;
+    if (took > everyMs + SLOW_ROUND_MS) slowRounds.push({ from: new Date(roundAt).toISOString(), until: new Date().toISOString(), minutes: Math.round(took / 6000) / 10, why: '电脑没停，这一轮用了这么久' });
     await sleep(Math.max(0, Math.min(roundAt + everyMs, endsAt) - Date.now()));
   }
+  const ranMinutes = Math.round((clock.read() - awakeAtStart) / 60_000);
 
   // 停手，等手上的都做完（最多两分钟）再采最后一次
   const quietBy = Date.now() + 120_000;
-  while (Date.now() < quietBy && (openTasks.size > 0 || (processUse(child.pid).children ?? 0) > 0)) {
+  while (!hung() && Date.now() < quietBy && (openTasks.size > 0 || (processUse(child.pid).children ?? 0) > 0)) {
     await settleTasks();
     await sleep(1000);
   }
-  const crashed = child.exitCode !== null;
-  const ranMinutes = Math.round((Math.min(Date.now(), endsAt) - startedAt) / 60_000 - sleeps.reduce((sum, s) => sum + s.minutes, 0));
+  const crashed = gone();
   if (!crashed) sample();
   const verdict = judge(samples, latencies, errors);
   await client.close();
   if (!crashed) {
-    const exited = new Promise((r) => child.once('exit', r));
+    const exited = new Promise((r) => child.once('exit', () => r(true)));
     child.send({ type: 'shutdown' });
-    await Promise.race([exited, sleep(35_000).then(() => child.kill('SIGKILL'))]);
+    const quit = await Promise.race([exited, sleep(35_000)]);
+    if (!quit) {
+      child.kill('SIGKILL');
+      await Promise.race([exited, sleep(10_000)]);
+    }
+    verdict.checks.push({ name: '服务正常退出', ok: !!quit, detail: quit ? '收到就退了' : '35 秒没有退，强制结束的' });
   }
+  clock.read();
+  const { sleeps, stalls } = sortPauses(clock.pauses, clock.pauses.length > 0 ? powerEvents(startedAt - 86_400_000) : []);
+  stalls.push(...slowRounds);
+  const total = (parts) => Math.round(parts.reduce((sum, p) => sum + p.minutes, 0) * 10) / 10;
+  verdict.checks.push({ name: '没有卡住过', ok: stalls.length === 0, detail: stalls.length === 0 ? '0 段' : `${stalls.length} 段，共 ${total(stalls)} 分钟。要人看是睡着还是卡住：${stalls.map((p) => `${p.from} 起 ${p.minutes} 分钟（${p.why}）`).join('；')}` });
   // 正常退出会把 -wal 并进主库再删掉；都退了再从头查，查的就是磁盘上的样子
   const walLeft = walSize();
   const quickCheck = checkDatabase(join(dataRoot, 'paldock.db'));
   verdict.checks.push({ name: '退出以后数据库从头查没有问题', ok: quickCheck === 'ok', detail: `${quickCheck}，剩下的 -wal ${walLeft} 字节` });
-  verdict.checks.push({ name: `跑满 ${minutes} 分钟`, ok: !stoppedEarly && !crashed, detail: `${ranMinutes} 分钟${stoppedEarly ? '，中途叫停' : ''}${sleeps.length > 0 ? `；另有 ${sleeps.length} 段睡着，共 ${sleeps.reduce((sum, s) => sum + s.minutes, 0)} 分钟，不算` : ''}` });
+  verdict.checks.push({ name: `跑满 ${minutes} 分钟`, ok: !stoppedEarly && !crashed && !hung(), detail: `${ranMinutes} 分钟${stoppedEarly ? '，中途叫停' : ''}${hung() ? '，服务不回了，提前收尾' : ''}${sleeps.length > 0 ? `；另有 ${sleeps.length} 段睡着，共 ${total(sleeps)} 分钟，不算` : ''}` });
   verdict.ok = !crashed && verdict.checks.every((c) => c.ok);
-  const summary = { minutes, ranMinutes, sleeps, everySeconds: everyMs / 1000, startedAt: new Date(startedAt).toISOString(), endedAt: new Date().toISOString(), crashed, ...done, first: samples[0], last: samples.at(-1), backups, quickCheck, ...verdict, errors: errors.slice(0, 50) };
+  const calls = Object.fromEntries(Object.entries(callMs).map(([name, ms]) => [name, { times: ms.length, p95: percentile(ms, 0.95), max: Math.max(...ms) }]));
+  const summary = { minutes, ranMinutes, sleeps, stalls, calls, everySeconds: everyMs / 1000, startedAt: new Date(startedAt).toISOString(), endedAt: new Date().toISOString(), crashed, ...done, first: samples[0], last: samples.at(-1), backups, quickCheck, ...verdict, errors: errors.slice(0, 50) };
   writeFileSync(join(out, 'summary.json'), JSON.stringify(summary, null, 2));
   for (const c of verdict.checks) console.log(`${c.ok ? '过  ' : '没过'}  ${c.name}：${c.detail}`);
   console.log(`只看不判  内存分项和线程（热身后 → 最后）：${Object.entries(verdict.parts).map(([key, v]) => `${key} ${v.from} → ${v.to}`).join('，')}`);
-  if (crashed) console.log(`没过  服务中途退出（${child.exitCode}）`);
+  console.log(`只看不判  每个命令最久一次（毫秒）：${Object.entries(calls).map(([name, c]) => `${name} ${c.max}`).join('，')}`);
+  if (crashed) console.log(`没过  服务中途退出（${child.exitCode ?? child.signalCode}）`);
   if (argv.includes('--keep')) console.log(`数据留在 ${work}`);
   else rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   holder?.stdin.end();
