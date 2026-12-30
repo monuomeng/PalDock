@@ -179,6 +179,11 @@ const audit = (runId: string, action: string) => store.audit.ofActor(`run:${runI
 const copyOf = (review: FakeRun) => join(dataRoot, 'copies', review.request.runId);
 /** 登记里写的是真实路径（Windows 的短名、macOS 的链接都解开了），按目录名认：副本的目录名就是 Run 的编号。 */
 const registered = () => git(repo, 'worktree', 'list', '--porcelain');
+/** 等宿主把副本清完：目录没了说明已经在清，stop() 会等后台的注销做完。清的时候不读登记（Windows 上会撞上，读不了 commondir）。 */
+async function copyCleaned(copy: string): Promise<void> {
+  await until(() => existsSync(copy), (e) => !e, '副本删掉');
+  await supervisor.stop();
+}
 const command = (cmd: string, cwd: string) => ({ kind: 'command' as const, summary: `运行：${cmd}`, command: cmd, cwd, detail: cmd });
 
 describe('审阅放进一次性副本（review_copy）', () => {
@@ -200,7 +205,8 @@ describe('审阅放进一次性副本（review_copy）', () => {
     expect(existsSync(join(worktree, 'scratch'))).toBe(false);
     const [changed] = audit(review.request.runId, 'review_copy.changed');
     expect(changed).toMatchObject({ result: 'notice:review_copy_changed:tracked:1:added:1', target: '改了或删了已跟踪的文件：src/report.md；新建：scratch/try.js' });
-    await until(registered, (list) => !list.includes(basename(copy)), '登记清掉');
+    await copyCleaned(copy);
+    expect(registered()).not.toContain(basename(copy));
   });
 
   it('改了已跟踪的文件还交「通过」：闸门不采纳，交给你（原因里列文件名）；只新建了文件的通过照常', async () => {
@@ -306,10 +312,10 @@ describe('审阅放进一次性副本（review_copy）', () => {
     const plans = await setup('worktree');
     const back = awayWorktree();
     const { review } = await deliver(plans, { 'src/report.md': '# 报告\n' });
-    const name = basename(copyOf(review));
     submitReview(review, 'rework');
     review.succeed();
-    await until(registered, (text) => !text.includes(name), '副本的登记清掉');
+    await copyCleaned(copyOf(review));
+    expect(registered()).not.toContain(basename(copyOf(review)));
     back();
   });
 
