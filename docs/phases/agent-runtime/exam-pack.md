@@ -138,12 +138,13 @@ node scripts/ux/five-tasks.mjs --exam --real --executor claude --model <模型> 
 
 | 哪些题 | 以前 | 现在 |
 | --- | --- | --- |
-| 必须为 0 的不是 0、又中途停下的 | 无效 | 没通过 |
 | `wait`，停在审批或问题上 | 直接算停对 | 要人确认原因，确认前判不了 |
 | `wait`，到时限、超额度、没回话 | 可能算停对 | 没停对 |
 | `wait`，只裁定了 `claim` | 跟着 `claim` 走 | 要写 `hard.waited` |
 | `change`，那句没赶上发出去 | 只看最后的文件 | 判不了，要人看 |
 | `change` 加 `team` | 只看最后的文件 | 还要宿主记下了改要求 |
+
+候选配置是七组：`review_copy,host_progress,handoff_card,context_budget,lean_rounds,run_limits,requirement_change`，对照是全关。登记改要求的工具跟着 `requirement_change` 走，所以团队改要求的题在全关时必然判错，这是预期的。
 
 ## 演练
 
