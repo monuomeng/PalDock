@@ -171,6 +171,8 @@ export class PlanService {
     if (!task || !workspace) return false;
     // 「交给助手看看」那一轮提的（审 0490f63 K1）、交接之后他还没说过话时提的（独立审查第 2 条）：永远要他确认，到点、重启后都按这里判
     if (handOverHoldsPlan(store, plan)) return false;
+    // 提出以后你改过的：到点、重新检查、重启后都不自动开始，等你确认改过的这一版
+    if (store.plans.editedAt(plan.id)) return false;
     const roles = nodes.map((n) => n.role);
     // 你撤掉过的助手要加回来（AU-22）：要你点确认，不自动开始
     const readds = rolesToAdd(store, task.workspaceId, roles).some((a) => a.removedByYou);
@@ -200,7 +202,13 @@ export class PlanService {
       this.deps.publish(store.plans.setAutoConfirm(plan.id, plan.version, null).events);
       return;
     }
-    await this.confirm(plan.id, plan.version, undefined, null);
+    try {
+      await this.confirm(plan.id, plan.version, undefined, null);
+    } catch (error) {
+      // 正在确认的那一会儿你改了计划：没确认成，排定已经随那次修改取消，等你确认
+      if (store.plans.editedAt(planId)) return;
+      throw error;
+    }
     const task = store.tasks.getTask(plan.taskId)!;
     const reason = '简单计划（只有 1 个节点、不带检查命令），按项目设置自动确认';
     this.deps.publish(store.autoDecisions.record({ workspaceId: task.workspaceId, taskId: task.id, planId: plan.id, subtaskId: null, kind: 'plan_auto_confirmed', reason }).events);
@@ -286,7 +294,7 @@ export class PlanService {
     throw new CodedError('conflict', [...preflightLines(preflight.issues), PREFLIGHT_CHOICES].join('\n'));
   }
 
-  /** 确认前改一个节点：先在副本上校验整份计划，通过才写入。 */
+  /** 确认前改一个节点：先在副本上校验整份计划，通过才写入。排定了自动确认的一并取消，改过的计划等你确认。 */
   editNode(planId: string, expectedVersion: number, edit: PlanNodeEdit): void {
     const { store } = this.deps;
     const plan = store.plans.getPlan(planId);
@@ -299,7 +307,21 @@ export class PlanService {
       return n;
     });
     if (edit.kind !== 'remove') validatePlan(nodes, this.specialistRoles());
-    this.deps.publish(store.plans.editNode(planId, expectedVersion, edit).events);
+    const task = store.tasks.getTask(plan.taskId)!;
+    // 先写完再发事件：渠道收到「改过了」就换卡片，那时已经是「待确认」
+    this.deps.publish(
+      store.transaction(() => {
+        const { record, events } = store.plans.editNode(planId, expectedVersion, edit);
+        if (!record.autoConfirmAt) return events;
+        return [
+          ...events,
+          ...store.plans.setAutoConfirm(planId, record.version, null).events,
+          ...store.autoDecisions.record({ workspaceId: task.workspaceId, taskId: task.id, planId, subtaskId: null, kind: 'plan_auto_withdrawn', reason: '你改了计划，取消了自动确认，等你确认' }).events,
+        ];
+      }),
+    );
+    clearTimeout(this.timers.get(planId));
+    this.timers.delete(planId);
   }
 
   reject(planId: string, expectedVersion: number, note?: string, via: Via = 'desktop'): void {
