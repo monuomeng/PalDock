@@ -692,6 +692,22 @@ describe('AU-00：开工预检', () => {
       await untouched(plan.id);
     });
 
+    it('手机来的、没带先后依据的：改过的计划说什么都不动，各回一句', async () => {
+      await setupIntent();
+      untrackedTree();
+      const plan = await proposedBefore('运行 tools/tree.cjs');
+      edit(plan.id);
+      const now = version(plan.id);
+      for (const text of ['可以', '照常开工', '重新检查', '放弃']) {
+        const before = replies();
+        expect(intent.intercept(sessionId, text, null, 'feishu'), text).toMatchObject({ handled: true });
+        expect(replies(), text).toBe(before + 1);
+        expect(last(), text).toContain('什么都没开始');
+        await untouched(plan.id);
+        expect(version(plan.id), text).toBe(now);
+      }
+    });
+
     it('在电脑上打的「可以」：改过也照常确认', async () => {
       await setupIntent();
       const plan = await proposedBefore();

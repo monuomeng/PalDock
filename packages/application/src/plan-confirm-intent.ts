@@ -92,9 +92,10 @@ export class PlanConfirmIntent {
     // 提出以后又改过：改完到手机上的卡片换好有一段空当，连不上时更久，发得再晚也说明不了他看的是哪一版。
     // 会开工的话从手机上说一律不算，只认带版本号的新按钮（复查 2026-12-30）；放弃、重新检查不开工，说得清是在改动之后就算
     const changedAt = this.changedAt(plan, reply);
-    if (changedAt && order) {
+    if (changedAt && via !== 'desktop') {
       const starts = reply !== 'abandon' && reply !== 'recheck';
-      const current = order({ subjects: [planSubject(plan.id)], createdAt: plan.createdAt, editedAt: changedAt });
+      // 没带先后依据的当作分不清：允许的只有说得清的那几种，漏带了也不会放过去
+      const current = order?.({ subjects: [planSubject(plan.id)], createdAt: plan.createdAt, editedAt: changedAt }) ?? 'unsure';
       if (starts || current !== 'after') {
         const shown = this.deps.showCurrent?.(plan.id, sessionId) ?? false;
         const why = current === 'before' ? `「${title}」的计划在你说「${text.trim()}」以后又改过` : `「${title}」的计划提出以后改过，分不清你说「${text.trim()}」时看的是哪一版`;
