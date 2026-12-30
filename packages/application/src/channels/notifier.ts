@@ -102,7 +102,9 @@ export class ChannelNotifier {
       else if (event.type === 'approval.outcome') this.onApprovalDecided(event.aggregateId, true);
       else if (event.type === 'message.created' && (event.payload.role === 'assistant' || event.payload.role === 'system')) this.onAssistantMessage(event.payload.sessionId, Number(event.aggregateId));
       else if (event.type === 'plan.status_changed') this.onPlanDecided(event.aggregateId);
-      else if (event.type === 'plan.preflight_changed') this.onPreflightChanged(event.aggregateId, event.payload.status);
+      else if (event.type === 'plan.preflight_changed') {
+        if (event.payload.status !== 'pending') this.onPlanChanged(event.aggregateId);
+      } else if (event.type === 'plan.edited') this.onPlanChanged(event.aggregateId);
       else if (event.type === 'question.created') this.onQuestionCreated(event.aggregateId);
       else if (event.type === 'question.closed') this.onQuestionClosed(event.aggregateId);
       else if (event.type === 'notice.created') this.onNoticeCreated(Number(event.payload.noticeId));
@@ -297,11 +299,10 @@ export class ChannelNotifier {
   }
 
   /**
-   * 开工预检有了结果（AU-00）：还没发过卡片的照常按升级规则发；已经发过、计划还在等的（你点了「重新检查」），
-   * 作废旧按钮，在原来那张卡片上换成新结果。
+   * 开工预检有了结果（AU-00），或者在电脑上改了计划：还没发过卡片的照常按升级规则发；已经发过、计划还在等的，
+   * 作废旧按钮，在原来那张卡片上换成现在这一版。
    */
-  private onPreflightChanged(planId: string, status: string): void {
-    if (status === 'pending') return;
+  private onPlanChanged(planId: string): void {
     const { store } = this.deps;
     const plan = store.plans.getPlan(planId);
     if (!plan || plan.status !== 'proposed') return;

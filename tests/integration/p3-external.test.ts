@@ -13,6 +13,7 @@ import {
   CoordinatorService,
   IntegrationService,
   McpGateway,
+  PlanConfirmIntent,
   PlanService,
   ReviewGate,
   RunSupervisor,
@@ -47,7 +48,10 @@ class FakeAdapter implements ChannelAdapter {
     this.sent.push({ chatId: address.chatId, card, ref });
     return ref;
   }
+  /** 更新卡片到平台之前先过这里：可以扣着不放。 */
+  beforeEdit: (() => Promise<void>) | undefined;
   async edit(_address: ChannelAddress, ref: string, card: Card) {
+    await this.beforeEdit?.();
     this.edits.push({ ref, card });
   }
   inbound(user: string, body: InboundEnvelope['body'], kind: 'dm' | 'group' = 'dm') {
@@ -199,7 +203,7 @@ beforeEach(async () => {
   gatewayRef = gateway;
   supervisor = new RunSupervisor({
     store,
-    runtimes: { claude: runtime },
+    runtimes: { claude: runtime, codex: runtime },
     mcp: { gateway, server: (token) => ({ name: 'paldock', command: 'node', args: [], env: { PALDOCK_MCP_TOKEN: token } }) },
     dataRoot,
     publish,
@@ -209,7 +213,11 @@ beforeEach(async () => {
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   integration = new IntegrationService({ store, supervisor, dataRoot, publish, log });
   gate = new ReviewGate({ store, supervisor, publish, log, integration });
-  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (s, t, source, by) => stopper.intercept(s, t, source, by) });
+  const planConfirm = new PlanConfirmIntent({ store, plans: () => plans, publish, log });
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (s, t, source, by) => {
+    const stop = stopper.intercept(s, t, source, by);
+    return stop.handled ? stop : planConfirm.intercept(s, t, source, by);
+  } });
   plans = new PlanService({ store, scheduler, integration, supervisor, publish });
   tasks = new TaskService({ store, supervisor, scheduler, integration, dataRoot, publish });
   stopper = new StopService({ store, cancelTask: (id, by, sessionId) => tasks.cancelTask(id, by, sessionId), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
@@ -776,6 +784,44 @@ describe('P3 外部消息进主会话', () => {
     expect(store.plans.getPlan(third.planId)!.status).toBe('proposed');
     run.succeed('提了三个计划');
     await idle();
+  });
+
+  it('在电脑上改了计划，手机上的卡片还没换好就回「可以」：不确认；卡片换好以后旧按钮没用，点新按钮才开工，只开一次（复查 2026-12-30）', async () => {
+    leaveDesk();
+    adapter.say('wang', '开始吧');
+    const run = await coordRun(1);
+    const ws = store.tasks.getWorkspace(workspaceId)!;
+    store.tasks.setAutoPolicy(ws.id, ws.version, { ...ws.autoPolicy, autoConfirmSimplePlans: false });
+    const { planId } = await run.call('propose_plan', { title: '改登录页', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }] }) as { planId: string };
+    const old = await sentTitled(/^计划待确认 · 改登录页/);
+    run.succeed('计划已提');
+    await idle();
+
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let holding = false;
+    adapter.beforeEdit = () => ((holding = true), held);
+    const edits = adapter.edits.length;
+    plans.editNode(planId, store.plans.getPlan(planId)!.version, { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+    await until(() => holding, Boolean, '更新在路上');
+    adapter.say('wang', '可以', old.ref);
+    await until(() => store.db.all(`SELECT 1 FROM messages WHERE body LIKE '%分不清你说「可以」时看的是哪一版%'`), (r) => r.length === 1, '宿主回了一句');
+    expect(store.plans.getPlan(planId)!.status).toBe('proposed');
+    adapter.beforeEdit = undefined;
+    release();
+    const now = (await until(() => adapter.edits.slice(edits).find((e) => e.ref === old.ref), (e) => e !== undefined, '换上现在这一版'))!.card;
+    expect(now.lines.join('')).toContain('Codex');
+
+    const buttonOf = (card: Card) => card.buttons.find((b) => b.label === '确认')!.token;
+    const sent = adapter.sent.length;
+    adapter.click('wang', buttonOf(old.card));
+    await until(() => adapter.sent.length, (n) => n > sent, '旧按钮有回话');
+    expect(store.plans.getPlan(planId)!.status).toBe('proposed');
+    for (const _twice of [1, 2]) adapter.click('wang', buttonOf(now));
+    await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '新按钮确认');
+    await until(() => runtime.of('写 a').length, (n) => n === 1, '开工');
+    await until(() => store.db.get<{ n: number }>(`SELECT count(*) AS n FROM inbox WHERE status IN ('pending', 'processing')`)!.n, (n) => n === 0, '都处理完');
+    expect(runtime.of('写 a')).toHaveLength(1);
   });
 
   it('AU-00：开工预检在飞书上——问题和选项在同一张计划卡片上，不另发编号说明；点「重新检查」原卡片换上新结果；点「照常开工」确认并记下来自飞书', async () => {

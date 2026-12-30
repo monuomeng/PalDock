@@ -1,4 +1,4 @@
-import type { StorePort } from '@paldock/contracts';
+import type { PlanRecord, StorePort } from '@paldock/contracts';
 import { canConfirmPlanRemotely, taskMachine } from '@paldock/domain';
 import type { PlanService, PreflightAction } from './plan-service.js';
 import { titleForModel } from './handover.js';
@@ -71,6 +71,12 @@ export class PlanConfirmIntent {
     const task = store.tasks.getTask(plan.taskId)!;
     const title = titleForModel(store, task);
     const via = by === 'feishu' || by === 'telegram' ? by : 'desktop';
+    // 提出以后又改过：从手机上打字说明不了他看的是哪一版（卡片可能还没换好、这句可能是改之前发的），会开工的话一律不算，只认带版本号的新按钮
+    if (via !== 'desktop' && reply !== 'abandon' && reply !== 'recheck' && this.changed(plan, reply)) {
+      const next = this.desktopOnly(plan, title) ?? '看过更新后的计划卡片，点上面的按钮；卡片没更新的话，到电脑上确认。';
+      this.say(sessionId, `「${title}」的计划提出以后改过，分不清你说「${text.trim()}」时看的是哪一版，没有当成同意，什么都没开始。${next}`);
+      return { handled: true, note: '宿主：计划改过，手机上要点新卡片确认' };
+    }
     if (reply) {
       const preflight = store.plans.preflight(plan.id);
       if (preflight?.status !== 'issues' || preflight.choice) return { handled: false };
@@ -93,10 +99,9 @@ export class PlanConfirmIntent {
       return { handled: true, note: '宿主：交接那一轮提的计划要点卡片确认' };
     }
     if (via !== 'desktop') {
-      const workspace = store.tasks.getWorkspace(task.workspaceId)!;
-      const hasChecks = store.plans.nodes(plan.id).some((n) => n.checkCommand !== null);
-      if (!canConfirmPlanRemotely(workspace.remoteApprovalLevel, hasChecks)) {
-        this.say(sessionId, hasChecks ? `「${title}」的计划带检查命令，按项目的远程审批等级只能在电脑上确认。` : `「${title}」的计划按项目的远程审批等级只能在电脑上确认。`);
+      const why = this.desktopOnly(plan, title);
+      if (why) {
+        this.say(sessionId, why);
         return { handled: true, note: '宿主：计划只能在电脑上确认' };
       }
     }
@@ -106,6 +111,22 @@ export class PlanConfirmIntent {
       (error) => this.say(sessionId, `「${title}」的计划没能确认：${errorText(error, 200)}`),
     );
     return { handled: true, note: '宿主：文字确认计划' };
+  }
+
+  /** 按项目的远程审批等级，这份计划在手机上确认不了：说为什么。 */
+  private desktopOnly(plan: PlanRecord, title: string): string | undefined {
+    const { store } = this.deps;
+    const workspace = store.tasks.getWorkspace(store.tasks.getTask(plan.taskId)!.workspaceId)!;
+    const hasChecks = store.plans.nodes(plan.id).some((n) => n.checkCommand !== null);
+    if (canConfirmPlanRemotely(workspace.remoteApprovalLevel, hasChecks)) return undefined;
+    return hasChecks ? `「${title}」的计划带检查命令，按项目的远程审批等级只能在电脑上确认。` : `「${title}」的计划按项目的远程审批等级只能在电脑上确认。`;
+  }
+
+  /** 提出以后改过内容；回答开工预检的，卡片发出以后重新查过也算：要他选的可能已经是另外几个文件。 */
+  private changed(plan: PlanRecord, reply: PreflightAction | 'abandon' | undefined): boolean {
+    const { plans } = this.deps.store;
+    const checkedAt = reply && plans.preflight(plan.id)?.checkedAt;
+    return plans.editedAt(plan.id) !== null || !!(checkedAt && plan.escalatedAt && checkedAt > plan.escalatedAt);
   }
 
   private say(sessionId: string, text: string): void {

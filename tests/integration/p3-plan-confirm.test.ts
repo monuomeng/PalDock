@@ -584,4 +584,44 @@ describe('AU-00：开工预检', () => {
     expect(preflightReply('照常开工，但先改 README')).toBeUndefined();
     (await started('a')).succeed();
   });
+
+  it('计划提出以后改过：手机上打字说什么都不开工，按现在的版本号确认才开；在电脑上打字、没改过的照旧（复查 2026-12-30）', async () => {
+    await setup();
+    store.tasks.setRemoteApprovalLevel(workspaceId, store.tasks.getWorkspace(workspaceId)!.version, 'L2');
+    const sessionId = store.runs.getRun(proposerRunId)!.sessionId!;
+    const intent = new PlanConfirmIntent({ store, plans: () => plans, publish: () => {}, log: (m) => logs.push(m) });
+    const last = () => store.db.get<{ body: string }>(`SELECT body FROM messages ORDER BY id DESC LIMIT 1`)!.body;
+    const edit = (id: string) => plans.editNode(id, version(id), { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+    const plan = await propose([{ key: 'a', goal: '写 a.txt' }]);
+    edit(plan.id);
+    for (const via of ['feishu', 'telegram']) {
+      expect(intent.intercept(sessionId, '可以', null, via)).toEqual({ handled: true, note: '宿主：计划改过，手机上要点新卡片确认' });
+      expect(last()).toMatch(/什么都没开始。看过更新后的计划卡片，点上面的按钮；/);
+    }
+    store.tasks.setRemoteApprovalLevel(workspaceId, store.tasks.getWorkspace(workspaceId)!.version, 'L0');
+    expect(intent.intercept(sessionId, '可以', null, 'feishu')).toMatchObject({ handled: true });
+    expect(last()).toMatch(/什么都没开始。「.+」的计划按项目的远程审批等级只能在电脑上确认。$/);
+    store.tasks.setRemoteApprovalLevel(workspaceId, store.tasks.getWorkspace(workspaceId)!.version, 'L2');
+    await expect(plans.confirm(plan.id, plan.version, undefined, 'feishu')).rejects.toThrow();
+    await new Promise((r) => setImmediate(r));
+    expect(store.plans.getPlan(plan.id)!.status).toBe('proposed');
+    expect(runs).toEqual([]);
+    expect(intent.intercept(sessionId, '可以', null, 'desktop')).toEqual({ handled: true, note: '宿主：文字确认计划' });
+    await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '在电脑上说的');
+    (await started('a')).succeed();
+
+    // 开工预检的回答：会开工的两种一样不算，放弃算；没改过、只是排定过自动确认的，打字照常确认
+    untrackedTree();
+    const checked = await propose([{ key: 'a', goal: '运行 tools/tree.cjs' }]);
+    edit(checked.id);
+    for (const text of ['照常开工', '改用共享当前分支']) expect(intent.intercept(sessionId, text, null, 'feishu'), text).toMatchObject({ note: '宿主：计划改过，手机上要点新卡片确认' });
+    expect(store.plans.getPlan(checked.id)!.status).toBe('proposed');
+    expect(intent.intercept(sessionId, '放弃', null, 'feishu')).toMatchObject({ note: '宿主：开工预检后放弃计划' });
+    const plain = await propose([{ key: 'b', goal: '写 b.txt' }]);
+    store.plans.setAutoConfirm(plain.id, version(plain.id), new Date(Date.now() + 3_600_000).toISOString());
+    store.plans.setAutoConfirm(plain.id, version(plain.id), null);
+    expect(intent.intercept(sessionId, '可以', null, 'feishu')).toMatchObject({ note: '宿主：文字确认计划' });
+    await until(() => store.plans.getPlan(plain.id)!.status, (s) => s === 'confirmed', '没改过的');
+    (await started('b')).succeed();
+  });
 });

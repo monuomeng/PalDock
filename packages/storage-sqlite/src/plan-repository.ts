@@ -62,6 +62,7 @@ const SQL = {
     VALUES (?1, ?2, (SELECT coalesce(max(revision), 0) + 1 FROM plans WHERE task_id = ?2), 'proposed', ?3, ?4)
     RETURNING ${COLUMNS.plan()}`,
   proposedOfTask: `SELECT id, version FROM plans WHERE task_id = ? AND status = 'proposed'`,
+  lastContent: `SELECT type, occurred_at AS at FROM events WHERE aggregate_id = ? AND type IN ('plan.proposed', 'plan.edited') ORDER BY seq DESC LIMIT 1`,
   insertNode: `
     INSERT INTO plan_nodes (plan_id, position, node_key, role, title, goal, paths, depends_on, check_command) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   setNodeExecutor: `UPDATE plan_nodes SET executor = ? WHERE plan_id = ? AND node_key = ?`,
@@ -285,6 +286,11 @@ export class PlanRepository implements PlanStorePort {
 
   confirmedPlan(taskId: string): PlanRecord | undefined {
     return this.db.get<PlanRecord>(SQL.confirmedOfTask, taskId);
+  }
+
+  editedAt(planId: string): string | null {
+    const last = this.db.get<{ type: string; at: string }>(SQL.lastContent, planId);
+    return last?.type === 'plan.edited' ? last.at : null;
   }
 
   /** 确认前改一个节点：执行器、检查命令，或删掉（有别的节点依赖它时拒绝）。计划版本 + 1。 */
