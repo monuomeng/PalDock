@@ -205,7 +205,13 @@ export class PlanService {
       this.deps.publish(store.plans.setAutoConfirm(plan.id, plan.version, null).events);
       return;
     }
-    await this.confirm(plan.id, plan.version, undefined, null);
+    try {
+      await this.confirm(plan.id, plan.version, undefined, null);
+    } catch (error) {
+      // 正在确认的那一会儿你改了计划：没确认成，排定已经随那次修改取消，等你确认
+      if (store.plans.editedAt(planId)) return;
+      throw error;
+    }
     const task = store.tasks.getTask(plan.taskId)!;
     const reason = '简单计划（只有 1 个节点、不带检查命令），按项目设置自动确认';
     this.deps.publish(store.autoDecisions.record({ workspaceId: task.workspaceId, taskId: task.id, planId: plan.id, subtaskId: null, kind: 'plan_auto_confirmed', reason }).events);

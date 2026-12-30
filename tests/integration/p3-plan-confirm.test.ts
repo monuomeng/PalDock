@@ -296,10 +296,10 @@ describe('P3 计划确认与自动处理记录', () => {
 
   describe('简单计划自动确认（2026-11-26 已定）', () => {
     /** 换一个等待很短的 PlanService（setup 里的用默认 30 秒）。 */
-    const quick = (delayMs: number, now?: () => number) => {
+    const quick = (delayMs: number, now?: () => number, integration?: IntegrationService) => {
       plans.stop();
       const scheduler = new TaskGraphScheduler({ store, supervisor, publish: () => {}, log: (m) => logs.push(m) });
-      plans = new PlanService({ store, scheduler, supervisor, publish: (batch) => scheduler.onEvents(batch), log: (m) => logs.push(m), autoConfirmDelayMs: delayMs, ...(now ? { now } : {}) });
+      plans = new PlanService({ store, scheduler, supervisor, publish: (batch) => scheduler.onEvents(batch), log: (m) => logs.push(m), autoConfirmDelayMs: delayMs, ...(now ? { now } : {}), ...(integration ? { integration } : {}) });
       return plans;
     };
     const decisions = () => store.db.all<{ kind: string; plan_id: string }>(`SELECT kind, plan_id FROM auto_decisions WHERE kind LIKE 'plan_%' ORDER BY id`);
@@ -372,6 +372,48 @@ describe('P3 计划确认与自动处理记录', () => {
       await plans.confirm(plan.id, version(plan.id));
       expect(store.plans.getPlan(plan.id)!.status).toBe('confirmed');
       expect(decisions()).toHaveLength(1);
+    });
+
+    it('到点正在确认的那一会儿你改了计划：不确认，留着改过的这一版等你', async () => {
+      await setup();
+      let begun!: () => void;
+      let release!: () => void;
+      const confirming = new Promise<void>((r) => (begun = r));
+      const held = new Promise<void>((r) => (release = r));
+      const integration = { ensureBranch: () => (begun(), held) } as unknown as IntegrationService;
+      quick(30, undefined, integration);
+      const plan = await propose([{ key: 'a' }]);
+      await confirming;
+      plans.editNode(plan.id, version(plan.id), { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+      release();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(store.plans.getPlan(plan.id)).toMatchObject({ status: 'proposed', autoConfirmAt: null });
+      expect(store.plans.editedAt(plan.id)).not.toBeNull();
+      expect(store.tasks.listSubtasks(plan.taskId)).toEqual([]);
+      expect(decisions()).toEqual([{ kind: 'plan_auto_withdrawn', plan_id: plan.id }]);
+    });
+
+    it('没改成的（版本不对、没有这个节点、唯一的节点删不掉）：倒计时还在，到点照常自动确认', async () => {
+      await setup();
+      quick(300);
+      const plan = await propose([{ key: 'a' }]);
+      const v = version(plan.id);
+      expect(() => plans.editNode(plan.id, v - 1, { kind: 'executor', nodeKey: 'a', executor: 'codex' })).toThrow(/已被修改/);
+      expect(() => plans.editNode(plan.id, v, { kind: 'executor', nodeKey: 'x', executor: 'codex' })).toThrow();
+      expect(() => plans.editNode(plan.id, v, { kind: 'remove', nodeKey: 'a' })).toThrow();
+      expect(store.plans.getPlan(plan.id)).toMatchObject({ version: v, status: 'proposed', autoConfirmAt: plan.autoConfirmAt });
+      await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '照常自动确认');
+      expect(decisions()).toEqual([{ kind: 'plan_auto_confirmed', plan_id: plan.id }]);
+    });
+
+    it('两步的计划删成一步：不会变成自动确认', async () => {
+      await setup();
+      quick(30);
+      const plan = await propose([{ key: 'a' }, { key: 'b' }]);
+      plans.editNode(plan.id, version(plan.id), { kind: 'remove', nodeKey: 'b' });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(store.plans.getPlan(plan.id)).toMatchObject({ status: 'proposed', autoConfirmAt: null });
+      expect(decisions()).toEqual([]);
     });
 
     it('升级前就改过、还排着的：到点不确认，取消排定', async () => {
