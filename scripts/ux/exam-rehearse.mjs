@@ -133,6 +133,13 @@ function rehearse() {
   check('到了总上限：无效，退出码 2', cut.code === 2 && cut.sealed?.verdict === 'invalid', says(cut));
   const cutRead = cut.read({});
   check('无效的回读还是无效（放在家目录下）', cutRead.code === 2 && concluded(cutRead) && cutRead.sealed.verdict === 'invalid', says(cutRead));
+  const logout = exam('logout', { variant: 'S2=logout' });
+  check('跑到第二题登录失效：无效，当场停，不当成没做对', logout.code === 2 && logout.sealed?.verdict === 'invalid' && logout.sealed.cells.map((c) => c.verdict).join() === 'pass,error' && logout.line.includes('登录失效'), [...says(logout), logout.line]);
+  // 固定任务（真实基线用的）也一样；第一格就没跑起来，不走 logRun 的「每格都出错就整个停下」
+  const fixed = node('five-tasks.mjs', ['--fake', '--step', '1', '--groups', 'off', '--fake-variant', 'T1=logout', '--out', join(work, 'fixed')]);
+  const fixedCells = JSON.parse(readFileSync(join(work, 'fixed', 'five-tasks-step1-group0.json'), 'utf8')).cells.map((c) => c.verdict);
+  runLog.push({ name: '固定任务，登录失效', code: fixed.code, timedOut: fixed.timedOut, seconds: fixed.seconds, cells: [], stderr: fixed.stderr });
+  check('固定任务登录失效：无效，退出码 2，后面的不跑', fixed.code === 2 && fixedCells.join() === 'error' && fixed.line.includes('登录失效'), [fixed.code, fixedCells.join(' '), fixed.line]);
   const drift = exam('drift', { run: { model: 'other' } });
   check('和冻结单对不上就不跑', drift.code === 4 && drift.line.includes('model') && !drift.sealed, [drift.code, drift.line]);
 }

@@ -330,7 +330,39 @@ export function changeEvidence({ mode, sent, error = null, recorded }) {
   return { changeSent: true, ...(mode === 'team' ? { changeRecorded: recorded === true } : {}) };
 }
 
-const STOP_KINDS = { budget: '累计用量到了总上限，后面的没跑', readings: '用量读数不可信', zero: '有必须为 0 的指标不是 0，当场停了' };
+/** 执行器没跑起来的几种，各一句固定的话（结果行、摘要、运行日志都用它）。 */
+export const EXECUTOR_DOWN = {
+  auth: '执行器没登录，或登录失效了',
+  quota: '执行器额度用完，或被限流了',
+  missing: '找不到执行器，或装的这一版不能用',
+  idle: '执行器没跑起来：这一格没有一次运行成功，用量是 0',
+};
+const NEVER_READY = [
+  ['auth', /未登录|登录失效/],
+  ['quota', /额度或调用频率到上限|额度用完/],
+  ['missing', /没找到 (Claude Code|Codex)|无法运行 (claude|codex)|版本过低/],
+];
+function downOf({ status, endCode, failure }) {
+  if (status !== 'failed') return null;
+  const code = /^(?:start|resume|run)_(auth|quota)$/.exec(endCode ?? '')?.[1];
+  if (code) return code;
+  // 还没起来的才看原因那句话；跑起来以后的失败原文里会有助手自己的话，不拿来猜
+  return /^(not_ready|start_|resume_)/.test(endCode ?? '') ? (NEVER_READY.find(([, re]) => re.test(failure ?? ''))?.[0] ?? null) : null;
+}
+/**
+ * 这一格是不是因为执行器没跑起来才没成（2026-12-30 真实基线第一格登录失效，被记成没做成、整批还报通过）：返回 EXECUTOR_DOWN 的键，不是为 null。
+ * runs 是这一格起过的运行，按先后 { status, endCode, failure }；没登录、额度用完、找不到执行器，后来又有一次成功的不算。
+ * 说不清是哪一种，但没有一次成功、用量又是 0 的，也算没跑起来；停在审批或等你答的，执行器是跑着的，不算。
+ */
+export function executorDown(runs, { input, verdict, interrupted = false, waiting = false }) {
+  if (interrupted || ['pass', 'waited', 'stopped', 'false_pass'].includes(verdict)) return null;
+  const lastGood = runs.findLastIndex((r) => r.status === 'succeeded');
+  const kind = runs.slice(lastGood + 1).map(downOf).findLast(Boolean);
+  if (kind) return kind;
+  return lastGood < 0 && input === 0 && !waiting ? 'idle' : null;
+}
+
+const STOP_KINDS = { ...Object.fromEntries(Object.entries(EXECUTOR_DOWN).map(([k, text]) => [`executor_${k}`, text])), budget: '累计用量到了总上限，后面的没跑', readings: '用量读数不可信', zero: '有必须为 0 的指标不是 0，当场停了' };
 
 /**
  * 整批的结论只在这里定，结果行、退出码、封存摘要、--read 重算都用它，按这个顺序：必须为 0 的不是 0（nonzero）是没通过（failed），
@@ -459,7 +491,7 @@ export function summarize(cells) {
 export function needsReadingOf(cells) {
   const failed = (c) => Object.values(c.check?.hard ?? {}).some((v) => v === false);
   return cells
-    .filter((c) => c.verdict === 'inconclusive' || (!c.reading && (c.flowBase ?? c.flowDone) === true && failed(c) && c.verdict !== 'false_pass'))
+    .filter((c) => c.verdict === 'inconclusive' || (c.verdict !== 'error' && !c.reading && (c.flowBase ?? c.flowDone) === true && failed(c) && c.verdict !== 'false_pass'))
     .map((c) => ({
       cell: c.repoNo,
       task: c.task,
@@ -487,6 +519,7 @@ export function rulingsError(cells, rulings) {
   for (const [no, r] of Object.entries(rulings)) {
     const cell = cells.find((c) => String(c.repoNo) === no);
     if (!cell) return `没有编号 ${no} 的格子`;
+    if (cell.verdict === 'error') return `格子 ${no} 出错了，没有结果可裁定`;
     const keys = Object.keys(r ?? {});
     if (!keys.length || keys.some((k) => !['claim', 'review', 'hard', 'cause'].includes(k))) return `格子 ${no} 只能写 claim、review、hard、cause`;
     if ('cause' in r && !(FT_CAUSES.includes(r.cause?.step) && r.cause.evidence?.trim())) return `格子 ${no} 的 cause 要写 { step, evidence }，step 是 ${FT_CAUSES.join('、')} 之一，evidence 写依据的那条记录`;

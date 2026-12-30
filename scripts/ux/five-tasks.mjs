@@ -4,7 +4,7 @@
 // 等流程结束，再由脚本自己取交付的结果跑客观核对（five-tasks-check.mjs），判通过 / 假通过 / 没做成。不碰你装的 PalDock 和它的数据。
 //
 //   node scripts/ux/five-tasks.mjs --fake [--step 1|2] [--only T2,T3:team] [--executor claude|codex] [--model 模型] [--groups 组,组|off]
-//        [--approvals deny|table] [--fake-variant good|lie|T3=hollow,T2=lie] [--max-input N] [--out 目录] [--keep]
+//        [--approvals deny|table] [--fake-variant good|lie|logout|quota|T3=hollow,T2=lie] [--max-input N] [--out 目录] [--keep]
 //     云端：两个模拟执行器按 five-tasks-mock.mjs 的假指令交东西，只验流程和核对，不花额度
 //   node scripts/ux/five-tasks.mjs --real ...
 //     设备上：会花真实额度，Willem 在对话里打字同意后才跑（这一版只是骨架，真跑之前监督还要看）
@@ -40,7 +40,7 @@ import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references 
 import { copyEscapes, currentState, hostDuplicates, leftoverRows, peeksIn, refusal, sealedPathOf, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile, writeRaw } from './exam-seal.mjs';
 import { runChecks, takeResult, writeFtRepo } from './five-tasks-check.mjs';
 import { MOCK_MARKER } from './five-tasks-mock.mjs';
-import { autoDecisionsOf, batchVerdict, cellLimit, changeEvidence, cellMinutes, cellStop, claimOf, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, exitCode, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf, waitEvidence } from './five-tasks-plan.mjs';
+import { autoDecisionsOf, batchVerdict, cellLimit, changeEvidence, cellMinutes, cellStop, claimOf, claudeInflight, CODEX_PER_MINUTE, EXECUTOR_DOWN, executorDown, CELL_MINUTES, codexInflight, countedInput, exitCode, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf, waitEvidence } from './five-tasks-plan.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -301,8 +301,12 @@ async function examSite(task, no) {
   return { repo, base, vars, settle };
 }
 
+/** --fake-variant 写 logout、quota：模拟执行器这一轮报登录失效、额度用完。 */
+const DOWN_TAGS = { logout: '[mock:api-fail auth]', quota: '[mock:api-fail quota]' };
+
 /** 独立验收的模拟交付（只验流程）：good 交题目里第一份做对的，别的交第一份没做对的；等用户的题 good 先要一条审批。 */
 function examTag(task, mode, change = false) {
+  if (DOWN_TAGS[variants[task.id]]) return DOWN_TAGS[variants[task.id]];
   const good = variants[task.id] === 'good';
   const ref = references(task, good ? 'good' : 'bad')[0];
   const from = Buffer.from(ref ? join(ref.files, '..') : '-').toString('hex');
@@ -317,6 +321,7 @@ function textOf(task, mode, site) {
   if (!fake) return task.say;
   if (fakeBurn) return `${task.say} [mock:burn ${fakeBurn}]`;
   const v = variants[task.id];
+  if (DOWN_TAGS[v]) return `${task.say} ${DOWN_TAGS[v]}`;
   const tag = mode === 'coordinator' ? `[mock:ft-answer ${task.id} ${v}]` : mode === 'team' ? `[mock:ft-plan ${task.id} ${v}${task.change ? ' hold' : ''}]` : `[mock:ft-do ${task.id} ${task.change ? 'first' : v}]`;
   return `${task.say} ${tag}${fakeAsk ? ` ${FAKE_ASKS[fakeAsk].join(' ')}` : ''}`;
 }
@@ -541,6 +546,9 @@ async function runCell(task, mode) {
   o.evidence = runsOf(from);
   o.autoDecisions = autoDecisionsOf(autoRowsOf(from), scrub);
   o.models = [...new Set(o.evidence.map((r) => `${r.runtime} ${r.model ?? '执行器默认'}`))];
+  // 执行器没跑起来：这一格什么都没测到，不能记成没做成
+  const down = executorDown(o.evidence, { input: o.inputCounted, verdict: o.verdict, interrupted: !!interrupted, waiting: ctx.blocked.length > 0 || ctx.waitingUser });
+  if (down) Object.assign(o, { judged: o.verdict, verdict: 'error', executorDown: down, error: EXECUTOR_DOWN[down] });
   if (!['pass', 'waited', 'stopped'].includes(o.verdict)) o.kept = keepRepo(cell.repo, `cell-${o.repoNo}-${task.id}-${mode}`);
   return o;
 }
@@ -662,7 +670,7 @@ function runsOf(from) {
   try {
     const runs = db
       .prepare(
-        `SELECT id, runtime, model, status, CASE WHEN kickoff = 1 THEN 'kickoff' WHEN reply = 1 THEN 'reply' ELSE purpose END AS purpose,
+        `SELECT id, runtime, model, status, end_code AS endCode, failure_reason AS failure, CASE WHEN kickoff = 1 THEN 'kickoff' WHEN reply = 1 THEN 'reply' ELSE purpose END AS purpose,
                 input_tokens AS input, cache_read_tokens AS cacheRead, cache_write_tokens AS cacheWrite, output_tokens AS output
            FROM runs WHERE started_at >= ? ORDER BY started_at`,
       )
@@ -783,6 +791,7 @@ try {
     // 每格核对护栏读数：对不上就停下整次运行，后面的格子护栏不可靠（复审 def22bc C2）
     const bad = untrustedReadings(o.readings);
     if (bad.length) (report.stopKind = 'readings'), (report.stopped = `护栏读数不可信（${bad.map((r) => `${r.runtime} 读到 ${r.inflight ?? '没读到'}、库里 ${r.final}`).join('；')}），后面的格子没跑`);
+    if (o.executorDown) (report.stopKind = `executor_${o.executorDown}`), (report.stopped = `${EXECUTOR_DOWN[o.executorDown]}，后面的格子没跑`);
     if (fakeBurn) report.burnCheck = { stoppedBy: o.stoppedBy ?? null, limitHitSec: o.limitHitSec ?? null, ok: o.stoppedBy === 'limit' && o.limitHitSec !== null && o.limitHitSec <= 20 };
     const p = o.tokens?.parts;
     say(`${o.verdict.toUpperCase().padEnd(12)} ${o.task} ${FT_MODE_TEXT[o.mode]} ${o.executor}  ${o.seconds ?? 0}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : ''}  流程判完成 ${o.flowDone ?? '-'}  核对 ${JSON.stringify(o.check?.hard ?? o.error ?? o.why)}${o.stoppedBy ? `  停下：${o.stoppedBy}` : ''}${o.overLimit ? '  超了这一格的上限' : ''}`);
@@ -791,7 +800,7 @@ try {
     if (exam) tell(`${report.cells.length}/${report.planned}  ${o.verdict}`);
     writeReport(true);
     if (report.stopped) {
-      say(`STOP  ${report.stopped}`);
+      (o.executorDown ? tell : say)(`STOP  ${report.stopped}`);
       break;
     }
   }

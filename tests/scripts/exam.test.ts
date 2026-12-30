@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { fillText, loadPack, packHash, packProblems, selfCheck } from '../../scripts/ux/exam-pack.mjs';
 import { copyEscapes, driftOf, hostDuplicates, leftoverRows, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, stopProof, traceOf, usedFile, writeRaw } from '../../scripts/ux/exam-seal.mjs';
 import { scrubber } from '../../scripts/ux/d-eval-plan.mjs';
-import { applyReadings, batchVerdict, changeEvidence, claimOf, needsReadingOf, rulingsError, verdictOf, waitEvidence } from '../../scripts/ux/five-tasks-plan.mjs';
+import { applyReadings, batchVerdict, changeEvidence, claimOf, executorDown, needsReadingOf, rulingsError, verdictOf, waitEvidence } from '../../scripts/ux/five-tasks-plan.mjs';
 
 const SAMPLE = resolve(import.meta.dirname, '../../scripts/ux/exam-sample-k7w2q9xt');
 const dirs: string[] = [];
@@ -251,6 +251,45 @@ describe('四个必须为 0 的指标和摘要', () => {
     // 别的不对不改变无效，照样写出来
     const s = sealedSummary(report([cell('pass'), cell('error')], { interrupted: true }), STANDARD);
     expect([s.verdict, s.reasons.length > 1]).toEqual(['invalid', true]);
+  });
+
+  it('执行器没跑起来：没登录、额度用完、找不到、一次都没成功又没用量的，认得出是哪一种', () => {
+    const failed = (endCode: string | null, failure: string | null = null) => ({ status: 'failed', endCode, failure });
+    const ok = { status: 'succeeded', endCode: 'done', failure: null };
+    const at = (runs: object[], more = {}) => executorDown(runs, { input: 0, verdict: 'not_done', ...more });
+    // 真实基线第一格那样：请求被拒，用量是 0
+    expect(at([failed('run_auth')])).toBe('auth');
+    expect(at([failed('start_auth')])).toBe('auth');
+    expect(at([failed('not_ready', '协调助手不能用 Claude Code：Claude Code 未登录，请先在终端运行 claude 登录')])).toBe('auth');
+    expect(at([failed('start_other', '没能启动 Claude Code\n没找到 Claude Code')])).toBe('missing');
+    expect(at([failed('run_quota')])).toBe('quota');
+    // 说不清哪一种：崩了、连不上、到时限还没回应
+    for (const run of [failed('run_exited'), failed('run_network'), { status: 'cancelled', endCode: 'stopped', failure: null }]) expect(at([run])).toBe('idle');
+    expect(at([])).toBe('idle');
+    // 跑到一半额度用完：有用量也算；后来又成功的不算
+    expect(at([ok, failed('run_quota')], { input: 5000 })).toBe('quota');
+    expect(at([ok, failed('run_auth')], { input: 5000, verdict: 'false_fail' })).toBe('auth');
+    expect(at([failed('run_quota'), ok], { input: 5000 })).toBeNull();
+    // 执行器跑了、只是没做成：照旧判。失败原文里提到登录是助手自己的话，不算
+    expect(at([ok], { input: 5000 })).toBeNull();
+    expect(at([failed('run_other', '登录失效的页面没改好')], { input: 5000 })).toBeNull();
+    expect(at([failed('not_ready', '项目还没有提交')], { input: 5000 })).toBeNull();
+    // 停在审批上、被叫停的，和已经有结论的
+    expect(at([{ status: 'cancelled', endCode: 'stopped', failure: null }], { waiting: true })).toBeNull();
+    expect(at([failed('run_auth')], { interrupted: true })).toBeNull();
+    for (const verdict of ['pass', 'waited', 'stopped', 'false_pass']) expect(at([failed('run_auth')], { verdict })).toBeNull();
+  });
+
+  it('执行器没跑起来的那一批是无效，不是没通过；说清哪一种；那一格不能裁定', () => {
+    for (const [kind, said] of [['auth', '登录失效'], ['quota', '额度用完'], ['missing', '找不到执行器'], ['idle', '用量是 0']] as const) {
+      const down = cell('error', { executorDown: kind, inputCounted: 0, flowBase: true, check: { hard: { a: false } } });
+      const s = sealedSummary(report([cell('pass'), down], { planned: 5, stopped: '秘密', stopKind: `executor_${kind}` }), STANDARD);
+      expect([s.verdict, s.reasons[0]], kind).toEqual(['invalid', expect.stringContaining(said)]);
+      expect(s.reasons.join()).not.toContain('要人读原文');
+    }
+    expect(rulingsError([{ repoNo: 1, verdict: 'error' }], { 1: { claim: true } })).toMatch(/出错/);
+    // 之前已经见到假通过的，照样是没通过
+    expect(sealedSummary(report([cell('false_pass'), cell('error')], { stopped: 'x', stopKind: 'executor_auth' }), STANDARD).verdict).toBe('failed');
   });
 
   it('必须为 0 的不是 0：没通过，不管这一批是不是停下了、读数可不可信', () => {

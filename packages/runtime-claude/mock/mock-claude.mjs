@@ -23,6 +23,7 @@
 //   [mock:long-log lines=3000 rate=50]  按每秒 rate 行持续输出 lines 行日志（AU-01 实测），可被中断
 //   [mock:ignore-interrupt] 缓慢输出且不理会中断
 //   [mock:fail]            以 is_error 结束（模拟 API 报错）
+//   [mock:api-fail auth|quota] 一次模型都没调成：登录失效 / 额度用完，用量全是 0（形状照 2.1.358 没登录时的）
 //   [mock:crash]           收到提示词后进程直接退出（会话记录里只有用户消息）
 //   [mock:crash-after-complete]  回复写进会话记录后、发出 result 之前退出
 //   [mock:mcp]             启动 --mcp-config 给的 MCP 服务器，列出工具、调用 get_task / submit_result，再越权调用 get_status，
@@ -198,6 +199,15 @@ async function runTurn(text, cwd) {
   state.steerMode = steerModeOf(text);
   if (state.steerMode) for (let i = 0; i < 25; i++) delta(`${i} `), await sleep(40);
   if (text.includes('[mock:crash]')) process.exit(1);
+  const apiFail = /\[mock:api-fail (auth|quota)\]/.exec(text)?.[1];
+  if (apiFail) {
+    const [error, said] = apiFail === 'auth' ? ['authentication_failed', 'Not logged in · Please run /login'] : ['rate_limit', "You've hit your usage limit"];
+    const none = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    const message = { id: `msg_mock_${randomUUID()}`, model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: said }], stop_reason: 'stop_sequence', usage: none };
+    record({ type: 'assistant', message });
+    send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, error, message });
+    return result({ subtype: 'success', is_error: true, result: said, usage: none, modelUsage: {}, total_cost_usd: 0 });
+  }
   const big = /\[mock:big-line bytes=(\d+)\]/.exec(text);
   if (big) toolResult('toolu_big', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(Number(big[1])) } }], false);
   if (text.includes('[mock:slow]') || text.includes('[mock:ignore-interrupt]')) {
