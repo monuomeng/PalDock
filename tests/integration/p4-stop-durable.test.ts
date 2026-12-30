@@ -33,6 +33,8 @@ class FakeRuntime implements RuntimeAdapter {
   exitDelayMs = 0;
   /** 为真时进程树退不掉（dispose 永远不返回），模拟残留进程。 */
   hangOnDispose = false;
+  /** 为真时和真实执行器一样：这一轮结束后等 beforeExit 返回，就自己结束进程树。 */
+  exitsItself = false;
   private nextPid = 40_000;
   async discover() {
     const capabilities = { resume: true, streaming: true, approvals: true, cancel: true, workingDirectoryRestriction: false, attachments: false };
@@ -65,6 +67,7 @@ class FakeRuntime implements RuntimeAdapter {
         begin();
         reportGoalMet(live?.gateway, request);
         onEvent({ type: 'completed', finalMessage: text });
+        if (this.exitsItself) void request.beforeExit?.().finally(() => (run.exited = true));
       },
     };
     this.runs.push(run);
@@ -128,8 +131,12 @@ function prepare() {
  * alive 给定时按它决定（重启后核实用）：true 表示叫停时的进程都还在，false 表示都不在了。
  */
 const STARTED = '2026-11-30T00:00:00.000Z';
+/** 列一次进程要多久（Windows 上起一次 PowerShell 要一两秒）。 */
+let listMs = 0;
+/** 接下来几次列进程各要多久，用完了按 listMs。 */
+const listDelays: number[] = [];
 const fakeProcesses = (alive?: boolean): ProcessOps => ({
-  list: async () => ({ ok: true, processes: runtime.runs.filter((r) => alive ?? !r.exited).map((r) => ({ pid: r.pid, ppid: 1, name: 'claude.exe', startedAt: STARTED })) }),
+  list: async () => (await new Promise((r) => setTimeout(r, listDelays.shift() ?? listMs)), { ok: true, processes: runtime.runs.filter((r) => alive ?? !r.exited).map((r) => ({ pid: r.pid, ppid: 1, name: 'claude.exe', startedAt: STARTED })) }),
   kill: async () => false,
   exists: (pid) => runtime.runs.some((r) => r.pid === pid && (alive ?? !r.exited)),
 });
@@ -195,6 +202,8 @@ afterEach(async () => {
   }
   logs.length = 0;
   runtime.hangOnDispose = false;
+  listMs = 0;
+  listDelays.length = 0;
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
@@ -294,6 +303,60 @@ describe('停止意图持久化（P4-21）', () => {
     expect(s().store.db.get<{ n: number }>(`SELECT count(*) AS n FROM wakes WHERE trigger = 'task_event'`)!.n).toBe(
       s().store.db.get<{ n: number }>(`SELECT count(*) AS n FROM wakes WHERE trigger = 'task_event' AND id <= ?`, wakesBefore)!.n,
     );
+  });
+
+  describe('叫停撤销审批后执行器马上自己做完，第一份快照还没拍完（Windows 上列一次进程要一两秒）', () => {
+    const exitOf = (dev: FakeRun) => s().store.runs.getRun(dev.request.runId)!;
+    const settled = (dev: FakeRun) => until(() => exitOf(dev).exitState, (e) => e === 'exited' || e === 'unverified', '核实退出');
+    /** 开发助手在等审批、根进程记下了，然后叫停；返回时审批已撤，执行器还没做完。 */
+    async function stopWaiting(): Promise<FakeRun> {
+      const repo = prepare();
+      await boot();
+      workspaceId = s().store.tasks.ensureWorkspace('repo', repo).id;
+      main = s().store.coordinator.createMainSession(workspaceId, '主会话').record;
+      const { dev, answer } = await devWaitingTesterQueued();
+      await until(() => exitOf(dev).rootStartedAt, (t) => t !== null, '记下根进程');
+      listDelays.push(200);
+      say('结束这个任务');
+      expect(await answer).toBe('cancel');
+      return dev;
+    }
+
+    it('等快照拍完再结束它，说得清「已停止」', async () => {
+      const dev = await stopWaiting();
+      dev.succeed('没获批，先停在这里');
+      await settled(dev);
+      expect(exitOf(dev)).toMatchObject({ exitState: 'exited', exitNote: null });
+      await until(hostSays, (m) => m.at(-1)?.startsWith('已停止「贪吃蛇」') ?? false, '说已停止');
+    });
+
+    it('执行器自己结束进程树的，也等快照拍完', async () => {
+      const dev = await stopWaiting();
+      runtime.exitsItself = true;
+      dev.succeed('没获批，先停在这里');
+      await settled(dev);
+      expect(exitOf(dev)).toMatchObject({ exitState: 'exited', exitNote: null });
+    });
+
+    it('这时候退出 PalDock，也等快照拍完', async () => {
+      const dev = await stopWaiting();
+      runtime.exitsItself = true;
+      listMs = 100;
+      dev.succeed('没获批，先停在这里');
+      await s().supervisor.stop();
+      expect(exitOf(dev)).toMatchObject({ exitState: 'exited', exitNote: null });
+    });
+
+    it('快照存不进库，照样结束执行器', async () => {
+      const dev = await stopWaiting();
+      const { runs } = s().store;
+      runs.setExitTree = () => {
+        throw new Error('存不进');
+      };
+      dev.succeed('没获批，先停在这里');
+      await until(() => dev.exited, Boolean, '执行器结束');
+      expect(exitOf(dev).exitState).not.toBe('exited');
+    });
   });
 
   it('进程树退不掉：不说「已停止」，如实说「停止已请求，退出状态待核实」', async () => {
