@@ -405,9 +405,9 @@ export interface PlanStorePort {
   /** 有确认过的计划、还没结束的任务（重启后重新推进用）。 */
   openPlanTasks(): string[];
   /** 任务当前在执行的那一版。 */
+  confirmedPlan(taskId: string): PlanRecord | undefined;
   /** 提出以后内容最后一次改过的时刻；没改过为 null。排定、撤回自动确认也会让版本加一，不算改内容。 */
   editedAt(planId: string): string | null;
-  confirmedPlan(taskId: string): PlanRecord | undefined;
   reject(id: string, expectedVersion: number, note: string | null, via?: 'desktop' | 'feishu' | 'telegram'): Change<PlanRecord>;
   /** 调度器读的任务图（按计划节点顺序）。 */
   graph(taskId: string): GraphNode[];
