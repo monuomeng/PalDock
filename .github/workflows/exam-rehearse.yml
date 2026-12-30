@@ -31,11 +31,11 @@ jobs:
         working-directory: apps/desktop
       - run: node scripts/ux/exam-rehearse.mjs --out "${{ runner.temp }}/exam-out"
       - name: 打印结果
-        if: ${{ !cancelled() }}
+        if: always()
         shell: pwsh
         run: Get-Content -Encoding utf8 "${{ runner.temp }}/exam-out/rehearse.md"
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: always()
         with:
           name: exam-rehearse-${{ github.sha }}
           path: ${{ runner.temp }}/exam-out/

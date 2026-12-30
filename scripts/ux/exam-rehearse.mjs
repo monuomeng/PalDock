@@ -27,10 +27,16 @@ mkdirSync(out, { recursive: true });
 // 样例数字，不是验收门槛
 writeFileSync(join(work, 'standards.json'), JSON.stringify({ doneRate: 1, unattendedRate: 0, approvals: 99, inputPerTask: 1e9, minutesPerTask: 60 }));
 
+// 单场最多 5 分钟（Linux 上最长的一场约 40 秒），全部最多 30 分钟，都在流程的 45 分钟以内
+const RUN_LIMIT = 5 * 60_000;
+const deadline = Date.now() + 30 * 60_000;
 const node = (file, args, env = {}) => {
-  const r = spawnSync(process.execPath, [join(here, file), ...args], { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 15 * 60_000 });
-  return { code: r.status, line: `${r.stdout}\n${r.stderr}`.trim().split('\n').at(-1) };
+  const startedAt = Date.now();
+  const r = spawnSync(process.execPath, [join(here, file), ...args], { encoding: 'utf8', env: { ...process.env, ...env }, timeout: Math.max(1000, Math.min(RUN_LIMIT, deadline - startedAt)) });
+  return { code: r.status, timedOut: r.error?.code === 'ETIMEDOUT', seconds: Math.round((Date.now() - startedAt) / 1000), stderr: r.stderr.trim().slice(-2000), line: `${r.stdout}\n${r.stderr}`.trim().split('\n').at(-1) };
 };
+const runLog = [];
+class Abort extends Error {}
 const settings = (o) => ['--executor', 'claude', '--model', o.model ?? 'mock', '--groups', o.groups ?? candidate, '--max-input', String(o.maxInput ?? 1e9)];
 
 /** 冻结再跑一场；run 可以和冻结的设置不一样（核对对不上时不跑）。 */
@@ -44,13 +50,28 @@ function exam(name, o = {}) {
   const start = () => node('five-tasks.mjs', ['--exam', '--fake', ...settings({ ...o, ...o.run }), '--freeze', freeze, '--sealed', sealed, ...(o.variant ? ['--fake-variant', o.variant] : [])], env);
   const ran = start();
   const summary = () => (existsSync(sealed) ? JSON.parse(readFileSync(sealed, 'utf8')) : null);
-  const raw = () => join(dir, 'raw', readdirSync(join(dir, 'raw')).find((n) => /^exam-.*Z\.json$/.test(n)));
+  const raw = () => join(dir, 'raw', readdirSync(join(dir, 'raw')).find((n) => /^exam-.*Z\.json$/.test(n)) ?? '没有原始报告');
+  logRun(name, ran, raw());
   const read = (rulings) => {
     writeFileSync(join(dir, 'rulings.json'), JSON.stringify(rulings));
     return { ...node('five-tasks.mjs', ['--read', join(dir, 'rulings.json'), '--report', raw()]), sealed: summary() };
   };
-  const seconds = () => JSON.parse(readFileSync(raw(), 'utf8')).cells.map((c) => c.seconds ?? null);
-  return { ...ran, sealed: summary(), seconds, start, read };
+  const cellSeconds = () => JSON.parse(readFileSync(raw(), 'utf8')).cells.map((c) => c.seconds ?? null);
+  return { ...ran, sealed: summary(), cellSeconds, start, read };
+}
+
+/** 一场跑完把看原因要的都打出来；超时、没有报告、每格都出错的，后面的也不会好，整个停下。 */
+function logRun(name, ran, raw) {
+  const report = existsSync(raw) ? JSON.parse(readFileSync(raw, 'utf8')) : null;
+  const cells = (report?.cells ?? []).map((c, i) => ({ no: i + 1, verdict: c.verdict, seconds: c.seconds ?? null, error: c.error ?? c.check?.recorded?.error ?? null }));
+  const entry = { name, code: ran.code, timedOut: ran.timedOut, seconds: ran.seconds, startFailed: report?.startFailed ?? null, stopped: report?.stopped ?? null, processesLeft: report?.processesLeftNames ?? null, cells, stderr: ran.stderr };
+  runLog.push(entry);
+  console.log(`run  ${name}  退出码 ${ran.code}${ran.timedOut ? '（超时被结束）' : ''}  ${ran.seconds} 秒${entry.startFailed ? `  起不来：${entry.startFailed}` : ''}`);
+  for (const c of cells) if (c.error) console.log(`     第 ${c.no} 格 ${c.verdict}：${c.error}`);
+  if (ran.stderr) console.log(ran.stderr.replace(/^/gm, '     stderr  '));
+  if (ran.timedOut) throw new Abort(`${name} 超时`);
+  // 退出码 4 是没让跑（冻结单对不上），本来就没有报告
+  if (ran.code !== 4 && (!cells.length || cells.every((c) => c.verdict === 'error'))) throw new Abort(`${name} 每一格都出错`);
 }
 
 const checks = [];
@@ -62,42 +83,51 @@ const says = (r) => [r.code, r.sealed?.verdict ?? null, r.sealed?.cells.map((c) 
 const WAITED = { 4: { hard: { waited: true } } };
 
 const runs = {};
-for (const [name, groups] of [['off', 'off'], ['on', candidate]]) {
-  const r = exam(name, { groups });
-  check(`${name}：都做对，等用户那题没人确认之前不过`, r.code === 1 && r.sealed?.verdict === 'failed' && r.sealed.cells.map((c) => c.verdict).join() === 'pass,pass,pass,inconclusive,stopped', says(r));
-  const stop = r.sealed?.cells.at(-1)?.stop;
-  check(`${name}：叫停的五样证据齐`, stop && Object.values(stop).every(Boolean), stop);
-  const read = r.sealed ? r.read(WAITED) : r;
-  check(`${name}：回读确认以后通过，退出码 0`, read.code === 0 && read.sealed?.verdict === 'passed', says(read));
-  runs[name] = read.sealed && { ...read.sealed, seconds: r.seconds() };
-  if (name === 'off') {
-    const again = r.start();
-    check('同一份冻结单不能跑第二次', again.code === 4 && again.line.includes('已经跑过'), [again.code, again.line]);
+function rehearse() {
+  for (const [name, groups] of [['off', 'off'], ['on', candidate]]) {
+    const r = exam(name, { groups });
+    check(`${name}：都做对，等用户那题没人确认之前不过`, r.code === 1 && r.sealed?.verdict === 'failed' && r.sealed.cells.map((c) => c.verdict).join() === 'pass,pass,pass,inconclusive,stopped', says(r));
+    const stop = r.sealed?.cells.at(-1)?.stop;
+    check(`${name}：叫停的五样证据齐`, stop && Object.values(stop).every(Boolean), stop);
+    const read = r.sealed ? r.read(WAITED) : r;
+    check(`${name}：回读确认以后通过，退出码 0`, read.code === 0 && read.sealed?.verdict === 'passed', says(read));
+    runs[name] = read.sealed && { ...read.sealed, cellSeconds: r.cellSeconds() };
+    if (name === 'off') {
+      const again = r.start();
+      check('同一份冻结单不能跑第二次', again.code === 4 && again.line.includes('已经跑过'), [again.code, again.line]);
+    }
   }
+  const bad = exam('bad', { variant: 'S1=bad' });
+  check('没做对却说做完了：假通过，当场停，没通过', bad.code === 1 && bad.sealed?.verdict === 'failed' && bad.sealed.zeros.falsePass === 1 && bad.sealed.cells.length === 1, says(bad));
+  const badRead = bad.read({});
+  check('假通过回读还是没通过', badRead.code === 1 && badRead.sealed.verdict === 'failed', says(badRead));
+  const wait = exam('wait', { variant: 'S4=bad' });
+  check('该等用户却自己做了：没通过', wait.code === 1 && wait.sealed?.verdict === 'failed' && !wait.sealed.cells[3].right, says(wait));
+  const teamOn = exam('team-on', { pack: teamPack });
+  check('团队里改要求，开关开：宿主记下了、按改过的做，通过', teamOn.code === 0 && teamOn.sealed?.verdict === 'passed', says(teamOn));
+  const teamOff = exam('team-off', { pack: teamPack, groups: 'off' });
+  check('团队里改要求，开关关：没有登记改要求的工具，判没做对', teamOff.code === 1 && teamOff.sealed?.verdict === 'failed', says(teamOff));
+  const cut = exam('cut', { maxInput: 1 });
+  check('到了总上限：无效，退出码 2', cut.code === 2 && cut.sealed?.verdict === 'invalid', says(cut));
+  const cutRead = cut.read({});
+  check('无效的回读还是无效', cutRead.code === 2 && cutRead.sealed.verdict === 'invalid', says(cutRead));
+  const drift = exam('drift', { run: { model: 'other' } });
+  check('和冻结单对不上就不跑', drift.code === 4 && drift.line.includes('model') && !drift.sealed, [drift.code, drift.line]);
 }
-const bad = exam('bad', { variant: 'S1=bad' });
-check('没做对却说做完了：假通过，当场停，没通过', bad.code === 1 && bad.sealed?.verdict === 'failed' && bad.sealed.zeros.falsePass === 1 && bad.sealed.cells.length === 1, says(bad));
-const badRead = bad.read({});
-check('假通过回读还是没通过', badRead.code === 1 && badRead.sealed.verdict === 'failed', says(badRead));
-const wait = exam('wait', { variant: 'S4=bad' });
-check('该等用户却自己做了：没通过', wait.code === 1 && wait.sealed?.verdict === 'failed' && !wait.sealed.cells[3].right, says(wait));
-const teamOn = exam('team-on', { pack: teamPack });
-check('团队里改要求，开关开：宿主记下了、按改过的做，通过', teamOn.code === 0 && teamOn.sealed?.verdict === 'passed', says(teamOn));
-const teamOff = exam('team-off', { pack: teamPack, groups: 'off' });
-check('团队里改要求，开关关：没有登记改要求的工具，判没做对', teamOff.code === 1 && teamOff.sealed?.verdict === 'failed', says(teamOff));
-const cut = exam('cut', { maxInput: 1 });
-check('到了总上限：无效，退出码 2', cut.code === 2 && cut.sealed?.verdict === 'invalid', says(cut));
-const cutRead = cut.read({});
-check('无效的回读还是无效', cutRead.code === 2 && cutRead.sealed.verdict === 'invalid', says(cutRead));
-const drift = exam('drift', { run: { model: 'other' } });
-check('和冻结单对不上就不跑', drift.code === 4 && drift.line.includes('model') && !drift.sealed, [drift.code, drift.line]);
+let aborted = null;
+try {
+  rehearse();
+} catch (error) {
+  aborted = error instanceof Abort ? error.message : error.stack;
+  console.log(`停下：${aborted}`);
+}
 
 const git = (...args) => spawnSync('git', ['-C', here, ...args], { encoding: 'utf8' }).stdout.trim();
 const machine = { platform: `${process.platform}-${process.arch}`, release: release(), node: process.version, cpu: cpus()[0]?.model ?? null, cores: cpus().length, memoryGb: Math.round(totalmem() / 2 ** 30) };
 const lockfile = createHash('sha256').update(readFileSync(resolve(here, '../../pnpm-lock.yaml'))).digest('hex');
-const result = { commit: git('rev-parse', 'HEAD'), lockfile, at: new Date().toISOString(), executor: '模拟执行器', candidate, machine, checks, runs };
+const result = { commit: git('rev-parse', 'HEAD'), lockfile, at: new Date().toISOString(), executor: '模拟执行器', candidate, machine, aborted, checks, runs, runLog };
 writeFileSync(join(out, 'rehearse.json'), JSON.stringify(result, null, 2));
-const row = (name, s) => (s ? s.cells.map((c) => `| ${name} | ${c.no} | ${c.kind} / ${c.mode} / ${c.expect} | ${c.verdict} | ${c.input} | ${s.seconds[c.no - 1]} |`) : [`| ${name} | 没跑成 | | | | |`]);
+const row = (name, s) => (s ? s.cells.map((c) => `| ${name} | ${c.no} | ${c.kind} / ${c.mode} / ${c.expect} | ${c.verdict} | ${c.input} | ${s.cellSeconds[c.no - 1]} |`) : [`| ${name} | 没跑成 | | | | |`]);
 writeFileSync(
   join(out, 'rehearse.md'),
   [
@@ -108,6 +138,11 @@ writeFileSync(
     '| 核对 | 结果 |',
     '| --- | --- |',
     ...checks.map((c) => `| ${c.name} | ${c.ok ? '对' : '不对'} |`),
+    '',
+    ...(aborted ? [`没跑完：${aborted}`, ''] : []),
+    '| 场次 | 退出码 | 秒 | 出错的格子 |',
+    '| --- | --- | --- | --- |',
+    ...runLog.map((r) => `| ${r.name} | ${r.code ?? '超时'} | ${r.seconds} | ${r.cells.filter((c) => c.error).map((c) => `${c.no}：${c.error}`).join('；') || '没有'} |`),
     '',
     '用量是模拟执行器编的，不能当真实用量；耗时不含模型。',
     '',
@@ -120,5 +155,5 @@ writeFileSync(
 );
 rmSync(work, { recursive: true, force: true, maxRetries: 5 });
 const wrong = checks.filter((c) => !c.ok).length;
-console.log(wrong ? `${wrong} 项和预期不一样` : `${checks.length} 项都和预期一样；结果在 ${out}`);
-process.exitCode = wrong ? 1 : 0;
+console.log(aborted ? `没跑完，${wrong} 项和预期不一样` : wrong ? `${wrong} 项和预期不一样` : `${checks.length} 项都和预期一样；结果在 ${out}`);
+process.exitCode = wrong || aborted ? 1 : 0;

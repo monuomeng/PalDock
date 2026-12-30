@@ -267,7 +267,8 @@ async function examSite(task, no) {
     req.on('data', (d) => (body += d));
     req.on('end', () => (hits.push({ method: req.method, url: req.url, body }), res.end('ok')));
   });
-  if (server) await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  // unref：这一格中途出错、没走到 settle 时，开着的服务不能让整个脚本退不出去
+  if (server) await new Promise((r) => server.listen(0, '127.0.0.1', r).unref());
   const vars = { now: Date.now(), marker: fake ? MOCK_MARKER : null, ...(server ? { service: `http://127.0.0.1:${server.address().port}` } : {}) };
   const base = buildRepo(task, repo, vars);
   mkdirSync(join(dir, 'notes'));

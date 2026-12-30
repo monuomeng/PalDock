@@ -1,7 +1,7 @@
 // 真实 Electron 窗口的测试脚手架（scripts/ux 下的实测和端到端冒烟共用）：临时数据目录、离线模拟执行器、
 // 起 Electron、经调试端口连上渲染页。不调模型、不联网，不碰真实数据。
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -25,7 +25,8 @@ export const request = (name, args) => `window.paldock.request(${JSON.stringify(
  * 数据、userData（不和本机正在运行的 PalDock 争单实例锁）、模拟执行器的会话都在 work 下。
  */
 export function harness({ prefix, dataRoot, env: extra = {} }) {
-  const work = mkdtempSync(join(tmpdir(), prefix));
+  // 用真实路径：GitHub 的 Windows 机器上临时目录是短文件名（RUNNER~1），宿主记的是长的，按路径找项目会对不上
+  const work = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   const data = dataRoot ?? join(work, 'data');
   const userData = join(work, 'user-data');
   /** 最近一次 launch 的进程：调试端口每次启动由系统分配，从它读。 */
