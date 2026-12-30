@@ -19,9 +19,9 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import { classifyRisk, commandWords, gitAskOf, isGitWrite, OP_TEXT, protectedWriteHit, REMOTE_CHANGE_TEXT, remoteChangeOf, scopeFingerprint, taskMachine, type OperationKind, type RemoteChange } from '@paldock/domain';
-import { childEnv, findSame, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, trimLog, type HostedExit, type HostedSpawnSpec, type ProcessInfo } from '@paldock/platform';
+import { childEnv, findSame, GAP_LABEL, hostedChildPidAt, isInsideReal, launchHosted, readHostedChildPid, readHostedExit, tailLog, trimLog, type HostedExit, type HostedSpawnSpec, type ProcessInfo, type TrackedProcess, type TreeGap } from '@paldock/platform';
 import { planSpawn, runCheck } from './check-runner.js';
-import { realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
+import { realProcessOps, verdictOf, verifyAndKill, type ExitVerdict, type ProcessOps } from './exit-check.js';
 import { protectedPathsOf } from './git.js';
 import { landingSession, originSession } from './landing-session.js';
 import { operationOf } from './risk.js';
@@ -182,6 +182,8 @@ export class HostedProcessService {
   /** 在跑的长任务是醒着的钟的哪一刻启动的。 */
   private readonly launched = new Map<string, number>();
   private readonly awakeNow: () => number;
+  /** 这次打开以后起的：包装是哪一刻起来的（毫秒，拿到进程号之后记）。重启后没有，改看包装什么时候写下命令的进程号。 */
+  private readonly spawned = new Map<string, number>();
 
   constructor(private readonly deps: HostedDeps) {
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits };
@@ -306,7 +308,8 @@ export class HostedProcessService {
     const active = store.processes.activeOfWorkspace(task.workspaceId);
     const waiting = active.find((p) => p.fingerprint === fingerprint && p.status === 'asking');
     if (waiting) throw new CodedError('bad_request', `同一条命令已经在等用户批准（${waiting.name}），不要重复启动`);
-    const same = active.find((p) => p.fingerprint === fingerprint && (p.status === 'running' || p.status === 'starting'));
+    // 没能确认停掉的常驻进程也可能还占着端口：一样先问替换，停掉了才起新的
+    const same = active.find((p) => p.fingerprint === fingerprint && (p.status === 'running' || p.status === 'starting' || (kind === 'service' && p.status === 'stopping')));
     if (same && kind === 'job') throw new CodedError('bad_request', `同一个长任务已经在跑（${same.name}），不要重复启动；它结束后 PalDock 会叫醒发起它的成员`);
     const limit = store.processes.limitOf(task.workspaceId);
     if (!same && active.length >= limit) {
@@ -440,8 +443,8 @@ export class HostedProcessService {
     const task = this.store.tasks.getTask(record.taskId);
     if (!task || taskMachine.isTerminal(task.status) || task.stopRequestedAt) return this.settle(record, 'denied', DENIED_TEXT.cancelled!, approval);
     const old = record.replaces ? this.store.processes.get(record.replaces) : undefined;
-    if (old && (old.status === 'running' || old.status === 'starting')) {
-      // 旧的确认停掉了才起新的；没停掉的不起，免得两份抢同一个端口
+    if (old && (old.status === 'running' || old.status === 'starting' || old.status === 'stopping')) {
+      // 旧的确认停掉了才起新的；没停掉的不起（等批的时候你停过、没能确认的，再停一次），免得两份抢同一个端口
       this.background(
         this.stopProcess(old, 'replaced').then((stopped) => {
           const now = this.store.processes.get(record.id)!;
@@ -473,6 +476,7 @@ export class HostedProcessService {
       mkdirSync(dir, { recursive: true });
       const plan = planSpawn(record.command, childEnv());
       pid = (this.deps.launch ?? launchHosted)({ file: plan.file, args: plan.args, verbatim: plan.verbatim, cwd: record.cwd, logPath });
+      this.spawned.set(record.id, Date.now());
     } catch (error) {
       return this.finish(record, 'exited', 'unmet', `没有启动起来：${(error as Error).message}`, { logPath, launchedAt }, approval);
     }
@@ -487,16 +491,24 @@ export class HostedProcessService {
     else this.later(() => this.background(this.identify(record.id), `identify ${record.id}`), this.limits.aliveMs);
   }
 
-  /** 记下包装和命令的身份（PID + 创建时间）：列一次进程表；命令的 PID 由包装写进 `<日志>.pid`。 */
+  /** 记下包装和命令的身份（PID + 创建时间）：命令的 PID 由包装写进 `<日志>.pid`。只记能证明是我们起的（见 oursIn），已经记下的不动。 */
   private async identify(id: string): Promise<void> {
     const record = this.store.processes.get(id);
     if (!record?.pid || !record.logPath) return;
-    // 再记一次时（长任务）已经记下的包装身份不动
-    const startedAt = record.processStartedAt ?? (await rootStartedAt(this.ops, record.pid));
-    const childPid = readHostedChildPid(record.logPath);
-    const list = childPid ? await this.ops.list() : undefined;
-    const child = childPid && list?.ok ? list.processes.find((p) => p.pid === childPid) : undefined;
-    this.store.processes.mark(id, { processStartedAt: startedAt, ...(child?.startedAt ? { childPid: child.pid, childStartedAt: child.startedAt } : {}) });
+    const read = async () => {
+      let list = await this.ops.list(10_000);
+      for (let i = 1; !list.ok && i < 3 && this.ops.exists(record.pid!); i++) list = await this.ops.list(10_000);
+      return list.ok ? this.oursIn(record, list.processes) : undefined;
+    };
+    let ours = await read();
+    // 列完以后包装才写下命令的进程号：再列一次
+    if (ours && !ours.child && readHostedChildPid(record.logPath)) ours = (await read()) ?? ours;
+    const { wrapper, child } = ours ?? {};
+    this.store.processes.mark(id, { ...(wrapper ? { processStartedAt: wrapper.startedAt } : {}), ...(child ? { childPid: child.pid, childStartedAt: child.startedAt } : {}) });
+  }
+
+  private oursIn(record: HostedProcessRecord, processes: readonly ProcessInfo[]): Ours {
+    return oursIn(record, processes, this.spawned.get(record.id));
   }
 
   /**
@@ -539,8 +551,8 @@ export class HostedProcessService {
     if (!exit) {
       const list = await this.ops.list();
       if (!list.ok) return undefined;
-      const { wrapper, child } = aliveOf(record, list.processes);
-      if (wrapper || child) return undefined;
+      const { wrapperAround, childAround } = this.oursIn(record, list.processes);
+      if (wrapperAround || childAround) return undefined;
       // 列进程之前包装可能刚写完退出码就退出了：都不在了再读一次（2026-12-03 Windows CI 上撞到过）
       exit = readExit();
     }
@@ -575,7 +587,7 @@ export class HostedProcessService {
   /** 定时看在运行的进程退出没有（包装写了退出码）；隔 aliveCheckMs 再按身份核实一次（包装不在了的写不出退出码）。 */
   private watch(): void {
     const active = this.store.processes.active();
-    for (const id of this.launched.keys()) if (!active.some((p) => p.id === id)) this.launched.delete(id);
+    for (const times of [this.launched, this.spawned]) for (const id of times.keys()) if (!active.some((p) => p.id === id)) times.delete(id);
     for (const record of active) {
       if (record.status !== 'running' || !record.logPath) continue;
       this.capLog(record);
@@ -591,7 +603,7 @@ export class HostedProcessService {
 
   /**
    * 按身份核实在运行的和没确认停掉的进程（定时，以及重启后马上一次）。只核实，不补杀、不拉起（规则 5，和 P4-21 重启后只核实一致）：
-   * - 包装和命令都不在了：在运行的记「自己退出了」（包装写了退出码就带上），停止中的记「已停止」；
+   * - 包装和命令都不在了：在运行的记「自己退出了」（包装写了退出码就带上），停止中的记「已停止」；认不准还在不在的，停止中的接着留着，除非电脑重启过；
    * - 包装不在、命令还在（包装被单独结束了）：仍在运行，记 wrapperGone，之后退出时记不到退出码。
    * 重启后那一次：在这次开机之前启动、现在不在了的，是电脑重启或关机带走的，合并成一条说明，不逐个提醒「自己退出了」。
    */
@@ -604,12 +616,16 @@ export class HostedProcessService {
       if (watched().length === 0) return;
       const list = await this.ops.list();
       if (!list.ok || this.stopping) return;
-      const boot = restart ? (this.deps.bootTime ?? (() => Date.now() - uptime() * 1000))() : 0;
+      const booted = (this.deps.bootTime ?? (() => Date.now() - uptime() * 1000))();
+      const boot = restart ? booted : 0;
       const rebooted: HostedProcessRecord[] = [];
       for (const record of watched()) {
-        const { wrapper, child } = aliveOf(record, list.processes);
-        if (wrapper || child) {
-          if (!wrapper && !record.wrapperGone && record.status === 'running') this.deps.publish(this.store.processes.update(record.id, record.version, 'running', { wrapperGone: true }).events);
+        const { wrapperAround, childAround, gaps } = this.oursIn(record, list.processes);
+        // 这次开机以前起的一定不在了：进程号对得上的也是别的程序
+        const outlived = record.launchedAt !== null && Date.parse(record.launchedAt) < booted;
+        if (record.status === 'stopping' && gaps.length > 0 && !outlived) continue;
+        if ((wrapperAround || childAround) && !(gaps.length > 0 && outlived)) {
+          if (!wrapperAround && !record.wrapperGone && record.status === 'running') this.deps.publish(this.store.processes.update(record.id, record.version, 'running', { wrapperGone: true }).events);
           continue;
         }
         const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
@@ -756,18 +772,7 @@ export class HostedProcessService {
     const record = this.store.processes.get(id)!;
     if (record.status !== 'starting' && record.status !== 'running' && record.status !== 'stopping') return record.status !== 'asking';
     this.deps.publish(this.store.processes.update(record.id, record.version, 'stopping', { stopReason: reason, endedAt: null }).events);
-    const roots = [
-      record.pid && record.processStartedAt ? { pid: record.pid, ppid: 0, name: '启动包装', startedAt: record.processStartedAt } : undefined,
-      record.childPid && record.childStartedAt ? { pid: record.childPid, ppid: record.pid ?? 0, name: basename(record.command.executable), startedAt: record.childStartedAt } : undefined,
-    ].filter((r) => r !== undefined);
-    const list = await this.ops.list();
-    // 身份还没记下（刚启动、列进程失败过）：按进程号找，只认父子关系对得上的
-    if (list.ok && roots.length === 0 && record.pid) {
-      const wrapper = list.processes.find((p) => p.pid === record.pid);
-      if (wrapper?.startedAt) roots.push({ pid: wrapper.pid, ppid: wrapper.ppid, name: '启动包装', startedAt: wrapper.startedAt });
-    }
-    const alive = list.ok ? roots.filter((r) => findSame(r, list.processes)) : roots;
-    const { verdict } = await verifyAndKill(this.ops, { members: alive, gaps: [] }, { deadline: 0, pollMs: 300, rounds: 3, roundWaitMs: 3_000 });
+    const verdict = await this.killTree(record);
     const current = this.store.processes.get(record.id)!;
     const exit = record.logPath ? readHostedExit(record.logPath) : undefined;
     const stopped = verdict.state === 'exited';
@@ -778,6 +783,23 @@ export class HostedProcessService {
     if (job) this.finish(current, stopped ? 'stopped' : 'stopping', 'unmet', job, patch);
     else this.deps.publish(this.store.processes.update(current.id, current.version, stopped ? 'stopped' : 'stopping', { ...patch, ...(stuck ? { outcomeText: stuck } : {}) }).events);
     return stopped;
+  }
+
+  /**
+   * 结束整棵树并核实。只动能证明是我们起的；列不出进程、或者有认不准的，记成缺口，结论就是没能确认停掉。
+   * 停在刚启动那一刻：列的时候命令还没起来，结束包装之前它起来了，没算进树里，就再来一遍。
+   */
+  private async killTree(record: HostedProcessRecord, again = true): Promise<ExitVerdict> {
+    let list = await this.ops.list();
+    if (!list.ok) list = await this.ops.list();
+    if (!list.ok) return verdictOf({ members: [], gaps: [{ kind: list.reason, detail: `${GAP_LABEL[list.reason]}（${list.detail}）` }] }, null, 0);
+    const { wrapper, child, gaps } = this.oursIn(record, list.processes);
+    const members = [wrapper, child].filter((p) => p !== undefined);
+    const { tree, verdict } = await verifyAndKill(this.ops, { members, gaps }, { deadline: 0, pollMs: 300, rounds: 3, roundWaitMs: 3_000 });
+    if (verdict.state !== 'exited') return verdict;
+    const late = record.logPath && !readHostedExit(record.logPath) ? readHostedChildPid(record.logPath) : undefined;
+    if (again && late && !tree.members.some((m) => m.pid === late) && this.ops.exists(late)) return this.killTree(record, false);
+    return verdict;
   }
 
   /**
@@ -839,11 +861,57 @@ const nowIso = () => new Date().toISOString();
 /** 退出码给人看的写法：没有退出码时写信号或启动错误。 */
 const codeText = (exit: HostedExit): string => (exit.code === null ? `没有（${exit.signal ?? exit.error ?? '未知'}）` : String(exit.code));
 
-/** 按身份看包装和命令还在不在；包装的身份没记下时只能按进程号看。 */
-function aliveOf(record: HostedProcessRecord, processes: readonly ProcessInfo[]): { wrapper: boolean; child: boolean } {
-  const wrapper = record.pid !== null && (record.processStartedAt ? !!findSame({ pid: record.pid, startedAt: record.processStartedAt }, processes) : processes.some((p) => p.pid === record.pid));
-  const child = record.childPid !== null && record.childStartedAt !== null && !!findSame({ pid: record.childPid, startedAt: record.childStartedAt }, processes);
-  return { wrapper, child };
+/** 一条记录的包装和命令，在进程表里对出来的样子。 */
+interface Ours {
+  /** 能证明是我们起的、还在的。只有这两个（和它们的后代）可以结束。 */
+  wrapper?: TrackedProcess;
+  child?: TrackedProcess;
+  /** 还在，或者那个进程号上有进程、认不准是不是它：都不能说「不在了」。 */
+  wrapperAround: boolean;
+  childAround: boolean;
+  /** 认不准的地方，给人看。 */
+  gaps: TreeGap[];
+}
+
+/** 列出来的启动时间最多比真的早这么多：macOS、Linux 只精确到秒，开机时刻也按整秒算。 */
+const START_ROUNDING_MS = 3_000;
+/** Windows 上文件时间和进程启动时间按时钟节拍走，各差十几毫秒：刚起来就写下的，写下的时间可能显得更早。 */
+const CLOCK_TICK_MS = 100;
+
+/**
+ * 在进程表里找一条记录的包装和命令。记下过身份的按身份（PID + 创建时间）。没记下的不能只看进程号（会被别的程序复用），
+ * 要启动时间落在「准备启动」到「进程号确实在我们手里」之间：拿到包装的进程号那一刻、包装写下命令的进程号那一刻，
+ * 那个号是我们的；在那之前就启动、现在还占着这个号的，只能是同一个。对不上的记缺口，不当成我们的，也不当成不在了。
+ * 包装写了退出码：命令已经退出，包装跟着就退，没记下身份的不用再找。
+ */
+function oursIn(record: HostedProcessRecord, processes: readonly ProcessInfo[], spawnedAt: number | undefined): Ours {
+  const ended = !!record.logPath && readHostedExit(record.logPath) !== undefined;
+  const writtenAt = record.logPath ? hostedChildPidAt(record.logPath) : undefined;
+  const from = record.launchedAt ? Date.parse(record.launchedAt) - START_ROUNDING_MS : NaN;
+  const look = (pid: number | null | undefined, startedAt: string | null, heldAt: number | undefined, name: string): { ours?: TrackedProcess; unsure?: ProcessInfo } => {
+    if (!pid) return {};
+    const found = startedAt ? findSame({ pid, startedAt }, processes) : ended ? undefined : processes.find((p) => p.pid === pid);
+    if (!found) return {};
+    const at = found.startedAt ? Date.parse(found.startedAt) : NaN;
+    if (!startedAt && !(heldAt !== undefined && at >= from && at <= heldAt + CLOCK_TICK_MS)) return { unsure: found };
+    return { ours: { pid, ppid: found.ppid, name, startedAt: found.startedAt! } };
+  };
+  const wrapper = look(record.pid, record.processStartedAt, spawnedAt ?? writtenAt, '启动包装');
+  const childPid = record.childStartedAt ? record.childPid : record.logPath ? readHostedChildPid(record.logPath) : undefined;
+  const child = look(childPid, record.childStartedAt, writtenAt, basename(record.command.executable));
+  const gaps: TreeGap[] = [];
+  const unsure = (p: ProcessInfo) => gaps.push({ kind: 'root_unknown', detail: `${p.name}（PID ${p.pid}）认不准是不是 PalDock 启动的，没有动它` });
+  if (wrapper.unsure) unsure(wrapper.unsure);
+  // 包装还在的话，命令是它的子进程，跟着它找得到
+  if (child.unsure && child.unsure.ppid !== wrapper.ours?.pid) unsure(child.unsure);
+  if (!childPid && !wrapper.ours && !wrapper.unsure && !ended) gaps.push({ kind: 'root_unknown', detail: '命令的进程号没记下，不知道它还在不在' });
+  return {
+    ...(wrapper.ours ? { wrapper: wrapper.ours } : {}),
+    ...(child.ours ? { child: child.ours } : {}),
+    wrapperAround: !!(wrapper.ours ?? wrapper.unsure),
+    childAround: !!(child.ours ?? child.unsure),
+    gaps,
+  };
 }
 
 /** 结果检查：文件存在（相对工作目录），或检查命令退出码为 0（最多 5 分钟）。 */
