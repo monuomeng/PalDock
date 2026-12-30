@@ -43,7 +43,7 @@ export interface PlanConfirmDeps {
   publish(events: ReturnType<StorePort['messages']['append']>['events']): void;
   log(message: string): void;
   now?: () => Date;
-  /** 他说的是改之前的那一版：手机上的卡片换成现在这一版（按钮带现在的版本号）。返回那边有没有卡片可看。 */
+  /** 计划改过、他说的算不到现在这一版上：手机上的卡片换成现在这一版（按钮带现在的版本号）。只是排着去换，不等于到了；返回那边有没有卡片可看。 */
   showCurrent?: (planId: string, sessionId: string) => boolean;
 }
 
@@ -88,16 +88,23 @@ export class PlanConfirmIntent {
       this.say(sessionId, when);
       return { handled: true, note: verdict === 'before' ? '宿主：这句早于计划，不算确认' : '宿主：分不清在计划之前还是之后，请他再说一次' };
     }
-    // 说得清是在这份计划之后，还要说得清是在最近一次改动之后：回的是改之前的那一版，不能当成同意现在这一版（独立审查 2026-12-27 P6-3）
-    const changedAt = this.changedAt(plan, reply);
-    const current = changedAt ? (order?.({ subjects: [planSubject(plan.id)], createdAt: plan.createdAt, editedAt: changedAt }) ?? 'after') : 'after';
-    if (current !== 'after') {
-      const shown = this.deps.showCurrent?.(plan.id, sessionId) ?? false;
-      const why = current === 'before' ? `「${title}」的计划在你说「${text.trim()}」以后又改过` : `「${title}」的计划刚改过，分不清你说「${text.trim()}」是在改之前还是改之后`;
-      say(`${why}，没有当成对现在这一版的回答，什么都没开始。${shown ? '计划卡片已经换成现在这一版，看过以后点卡片上的按钮，或者再说一次。' : '在电脑上看过现在这一版以后再说一次，或者点计划卡片。'}`);
-      return { handled: true, note: current === 'before' ? '宿主：这句以后计划又改过，不算回答' : '宿主：分不清在计划改动之前还是之后，请他再说一次' };
-    }
     const via = by === 'feishu' || by === 'telegram' ? by : 'desktop';
+    // 提出以后又改过：改完到手机上的卡片换好有一段空当，连不上时更久，发得再晚也说明不了他看的是哪一版。
+    // 会开工的话从手机上说一律不算，只认带版本号的新按钮（复查 2026-12-30）；放弃、重新检查不开工，说得清是在改动之后就算
+    const changedAt = this.changedAt(plan, reply);
+    if (changedAt && via !== 'desktop') {
+      const starts = reply !== 'abandon' && reply !== 'recheck';
+      // 没带先后依据的当作分不清：允许的只有说得清的那几种，漏带了也不会放过去
+      const current = order?.({ subjects: [planSubject(plan.id)], createdAt: plan.createdAt, editedAt: changedAt }) ?? 'unsure';
+      if (starts || current !== 'after') {
+        const shown = this.deps.showCurrent?.(plan.id, sessionId) ?? false;
+        const why = current === 'before' ? `「${title}」的计划在你说「${text.trim()}」以后又改过` : `「${title}」的计划提出以后改过，分不清你说「${text.trim()}」时看的是哪一版`;
+        const onDesktop = starts ? this.desktopOnly(plan, title) : undefined;
+        const next = onDesktop ?? (shown ? `正在把计划卡片换成现在这一版，看过以后点${starts ? '新' : ''}卡片上的按钮${starts ? '' : '，或者再说一次'}。` : '请到电脑上看过现在这一版，再点计划卡片。');
+        say(`${why}，没有当成对现在这一版的回答，什么都没开始。${next}`);
+        return { handled: true, note: starts ? '宿主：计划改过，手机上要点新卡片确认' : '宿主：说不清是在计划改动之后，不算回答' };
+      }
+    }
     if (reply) {
       const preflight = store.plans.preflight(plan.id);
       if (preflight?.status !== 'issues' || preflight.choice) return { handled: false };
@@ -120,10 +127,9 @@ export class PlanConfirmIntent {
       return { handled: true, note: '宿主：交接那一轮提的计划要点卡片确认' };
     }
     if (via !== 'desktop') {
-      const workspace = store.tasks.getWorkspace(task.workspaceId)!;
-      const hasChecks = store.plans.nodes(plan.id).some((n) => n.checkCommand !== null);
-      if (!canConfirmPlanRemotely(workspace.remoteApprovalLevel, hasChecks)) {
-        say(hasChecks ? `「${title}」的计划带检查命令，按项目的远程审批等级只能在电脑上确认。` : `「${title}」的计划按项目的远程审批等级只能在电脑上确认。`);
+      const why = this.desktopOnly(plan, title);
+      if (why) {
+        say(why);
         return { handled: true, note: '宿主：计划只能在电脑上确认' };
       }
     }
@@ -133,6 +139,15 @@ export class PlanConfirmIntent {
       (error) => say(`「${title}」的计划没能确认：${errorText(error, 200)}`),
     );
     return { handled: true, note: '宿主：文字确认计划' };
+  }
+
+  /** 按项目的远程审批等级，这份计划在手机上确认不了：说为什么。 */
+  private desktopOnly(plan: PlanRecord, title: string): string | undefined {
+    const { store } = this.deps;
+    const workspace = store.tasks.getWorkspace(store.tasks.getTask(plan.taskId)!.workspaceId)!;
+    const hasChecks = store.plans.nodes(plan.id).some((n) => n.checkCommand !== null);
+    if (canConfirmPlanRemotely(workspace.remoteApprovalLevel, hasChecks)) return undefined;
+    return hasChecks ? `「${title}」的计划带检查命令，按项目的远程审批等级只能在电脑上确认。` : `「${title}」的计划按项目的远程审批等级只能在电脑上确认。`;
   }
 
   /**

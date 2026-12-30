@@ -606,7 +606,7 @@ describe('AU-00：开工预检', () => {
   });
 
   /** 独立审查 2026-12-27 P6-3：以前只和「提出计划」的时刻比，确认的却是现在这一版。 */
-  describe('计划后来又改过：说得清回的是现在这一版才算', () => {
+  describe('计划后来又改过：手机上打字不能开工，只认新卡片的按钮', () => {
     const SECOND = 1_000;
     const shown: string[] = [];
     let sessionId: string;
@@ -645,21 +645,27 @@ describe('AU-00：开工预检', () => {
       ['只有时间', false, 'feishu'],
       ['引用了旧卡片', true, 'feishu'],
       ['编号在旧卡片后面', true, 'telegram'],
-    ] as const)('改之前发的「可以」（%s）：什么都不开始，回一句、换上现在这一版的卡片；改过以后再说的才确认', async (_what, card, provider) => {
+    ] as const)('「可以」（%s）：改之前、刚改完、改完很久发的都不开始，回一句、换上现在这一版的卡片；按现在的版本号确认才开工', async (_what, card, provider) => {
       await setupIntent();
       const plan = await proposedBefore();
       edit(plan.id);
       const before = replies();
-      expect(say('可以', 10, { provider, ...(card ? { planId: plan.id } : {}) })).toEqual({ handled: true, note: '宿主：这句以后计划又改过，不算回答' });
+      const viaButton = { handled: true, note: '宿主：计划改过，手机上要点新卡片确认' };
+      expect(say('可以', 10, { provider, ...(card ? { planId: plan.id } : {}) })).toEqual(viaButton);
       expect(replies()).toBe(before + 1);
-      expect(last()).toMatch(/的计划在你说「可以」以后又改过，没有当成对现在这一版的回答，什么都没开始。计划卡片已经换成现在这一版/);
+      expect(last()).toMatch(/的计划在你说「可以」以后又改过，没有当成对现在这一版的回答，什么都没开始。正在把计划卡片换成现在这一版，看过以后点新卡片上的按钮。$/);
       expect(shown).toEqual([plan.id]);
       await untouched(plan.id);
-      // 刚改完就发的，两边的钟只准到一两秒
-      expect(say('可以', 0, { provider, ...(card ? { planId: plan.id } : {}) })).toMatchObject({ handled: true, note: expect.stringContaining('分不清') });
+      // 改完很久才发的也一样：那张卡片可能一直没换成
+      for (const ago of [0, -10, -3_600]) {
+        expect(say('可以', ago, { provider, ...(card ? { planId: plan.id } : {}) })).toEqual(viaButton);
+        expect(last()).toContain('分不清你说「可以」时看的是哪一版');
+        await untouched(plan.id);
+      }
+      // 旧按钮带的是改之前的版本号
+      await expect(plans.confirm(plan.id, plan.version, undefined, provider)).rejects.toThrow();
       await untouched(plan.id);
-      expect(say('可以', -10, { provider, ...(card ? { planId: plan.id } : {}) })).toEqual({ handled: true, note: '宿主：文字确认计划' });
-      await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '改过以后说的');
+      await plans.confirm(plan.id, version(plan.id), undefined, provider);
       const run = await started('a');
       expect(run.runtime).toBe('codex');
       run.succeed();
@@ -672,8 +678,43 @@ describe('AU-00：开工预检', () => {
       intent = new PlanConfirmIntent({ store, plans: () => plans, publish: () => {}, log: (m) => logs.push(m) });
       vi.spyOn(store.questions, 'openOf').mockReturnValue({ id: 'q', createdAt: new Date(Date.now() - 30 * SECOND).toISOString() } as never);
       expect(say('可以', 10)).toMatchObject({ handled: true });
-      expect(last()).toContain('在电脑上看过现在这一版以后再说一次');
+      expect(last()).toContain('请到电脑上看过现在这一版，再点计划卡片');
       await untouched(plan.id);
+    });
+
+    it('按项目的远程审批等级手机上确认不了的：不叫他点卡片，说只能在电脑上确认', async () => {
+      await setupIntent();
+      const plan = await proposedBefore();
+      edit(plan.id);
+      store.tasks.setRemoteApprovalLevel(workspaceId, store.tasks.getWorkspace(workspaceId)!.version, 'L0');
+      expect(say('可以', -10)).toMatchObject({ handled: true });
+      expect(last()).toMatch(/什么都没开始。「.+」的计划按项目的远程审批等级只能在电脑上确认。$/);
+      await untouched(plan.id);
+    });
+
+    it('手机来的、没带先后依据的：改过的计划说什么都不动，各回一句', async () => {
+      await setupIntent();
+      untrackedTree();
+      const plan = await proposedBefore('运行 tools/tree.cjs');
+      edit(plan.id);
+      const now = version(plan.id);
+      for (const text of ['可以', '照常开工', '重新检查', '放弃']) {
+        const before = replies();
+        expect(intent.intercept(sessionId, text, null, 'feishu'), text).toMatchObject({ handled: true });
+        expect(replies(), text).toBe(before + 1);
+        expect(last(), text).toContain('什么都没开始');
+        await untouched(plan.id);
+        expect(version(plan.id), text).toBe(now);
+      }
+    });
+
+    it('在电脑上打的「可以」：改过也照常确认', async () => {
+      await setupIntent();
+      const plan = await proposedBefore();
+      edit(plan.id);
+      expect(intent.intercept(sessionId, '可以', null, 'desktop')).toEqual({ handled: true, note: '宿主：文字确认计划' });
+      await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '电脑上说的');
+      (await started('a')).succeed();
     });
 
     it('只是排定、撤回自动确认：内容没改，之前发的照样算', async () => {
@@ -705,7 +746,12 @@ describe('AU-00：开工预检', () => {
       edit(plan.id);
       const preflight = store.plans.preflight(plan.id);
       for (const text of ['照常开工', '改用共享当前分支', '重新检查', '放弃']) {
-        expect(say(text, 10, { planId: plan.id }), text).toMatchObject({ handled: true, note: '宿主：这句以后计划又改过，不算回答' });
+        expect(say(text, 10, { planId: plan.id }), text).toMatchObject({ handled: true, note: expect.stringMatching(/要点新卡片确认|不算回答/) });
+        await untouched(plan.id);
+      }
+      // 改完以后才说的：会开工的两种照样不算，放弃算
+      for (const text of ['照常开工', '改用共享当前分支']) {
+        expect(say(text, -10, { planId: plan.id }), text).toMatchObject({ note: '宿主：计划改过，手机上要点新卡片确认' });
         await untouched(plan.id);
       }
       expect(store.plans.preflight(plan.id)).toEqual(preflight);
@@ -718,10 +764,11 @@ describe('AU-00：开工预检', () => {
       untrackedTree();
       const plan = await proposedBefore('运行 tools/tree.cjs');
       store.db.run('UPDATE plans SET escalated_at = ? WHERE id = ?', new Date(Date.now() - 50 * SECOND).toISOString(), plan.id);
-      expect(say('照常开工', 10, { planId: plan.id })).toMatchObject({ note: '宿主：这句以后计划又改过，不算回答' });
-      await untouched(plan.id);
-      expect(say('照常开工', -10, { planId: plan.id })).toMatchObject({ note: '宿主：文字确认计划' });
-      await until(() => store.plans.getPlan(plan.id)!.status, (s) => s === 'confirmed', '照常开工');
+      for (const ago of [10, -10]) {
+        expect(say('照常开工', ago, { planId: plan.id })).toMatchObject({ note: '宿主：计划改过，手机上要点新卡片确认' });
+        await untouched(plan.id);
+      }
+      await plans.resolvePreflight(plan.id, version(plan.id), 'ignore', 'feishu');
       (await started('a')).succeed();
     });
   });

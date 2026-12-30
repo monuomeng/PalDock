@@ -130,6 +130,14 @@ export interface VoidedQueues {
   wakes: { sessionId: string; byUser: boolean }[];
 }
 
+/** 换进来以后还在的那份记录，是哪一次恢复留下的。 */
+export interface RestoreMark {
+  /** 换的时候给的编号；记录被占着、读不懂的为 null。 */
+  id: string | null;
+  /** 记录文件本身：什么时候写的、文件号、多大。读不出编号时只能靠它。 */
+  file: string;
+}
+
 export interface RestoreStorePort {
   /** 等着自动往下走的几张队列一次作废（发件、收件、唤醒、回执、压着的通知、计划倒计时、巡检的底子、手机上的按钮、任务里的授权例外、对外接口的令牌），绑定的手机账号停用、等他确认。在作废的那个事务里调用。 */
   voidQueues(reason: string): VoidedQueues;
@@ -137,10 +145,15 @@ export interface RestoreStorePort {
   lossSince(since: string): RestoreLoss;
   /** 库里最后一条记录的时刻；空库为 null。 */
   lastRecordAt(): string | null;
-  /** 这次换进来的已经作废过旧的（任何一个编号记过就算）。 */
-  voided(ops: readonly string[]): boolean;
-  /** 记下这次换进来的作废过了；在作废的那个事务里调用。 */
-  noteVoided(ops: readonly string[]): void;
+  /**
+   * 这次换进来的已经作废过旧的。读得出编号的只认编号；库里记着的是同一个记录文件、那时没读出编号的，也是这一次。
+   * 读不出编号的认记录文件，认不出就算没作废过。
+   */
+  voided(mark: RestoreMark): boolean;
+  /** 记下这次换进来的作废过了；在作废的那个事务里调用。以前没读出编号、这次读出来了的，也用它补上。 */
+  noteVoided(mark: RestoreMark): void;
+  /** 记录文件已经没了：不再按文件认，免得以后的恢复碰巧对上。按编号记的留着。 */
+  forgetMarkFile(): void;
   /** 记下这次恢复。 */
   record(summary: RestoreSummary): RestoreRecord;
   /** 库里记着、数据目录的 artifacts 里却没有的文件有几个；存到别处的不看。 */

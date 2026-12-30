@@ -23,6 +23,7 @@ import {
   type ChannelCredential,
   type CredentialPort,
 } from '@paldock/application';
+import { ChannelDeliveryError } from '@paldock/contracts';
 import type { Card, ChannelAdapter, ChannelAddress, ChannelSink, InboundEnvelope, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -31,11 +32,12 @@ import { renderCard } from '@paldock/channel-feishu';
 import { renderMessage } from '@paldock/channel-telegram';
 
 class FakeAdapter implements ChannelAdapter {
-  readonly provider = 'feishu' as const;
   readonly account = 'cli_test';
+  constructor(readonly provider: 'feishu' | 'telegram' = 'feishu') {}
   sink: ChannelSink | undefined;
   readonly sent: { chatId: string; card: Card; ref: string }[] = [];
   readonly edits: { ref: string; card: Card }[] = [];
+  private lastId = 100;
   async start(sink: ChannelSink) {
     this.sink = sink;
     sink.state('connected');
@@ -44,18 +46,23 @@ class FakeAdapter implements ChannelAdapter {
     this.sink = undefined;
   }
   async send(address: ChannelAddress, card: Card) {
-    const ref = `om_${this.sent.length + 1}`;
+    // Telegram 的消息编号是数字，同一个聊天里只增
+    const ref = this.provider === 'telegram' ? String(++this.lastId) : `om_${this.sent.length + 1}`;
     this.sent.push({ chatId: address.chatId, card, ref });
     return ref;
   }
+  /** 更新卡片到平台之前先过这里：可以扣着不放，也可以抛错。 */
+  beforeEdit: ((card: Card) => Promise<void> | void) | undefined;
   async edit(_address: ChannelAddress, ref: string, card: Card) {
+    await this.beforeEdit?.(card);
     this.edits.push({ ref, card });
   }
   async clock() {
     return Date.now();
   }
   inbound(user: string, body: InboundEnvelope['body'], kind: 'dm' | 'group' = 'dm', more: Partial<InboundEnvelope> = {}) {
-    const address: ChannelAddress = { provider: 'feishu', account: this.account, tenant: 't1', chatId: kind === 'dm' ? `oc_${user}` : 'oc_group', threadKey: '', kind };
+    if (this.provider === 'telegram') more = { messageId: String(++this.lastId), ...more };
+    const address: ChannelAddress = { provider: this.provider, account: this.account, tenant: 't1', chatId: kind === 'dm' ? `oc_${user}` : 'oc_group', threadKey: '', kind };
     this.sink!.inbound({ eventId: randomUUID(), address, sender: { externalId: `ou_${user}`, displayName: user }, body, ...more });
   }
   /** 之前就发了、现在才收到的一句。 */
@@ -175,6 +182,7 @@ let stopper: StopService;
 let gatewayRef: McpGateway;
 const gatewayOf = () => gatewayRef;
 let workspaceId: string;
+let credentials: MemoryCredentials;
 const logs: string[] = [];
 
 beforeEach(async () => {
@@ -207,7 +215,7 @@ beforeEach(async () => {
   gatewayRef = gateway;
   supervisor = new RunSupervisor({
     store,
-    runtimes: { claude: runtime },
+    runtimes: { claude: runtime, codex: runtime },
     mcp: { gateway, server: (token) => ({ name: 'paldock', command: 'node', args: [], env: { PALDOCK_MCP_TOKEN: token } }) },
     dataRoot,
     publish,
@@ -226,7 +234,7 @@ beforeEach(async () => {
   plans = new PlanService({ store, scheduler, integration, supervisor, publish });
   tasks = new TaskService({ store, supervisor, scheduler, integration, dataRoot, publish });
   stopper = new StopService({ store, cancelTask: (id, by, sessionId) => tasks.cancelTask(id, by, sessionId), supervisor, sessionOfTask: (id) => coordinator.sessionOfTask(id), publish, log });
-  const credentials = new MemoryCredentials();
+  credentials = new MemoryCredentials();
   channels = new ChannelService({
     store,
     tasks,
@@ -808,7 +816,7 @@ describe('P3 外部消息进主会话', () => {
 
     const from = { sent: adapter.sent.length, edits: adapter.edits.length };
     for (const _again of [1, 2]) adapter.sayLate('wang', '可以', new Date(Date.now() - 10_000), old.ref, 'late-1');
-    await until(() => adapter.sent.slice(from.sent).filter((s) => s.card.lines.join('').includes('以后又改过')), (s) => s.length === 1, '回一句');
+    await until(() => adapter.sent.slice(from.sent).filter((s) => s.card.lines.join('').includes('正在把计划卡片换成现在这一版')), (s) => s.length === 1, '回一句');
     const now = await until(() => adapter.edits.slice(from.edits).find((e) => e.ref === old.ref), (e) => e !== undefined, '换上现在这一版').then((e) => e!.card);
     expect(now.title).toMatch(/^计划待确认 · 改登录页/);
     expect(now.lines.join('')).toContain('Codex');
@@ -822,6 +830,141 @@ describe('P3 外部消息进主会话', () => {
     adapter.click('wang', now.buttons.find((b) => b.label === '确认')!.token);
     await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '新按钮确认');
     expect(store.plans.getPlan(planId)!.decidedVia).toBe('feishu');
+  });
+
+  describe.each(['feishu', 'telegram'] as const)('计划改过，手机上的卡片还没换好就打字说「可以」（%s，复查 2026-12-30）', (provider) => {
+    const NOT_COUNTED = '没有当成对现在这一版的回答';
+    let planId: string;
+    let old: { ref: string; card: Card };
+
+    beforeEach(async () => {
+      if (provider === 'telegram') {
+        adapter = new FakeAdapter('telegram');
+        await credentials.write('paldock/telegram', { user: 'bot', secret: 's' });
+        const settings = channels.overview().find((c) => c.settings.provider === 'telegram')!.settings;
+        await channels.configure({ provider: 'telegram', expectedVersion: settings.version, enabled: true, proxyUrl: null });
+        await until(() => adapter.sink, (s) => s !== undefined, '渠道连接');
+        adapter.say('wang', '你好');
+        await until(() => channels.listPairings()[0], (p) => p !== undefined, '配对码');
+        channels.decidePairing(channels.listPairings()[0]!.code, true);
+        await cardTitled('绑定成功');
+      }
+      leaveDesk();
+      adapter.say('wang', '开始吧');
+      const run = await coordRun(1);
+      const ws = store.tasks.getWorkspace(workspaceId)!;
+      store.tasks.setAutoPolicy(ws.id, ws.version, { ...ws.autoPolicy, autoConfirmSimplePlans: false });
+      ({ planId } = await run.call('propose_plan', { title: '改登录页', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }] }) as { planId: string });
+      old = await sentTitled(/^计划待确认 · 改登录页/);
+      run.succeed('计划已提');
+      await until(() => store.coordinator.runningWake(store.runs.getRun(store.plans.getPlan(planId)!.proposedByRunId!)!.sessionId!), (w) => w === undefined, '唤醒结束');
+      store.db.run('UPDATE plans SET created_at = ? WHERE id = ?', new Date(Date.now() - 60_000).toISOString(), planId);
+    });
+
+    const status = () => store.plans.getPlan(planId)!.status;
+    const edit = (executor: 'codex' | 'claude') => plans.editNode(planId, store.plans.getPlan(planId)!.version, { kind: 'executor', nodeKey: 'a', executor });
+    /** 改动发生在一分钟以前：时间上怎么看都是改完以后才说的。 */
+    const longAgo = () => store.db.run(`UPDATE events SET occurred_at = ? WHERE aggregate_id = ? AND type = 'plan.edited'`, new Date(Date.now() - 60_000).toISOString(), planId);
+    /** 宿主处理过这句了没有：数它在对话里回的话，不靠等几秒。 */
+    const answers = () => store.db.all<{ body: string }>(`SELECT body FROM messages WHERE role = 'system' AND body LIKE '%${NOT_COUNTED}%'`).map((m) => m.body);
+    const reply = async (eventId: string, text = '可以') => {
+      const n = answers().length;
+      adapter.sayLate('wang', text, new Date(), old.ref, eventId);
+      await until(answers, (a) => a.length === n + 1, '宿主回了一句');
+      expect(status()).toBe('proposed');
+      return answers().at(-1)!;
+    };
+    const buttonOf = (card: Card) => card.buttons.find((b) => b.label === '确认')!.token;
+    const lastEdit = () => adapter.edits.findLast((e) => e.ref === old.ref)!.card;
+
+    it('更新扣在路上：不确认，说的是「正在换」；新卡片到了点它才开工，只开一次', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      let holding = false;
+      adapter.beforeEdit = () => ((holding = true), held);
+      const edits = adapter.edits.length;
+      edit('codex');
+      await until(() => holding, Boolean, '更新在路上');
+      longAgo();
+      const said = await reply('while-held');
+      expect(said).toContain('正在把计划卡片换成现在这一版');
+      expect(said).not.toContain('已经换成');
+      // 平台把同一句又投了一遍
+      adapter.sayLate('wang', '可以', new Date(), old.ref, 'while-held');
+      expect(adapter.edits).toHaveLength(edits);
+      expect(status()).toBe('proposed');
+      adapter.beforeEdit = undefined;
+      release();
+      await until(() => adapter.edits.length, (n) => n >= edits + 2, '卡片换好');
+      expect(answers()).toHaveLength(1);
+
+      const now = lastEdit();
+      expect(now.lines.join('')).toContain('Codex');
+      const sent = adapter.sent.length;
+      adapter.click('wang', buttonOf(old.card));
+      await until(() => adapter.sent.length, (n) => n > sent, '旧按钮有回话');
+      expect(status()).toBe('proposed');
+      adapter.click('wang', buttonOf(now));
+      adapter.click('wang', buttonOf(now));
+      await until(status, (s) => s === 'confirmed', '新按钮确认');
+      expect(store.plans.getPlan(planId)!.decidedVia).toBe(provider);
+      await until(() => runtime.of('写 a').length, (n) => n === 1, '开工');
+      await until(() => store.db.get<{ n: number }>(`SELECT count(*) AS n FROM inbox WHERE status IN ('pending', 'processing')`)!.n, (n) => n === 0, '都处理完');
+      expect(runtime.of('写 a')).toHaveLength(1);
+    });
+
+    it('更新发出去了、不知道到没到：不确认，再换一次卡片；换好以后才说的「可以」也要点按钮', async () => {
+      let failed = 0;
+      adapter.beforeEdit = () => {
+        failed++;
+        throw new ChannelDeliveryError('unknown', 'timeout');
+      };
+      edit('codex');
+      const conversation = store.channels.activeDirectConversations().find((c) => c.provider === provider)!;
+      await until(() => store.outbox.subjectStatus(conversation.id, `plan:${planId}`), (s) => s === 'unknown', '结果不明');
+      expect(failed).toBe(1);
+      longAgo();
+      adapter.beforeEdit = undefined;
+      const edits = adapter.edits.length;
+      await reply('after-unknown');
+      await until(() => adapter.edits.length, (n) => n > edits, '又换了一次');
+      expect(lastEdit().lines.join('')).toContain('Codex');
+      // 卡片到了他才说的：说不清看没看见，还是点按钮
+      const again = adapter.edits.length;
+      await reply('after-delivered');
+      await until(() => adapter.edits.length, (n) => n > again, '最新的卡片');
+      adapter.click('wang', buttonOf(lastEdit()));
+      await until(status, (s) => s === 'confirmed', '新按钮确认');
+      logs.length = 0; // 投递结果不明会记一行 delivery unknown
+    });
+
+    it('连着改两次，头一次的更新拖到后面才到：回的话不算，留在手机上的是最后一版', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      let first: Card | undefined;
+      adapter.beforeEdit = (card) => (first ? undefined : ((first = card), held));
+      edit('codex');
+      await until(() => first, Boolean, '头一次在路上');
+      edit('claude');
+      longAgo();
+      await reply('between');
+      release();
+      await until(() => adapter.edits.length && lastEdit().lines.join(''), (t) => typeof t === 'string' && t.includes('Claude Code'), '最后一版');
+      expect(lastEdit().lines.join('')).not.toContain('Codex');
+      adapter.click('wang', buttonOf(first!));
+      const edits = adapter.edits.length;
+      await reply('again');
+      await until(() => adapter.edits.length, (n) => n > edits, '再换一次');
+      adapter.click('wang', buttonOf(lastEdit()));
+      await until(status, (s) => s === 'confirmed', '最后一版的按钮');
+    });
+
+    it('没改过的计划：引用卡片说一句「可以」照常确认，不多问', async () => {
+      adapter.sayLate('wang', '可以', new Date(), old.ref, 'plain');
+      await until(status, (s) => s === 'confirmed', '文字确认');
+      expect(store.plans.getPlan(planId)!.decidedVia).toBe(provider);
+      expect(answers()).toEqual([]);
+    });
   });
 
   it('在电脑上改了计划：手机上那张卡片当场换成现在这一版，不另发一张；旧按钮作废，新按钮能确认', async () => {
