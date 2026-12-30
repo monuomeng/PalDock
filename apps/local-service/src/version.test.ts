@@ -47,6 +47,7 @@ describe('版本号（AU-12）', () => {
     expect(compare(desktop.version, '0.5.0-p5.8')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.5.0-p5.9')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.5.0-p5.10')).toBeGreaterThan(0);
+    expect(compare(desktop.version, '0.5.0-p5.11')).toBeGreaterThan(0);
     expect(compare(desktop.version, '0.5.0')).toBeLessThan(0);
     // 比较本身：数字按大小、数字早于字母、少一段的早
     expect([compare('0.4.0-ux.10', '0.4.0-ux.9'), compare('0.4.0-1', '0.4.0-a'), compare('0.4.0-ux', '0.4.0-ux.1')].map(Math.sign)).toEqual([1, -1, -1]);
