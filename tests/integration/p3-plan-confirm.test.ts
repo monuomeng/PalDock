@@ -347,13 +347,43 @@ describe('P3 计划确认与自动处理记录', () => {
       expect([two.autoConfirmAt, checked.autoConfirmAt]).toEqual([null, null]);
       expect(edited.autoConfirmAt).not.toBeNull();
       plans.editNode(edited.id, version(edited.id), { kind: 'check', nodeKey: 'e', check: PASS });
-      await until(() => store.plans.getPlan(edited.id)!.autoConfirmAt, (at) => at === null, '加了检查命令后取消排定');
+      expect(store.plans.getPlan(edited.id)!.autoConfirmAt).toBeNull();
       await new Promise((r) => setTimeout(r, 100));
       expect([two, checked, edited].map((p) => store.plans.getPlan(p.id)!.status)).toEqual(['proposed', 'proposed', 'proposed']);
 
       await plans.confirm(two.id, version(two.id));
       const revision = await propose([{ key: 'a' }], two.taskId);
       expect(revision.autoConfirmAt).toBeNull();
+      expect(decisions()).toEqual([{ kind: 'plan_auto_withdrawn', plan_id: edited.id }]);
+    });
+
+    it('排定以后只换了执行器（还是简单计划）：取消排定、记一条，到点、重启后都不自动确认；你确认才开工', async () => {
+      await setup();
+      quick(100);
+      const plan = await propose([{ key: 'a' }]);
+      expect(plan.autoConfirmAt).not.toBeNull();
+      plans.editNode(plan.id, version(plan.id), { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+      expect(store.plans.getPlan(plan.id)).toMatchObject({ status: 'proposed', autoConfirmAt: null });
+      expect(decisions()).toEqual([{ kind: 'plan_auto_withdrawn', plan_id: plan.id }]);
+      await new Promise((r) => setTimeout(r, 250));
+      quick(0).start();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(store.plans.getPlan(plan.id)!.status).toBe('proposed');
+      await plans.confirm(plan.id, version(plan.id));
+      expect(store.plans.getPlan(plan.id)!.status).toBe('confirmed');
+      expect(decisions()).toHaveLength(1);
+    });
+
+    it('升级前就改过、还排着的：到点不确认，取消排定', async () => {
+      await setup();
+      quick(60_000);
+      const plan = await propose([{ key: 'a' }]);
+      // 以前改计划不取消排定：直接改库里的，不经过 PlanService
+      store.plans.editNode(plan.id, version(plan.id), { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+      expect(store.plans.getPlan(plan.id)!.autoConfirmAt).not.toBeNull();
+      quick(60_000, () => Date.now() + 120_000).start();
+      await until(() => store.plans.getPlan(plan.id)!.autoConfirmAt, (at) => at === null, '取消排定');
+      expect(store.plans.getPlan(plan.id)!.status).toBe('proposed');
       expect(decisions()).toEqual([]);
     });
 
@@ -455,6 +485,19 @@ describe('AU-00：开工预检', () => {
     expect(realpathSync(run.request.cwd)).not.toBe(realpathSync(repo()));
     expect(existsSync(join(run.request.cwd, 'tools', 'tree.cjs'))).toBe(true);
     run.succeed();
+  });
+
+  it('开工预检没过时改了计划，重新检查通过：简单计划也不再排定自动确认，等你确认；没改过的照常排定', async () => {
+    await setup();
+    untrackedTree();
+    const [edited, plain] = [await propose([{ key: 'a', goal: '用 node 运行 tree.cjs' }]), await propose([{ key: 'b', goal: '用 node 运行 tree.cjs' }])];
+    expect([edited.autoConfirmAt, plain.autoConfirmAt]).toEqual([null, null]);
+    plans.editNode(edited.id, version(edited.id), { kind: 'executor', nodeKey: 'a', executor: 'codex' });
+    commitAll('加 tree.cjs');
+    for (const plan of [edited, plain]) expect(await plans.resolvePreflight(plan.id, version(plan.id), 'recheck')).toMatchObject({ status: 'clear' });
+    expect(store.plans.getPlan(edited.id)!.autoConfirmAt).toBeNull();
+    expect(store.plans.getPlan(plain.id)!.autoConfirmAt).not.toBeNull();
+    expect(store.db.all(`SELECT kind FROM auto_decisions WHERE kind LIKE 'plan_%'`)).toEqual([]);
   });
 
   it('只写目录名、中文路径也查得出：项目里真有 tools 目录；文档/需求.md 没提交', async () => {

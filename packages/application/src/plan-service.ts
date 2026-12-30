@@ -174,6 +174,8 @@ export class PlanService {
     if (handOverHoldsPlan(store, plan)) return false;
     // 从备份恢复之前提的（P6-02）：不自动开始
     if (beforeRestore(store, plan.createdAt)) return false;
+    // 提出以后你改过的：到点、重新检查、重启后都不自动开始，等你确认改过的这一版
+    if (store.plans.editedAt(plan.id)) return false;
     const roles = nodes.map((n) => n.role);
     // 你撤掉过的助手要加回来（AU-22）：要你点确认，不自动开始
     const readds = rolesToAdd(store, task.workspaceId, roles).some((a) => a.removedByYou);
@@ -289,7 +291,7 @@ export class PlanService {
     throw new CodedError('conflict', [...preflightLines(preflight.issues), PREFLIGHT_CHOICES].join('\n'));
   }
 
-  /** 确认前改一个节点：先在副本上校验整份计划，通过才写入。 */
+  /** 确认前改一个节点：先在副本上校验整份计划，通过才写入。排定了自动确认的一并取消，改过的计划等你确认。 */
   editNode(planId: string, expectedVersion: number, edit: PlanNodeEdit): void {
     const { store } = this.deps;
     const plan = store.plans.getPlan(planId);
@@ -302,7 +304,21 @@ export class PlanService {
       return n;
     });
     if (edit.kind !== 'remove') validatePlan(nodes, this.specialistRoles());
-    this.deps.publish(store.plans.editNode(planId, expectedVersion, edit).events);
+    const task = store.tasks.getTask(plan.taskId)!;
+    // 先写完再发事件：渠道收到「改过了」就换卡片，那时已经是「待确认」
+    this.deps.publish(
+      store.transaction(() => {
+        const { record, events } = store.plans.editNode(planId, expectedVersion, edit);
+        if (!record.autoConfirmAt) return events;
+        return [
+          ...events,
+          ...store.plans.setAutoConfirm(planId, record.version, null).events,
+          ...store.autoDecisions.record({ workspaceId: task.workspaceId, taskId: task.id, planId, subtaskId: null, kind: 'plan_auto_withdrawn', reason: '你改了计划，取消了自动确认，等你确认' }).events,
+        ];
+      }),
+    );
+    clearTimeout(this.timers.get(planId));
+    this.timers.delete(planId);
   }
 
   reject(planId: string, expectedVersion: number, note?: string, via: Via = 'desktop'): void {
