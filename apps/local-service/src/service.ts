@@ -29,7 +29,7 @@ import { acquireDataLock, LOCK_BEAT_MS, AwakeClock, listenIpc, MemoryHost, nodeR
 import { P1_DEFAULTS, type P2Limits } from '@paldock/domain';
 import { ClaudeAdapter } from '@paldock/runtime-claude';
 import { CodexAdapter } from '@paldock/runtime-codex';
-import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, memoryAfterRestore, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults, unopenedRestoreOps, type Store } from '@paldock/storage-sqlite';
+import { asDamage, checkBeforeOpen, DataDamagedError, manualBackupHasMemory, memoryAfterRestore, openStore, repairData, restoreBackup, restoreOpened, undoHalfRestore, unopenedRestoreAt, unopenedRestoreFaults, unopenedRestoreMark, type Store } from '@paldock/storage-sqlite';
 import { createAdapter, systemCredentials } from './channels.js';
 import { createHandlers, type Handlers } from './commands.js';
 import { GithubTokens, stewardHandlers } from './steward-commands.js';
@@ -260,7 +260,7 @@ export class LocalService {
         log(`repaired: ${repair.kind} ${repair.stamp}`);
       }
       // 换进来以后上次没打开的，这次打开了，卡片上照样写从哪一份来的
-      const swap = { ops: unopenedRestoreOps(dataRoot), from: unopenedRestoreAt(dataRoot), faults: unopenedRestoreFaults(dataRoot) };
+      const swap = { mark: unopenedRestoreMark(dataRoot), from: unopenedRestoreAt(dataRoot), faults: unopenedRestoreFaults(dataRoot) };
       const store = await openStore(dataRoot, undefined, { program: SERVICE_VERSION, computer: hostname(), desktopSettings: options.desktopSettingsPath });
       unattended = store;
       // 过不了契约的事件（入库时、补发读库时）：只记类型、序号、字段路径，不带值
@@ -269,7 +269,8 @@ export class LocalService {
       // 换成了另一份数据（P6-02）：先把旧的都作废，下面照常的恢复就没有东西可以接着做、补发
       const replaced = guard?.begin(options.oldCopy) ?? options.oldCopy === true;
       // 明着恢复的看换文件时留下的记录：记录还在、库里没记着作废过的，一定作废；记着的，这次只是记录没删掉（独立审查 2026-12-27 P6-2）
-      const unhandled = swap.ops.length > 0 && !store.restores.voided(swap.ops);
+      const { mark } = swap;
+      const unhandled = mark !== null && !store.restores.voided(mark);
       const lastRecordAt = store.restores.lastRecordAt();
       const restored = replaced || (unhandled && lastRecordAt !== null);
       if (restored) {
@@ -278,15 +279,18 @@ export class LocalService {
         let voided = false;
         const voidAll = () => {
           voidAfterRestore(store, new Date(), lastRecordAt, from, { missingFiles: store.restores.missingFiles(dataRoot), ...faults, ...(options.oldCopy && !from ? { oldCopy: true } : {}) }, memory);
-          store.restores.noteVoided(swap.ops);
+          if (mark) store.restores.noteVoided(mark);
           voided = true;
         };
         if (guard) guard.finish(voidAll, unhandled);
         else store.transaction(voidAll);
         if (voided) log('data was replaced by another copy: old work voided');
-      } else if (unhandled) {
-        // 换进来的没打开、改成从头开始的：新库是空的，没有要作废的；记录删不掉的话，以后也不能算到它头上
-        store.restores.noteVoided(swap.ops);
+      } else if (mark) {
+        // 换进来的没打开、改成从头开始的：新库是空的，没有要作废的；记录删不掉的话，以后也不能算到它头上。
+        // 作废过、记录没删掉的：那时没读出编号、这次读出来了就补上，以后只认编号
+        store.restores.noteVoided(mark);
+      } else {
+        store.restores.forgetMarkFile();
       }
       // 个人空间（AU-16）：第一次启动就有，之后每次启动确认一遍
       const personal = ensurePersonalSpace(store, dataRoot);
@@ -667,7 +671,8 @@ export class LocalService {
       log(`migration v${store.migration.from}→v${store.migration.to}, interrupted runs: ${interruptedRuns}`);
       if (process.env.PALDOCK_LOOP_MONITOR === '1') watchEventLoop(log);
       store.db.onDamaged = options.onDamaged;
-      if (!restoreOpened(dataRoot)) log('restore record is held by another program: kept until the next start');
+      if (restoreOpened(dataRoot)) store.restores.forgetMarkFile();
+      else log('restore record is held by another program: kept until the next start');
       return service;
     } catch (raw) {
       const error = asDamage(raw);

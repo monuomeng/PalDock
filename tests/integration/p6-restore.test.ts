@@ -14,7 +14,7 @@ import { clearPersonalData, exportPersonalData, restoreNotice, voidAfterRestore 
 import { LocalService, type ServiceOptions } from '@paldock/local-service';
 import { IpcClient, createIpcPath, createToken } from '@paldock/platform';
 import { INDEX_PAUSE } from '@paldock/domain';
-import { DataDamagedError, Database, migrate, MIGRATIONS, openStore, restoreBackup, unopenedRestoreAt, unopenedRestoreOps, type Store } from '@paldock/storage-sqlite';
+import { DataDamagedError, Database, migrate, MIGRATIONS, openStore, restoreBackup, unopenedRestoreAt, unopenedRestoreMark, type Store } from '@paldock/storage-sqlite';
 import { RestoreGuard } from '../../apps/local-service/src/restore-guard.js';
 import { beforeRestore } from '../../packages/application/src/restore-cutoff.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -647,7 +647,7 @@ describe('从备份恢复以后', () => {
     expect(guard.begin()).toBe(true);
     guard.finish(() => {
       voidAfterRestore(store, new Date(), store.restores.lastRecordAt(), swappedFrom);
-      store.restores.noteVoided(unopenedRestoreOps(dataRoot));
+      store.restores.noteVoided(unopenedRestoreMark(dataRoot)!);
       cut('正在作废、还没提交');
     }, true);
     cut('作废完了、服务还没起来');
@@ -884,6 +884,106 @@ describe('明着恢复的一定作废，只作废一次', () => {
       expect(first).toBeGreaterThan(0);
       const later = await newCard();
       expect(await calmStart()).toBe(first);
+      expect(await openOps()).toEqual([later]);
+    });
+  });
+
+  describe('两次恢复靠编号分辨，不靠文件时间（复查 2026-12-30）', () => {
+    const SAME = new Date('2026-12-24T12:00:00.000Z');
+    const AGAIN = 'manual-2026-12-23T10-30-00-000Z';
+    const mark = () => unopenedRestoreMark(dataRoot)!;
+    const pin = (at = SAME) => (fs.utimesSync(record(), at, at), mark());
+    const timeOf = (m: { file: string }) => m.file.split('-')[0];
+    /** 记录被占着：读不出来，也删不掉。 */
+    async function lockedRecord<T>(work: () => Promise<T>): Promise<T> {
+      const read = fs.readFileSync;
+      const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((path: string, options: never) => {
+        if (path === record()) throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${path}'`), { code: 'EBUSY' });
+        return read(path, options);
+      }) as never);
+      syncBuiltinESMExports();
+      try {
+        return await heldRecord(work);
+      } finally {
+        spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    }
+    /** 现在这份再做一份备份，马上恢复它：里面带着上一次作废的记录，和上一次以后新提的卡片。 */
+    const restoreAgain = async () => {
+      mkdirSync(join(dataRoot, 'backups', AGAIN));
+      copyFileSync(db(), join(dataRoot, 'backups', AGAIN, 'paldock.db'));
+      await restoreBackup(dataRoot, { backup: AGAIN, stamp: '2026-12-24T11-00-00-000Z' });
+    };
+
+    it.each([['上一次的记录删掉了', false], ['上一次的记录一直删不掉', true]] as const)('编号不同、时间一样（%s）：第二次照样作废，只作废一次', async (_what, held) => {
+      await restoreBackup(dataRoot, { backup: NAME, stamp: STAMP });
+      const a = pin();
+      await (held ? heldRecord(calmStart) : calmStart());
+      expect(existsSync(record())).toBe(held);
+      await newCard();
+      await restoreAgain();
+      const b = pin();
+      expect(a.id).not.toBe(b.id);
+      expect(timeOf(a)).toBe(timeOf(b));
+      const second = await calmStart();
+      expect(await openOps()).toEqual([]);
+      const later = await newCard();
+      expect(await calmStart()).toBe(second);
+      expect(await openOps()).toEqual([later]);
+    });
+
+    it('编号一样、文件时间变了：还是同一次，不再作废', async () => {
+      await restoreBackup(dataRoot, { backup: NAME, stamp: STAMP });
+      await heldRecord(async () => {
+        const first = await calmStart();
+        const later = await newCard();
+        pin();
+        expect(await calmStart()).toBe(first);
+        expect(await openOps()).toEqual([later]);
+      });
+    });
+
+    it('先读不出来、后来读得出来：同一次，不作废第二遍；认下编号以后，再来一次时间一样的照样作废', async () => {
+      await restoreBackup(dataRoot, { backup: NAME, stamp: STAMP });
+      pin();
+      const first = await lockedRecord(() => (expect(mark().id).toBeNull(), calmStart()));
+      expect(first).toBeGreaterThan(0);
+      expect(await openOps()).toEqual([]);
+      const later = await newCard();
+      await heldRecord(async () => {
+        expect(mark().id).not.toBeNull();
+        expect(await calmStart()).toBe(first);
+        // 编号补上了：文件时间再变也认得
+        pin(new Date('2026-12-24T13:00:00.000Z'));
+        expect(await calmStart()).toBe(first);
+      });
+      expect(await openOps()).toEqual([later]);
+      await restoreAgain();
+      pin();
+      expect(await calmStart()).toBeGreaterThan(first);
+      expect(await openOps()).toEqual([]);
+    });
+
+    it('先读得出来、后来读不出来：同一次，不再作废', async () => {
+      await restoreBackup(dataRoot, { backup: NAME, stamp: STAMP });
+      const first = await heldRecord(calmStart);
+      const later = await newCard();
+      expect(await lockedRecord(calmStart)).toBe(first);
+      expect(await openOps()).toEqual([later]);
+    });
+
+    it.each([['上一次的记录删掉了', false], ['上一次的记录一直删不掉', true]] as const)('第二次的记录读不出来、时间和上一次一样（%s）：说不准，照样作废', async (_what, held) => {
+      await restoreBackup(dataRoot, { backup: NAME, stamp: STAMP });
+      pin();
+      await (held ? lockedRecord(calmStart) : calmStart());
+      await newCard();
+      await restoreAgain();
+      pin();
+      const second = await lockedRecord(calmStart);
+      expect(await openOps()).toEqual([]);
+      const later = await newCard();
+      expect(await lockedRecord(calmStart)).toBe(second);
       expect(await openOps()).toEqual([later]);
     });
   });

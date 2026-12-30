@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
-import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED, UnopenedRestore, type MemoryAfterRestore, type MemoryTombstone } from '@paldock/contracts';
+import { backupNameOf, beforeRestoreName, DataRestore, DB_FILES, RESTORE_JOURNAL as JOURNAL, RESTORE_UNOPENED, UnopenedRestore, type MemoryAfterRestore, type MemoryTombstone, type RestoreMark } from '@paldock/contracts';
 import { matchesManifest, MEMORY_DB, PARTIAL, renameWhenFree } from './backup.js';
 import { assertSpace, sizeOf } from './disk-space.js';
 import { MIGRATIONS } from './migrations/index.js';
@@ -132,14 +132,14 @@ export function restoreOpened(dataRoot: string): boolean {
 }
 
 /**
- * 换进来以后记录还在的那一次，认它的编号（作废过没有按编号记在库里，见 RestoreStorePort.voided）；没有记录为空。
- * 有两个：换的时候给的；记录文件是什么时候写的——被占着、读不出来或者读不懂时只剩这一个。
+ * 换进来以后记录还在的那一次（作废过没有记在库里，见 RestoreStorePort.voided）；没有记录为空。
+ * 时间会碰巧一样（时钟往回调、按两秒记时间的盘），加上文件号：两份记录同时在过，文件号就不会一样。
  */
-export function unopenedRestoreOps(dataRoot: string): string[] {
-  const file = statSync(join(dataRoot, RESTORE_UNOPENED), { throwIfNoEntry: false });
-  if (!file) return [];
+export function unopenedRestoreMark(dataRoot: string): RestoreMark | null {
+  const file = statSync(join(dataRoot, RESTORE_UNOPENED), { throwIfNoEntry: false, bigint: true });
+  if (!file) return null;
   const last = unopenedRestore(dataRoot);
-  return [...(last ? [last.op ?? last.stamp] : []), `file-${Math.trunc(file.mtimeMs)}`];
+  return { id: last ? (last.op ?? last.stamp) : null, file: `${file.mtimeNs / 1_000_000n}-${file.ino}-${file.size}` };
 }
 
 /** 换进来还没成功打开过的那份有什么要说的：和它自己的清单对不上、里面有几处互相对不上。 */

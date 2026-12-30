@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
-import { CodedError, HELD_TARGET, type ChannelProvider, type MemoryChecked, type PersistentEvent, type RestoreLoss, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues, type WaitingAccount } from '@paldock/contracts';
+import { CodedError, HELD_TARGET, type ChannelProvider, type MemoryChecked, type PersistentEvent, type RestoreLoss, type RestoreMark, type RestoreRecord, type RestoreStorePort, type RestoreSummary, type VoidedQueues, type WaitingAccount } from '@paldock/contracts';
 import type { Clock } from './clock.js';
 import type { Database } from './database.js';
 import type { EventLog } from './event-log.js';
@@ -12,6 +12,8 @@ const CHECK = 'restore-memory:';
 const CHECKED = 'restore-memory-done:';
 /** 作废过旧的那几次换文件，后面是换的时候给的编号。 */
 const VOIDED = 'restore-op:';
+/** 作废的时候记录文件还在，后面是那个文件；why 里是它的编号，空着是那时没读出来。文件删掉就不留。 */
+const VOIDED_FILE = 'restore-file:';
 /** 停用着、等他确认的手机账号，后面是账号编号；acknowledged_at 是回过那一句了。 */
 export const WAITING_ACCOUNT = 'restore-account:';
 /** 前缀的那一段：冒号后面是分号。 */
@@ -54,7 +56,12 @@ const SQL = {
   noteVoided: `
     INSERT INTO deliveries (matter_key, class, workspace_id, title, resolved_at, created_at, updated_at) VALUES (?1, 'result', '', '从备份恢复', ?2, ?2, ?2)
     ON CONFLICT DO NOTHING`,
-  voided: `SELECT 1 FROM deliveries WHERE matter_key IN (SELECT ?1 || value FROM json_each(?2)) LIMIT 1`,
+  noteFile: `
+    INSERT INTO deliveries (matter_key, class, workspace_id, title, why, resolved_at, created_at, updated_at) VALUES (?1, 'result', '', '从备份恢复', ?2, ?3, ?3, ?3)
+    ON CONFLICT (matter_key) DO UPDATE SET why = coalesce(excluded.why, why)`,
+  has: `SELECT 1 FROM deliveries WHERE matter_key = ?`,
+  fileOf: `SELECT why AS id FROM deliveries WHERE matter_key = ?`,
+  forgetFiles: `DELETE FROM deliveries WHERE ${range(VOIDED_FILE)}`,
   keysOf: {
     [CHECK]: `SELECT substr(matter_key, ${CHECK.length + 1}) AS key FROM deliveries WHERE ${range(CHECK)} ORDER BY matter_key`,
     [CHECKED]: `SELECT substr(matter_key, ${CHECKED.length + 1}) AS key FROM deliveries WHERE ${range(CHECKED)}`,
@@ -146,12 +153,22 @@ export class RestoreRepository implements RestoreStorePort {
     return this.db.get<{ at: string }>(SQL.lastEvent)?.at ?? null;
   }
 
-  voided(ops: readonly string[]): boolean {
-    return this.db.get(SQL.voided, VOIDED, JSON.stringify(ops)) !== undefined;
+  voided({ id, file }: RestoreMark): boolean {
+    if (id !== null && this.db.get(SQL.has, VOIDED + id)) return true;
+    const noted = this.db.get<{ id: string | null }>(SQL.fileOf, VOIDED_FILE + file);
+    // 读得出编号、库里没有它：只有那时没读出编号的才可能是同一次；那时读出来的是别的编号，就是另一次恢复
+    return noted !== undefined && (id === null || noted.id === null);
   }
 
-  noteVoided(ops: readonly string[]): void {
-    for (const op of ops) this.db.run(SQL.noteVoided, VOIDED + op, this.clock.iso());
+  noteVoided({ id, file }: RestoreMark): void {
+    this.db.transaction(() => {
+      if (id !== null) this.db.run(SQL.noteVoided, VOIDED + id, this.clock.iso());
+      this.db.run(SQL.noteFile, VOIDED_FILE + file, id, this.clock.iso());
+    });
+  }
+
+  forgetMarkFile(): void {
+    this.db.run(SQL.forgetFiles);
   }
 
   record(summary: RestoreSummary): RestoreRecord {
