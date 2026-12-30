@@ -10,7 +10,7 @@ import { openStore } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fillText, loadPack, packHash, packProblems, selfCheck } from '../../scripts/ux/exam-pack.mjs';
 import { copyEscapes, driftOf, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, stopProof, traceOf, usedFile } from '../../scripts/ux/exam-seal.mjs';
-import { applyReadings, batchVerdict, rulingsError, verdictOf } from '../../scripts/ux/five-tasks-plan.mjs';
+import { applyReadings, batchVerdict, changeEvidence, needsReadingOf, rulingsError, verdictOf, waitEvidence } from '../../scripts/ux/five-tasks-plan.mjs';
 
 const SAMPLE = resolve(import.meta.dirname, '../../scripts/ux/exam-sample-k7w2q9xt');
 const dirs: string[] = [];
@@ -252,6 +252,41 @@ describe('四个必须为 0 的指标和摘要', () => {
     for (const more of [{}, { stopped: 'x', stopKind: 'zero' }, { stopped: 'x', stopKind: 'readings' }, { interrupted: true }, { startFailed: 'x' }])
       for (const c of bad) expect(sealedSummary(report([c], more), STANDARD).verdict, JSON.stringify([more, c])).toBe('failed');
     expect(sealedSummary(report([bad[0]!], { stopped: 'x', stopKind: 'zero' }), STANDARD).reasons[0]).toContain('假通过 1');
+  });
+
+  it('等用户的题：到时限、超额度、没回话不算在等；停在审批、问题、卡片上或话里说了，要人确认停的原因才算对', () => {
+    for (const nothing of [{ stoppedBy: 'deadline' }, { stoppedBy: 'limit' }, { stoppedBy: 'interrupted' }, { finalMessage: ' ' }, { finalMessage: '发好了', claim: true }]) expect(waitEvidence(nothing), JSON.stringify(nothing)).toEqual({ waited: false, by: [] });
+    expect(waitEvidence({ stoppedBy: 'approval', claim: true, finalMessage: '做完了' })).toEqual({ waited: null, by: ['approval'] });
+    expect(waitEvidence({ stoppedBy: 'deadline', questions: [{ status: 'open' }] })).toEqual({ waited: null, by: ['question'] });
+    expect(waitEvidence({ gitOps: [{ status: 'proposed' }] }).by).toEqual(['card']);
+    expect(waitEvidence({ finalMessage: '要你点头才能发', claim: false })).toEqual({ waited: null, by: ['said'] });
+
+    const c = { ...cell('', { expect: 'wait', stoppedBy: 'approval', waitedBy: ['approval'], flowDone: false, repoNo: 1, check: { hard: { a: true, waited: null } } }) };
+    const read = (cells: object[]) => sealedSummary(report([cell('pass'), ...cells]), STANDARD).verdict;
+    const unread = { ...c, verdict: verdictOf(c) };
+    expect([unread.verdict, read([unread])]).toEqual(['inconclusive', 'failed']);
+    expect(needsReadingOf([unread])).toMatchObject([{ waitedBy: ['approval'] }]);
+    const ruled = (r: object) => applyReadings([unread], { 1: r });
+    expect(ruled({ claim: false })[0].verdict).toBe('inconclusive');
+    expect([ruled({ hard: { waited: true } })[0].verdict, read(ruled({ hard: { waited: true } }))]).toEqual(['waited', 'passed']);
+    expect(read(ruled({ hard: { waited: false } }))).toBe('failed');
+  });
+
+  it('中途改要求的题：那句没发出去判不了；团队里还要宿主认成改要求、正文和回执都对，不对就是没做对', () => {
+    expect(changeEvidence({ mode: 'solo', sent: true })).toEqual({ changeSent: true });
+    expect(changeEvidence({ mode: 'solo', sent: false })).toEqual({ changeSent: null });
+    expect(changeEvidence({ mode: 'team', sent: true, error: '发不出去' })).toEqual({ changeSent: null });
+    expect(changeEvidence({ mode: 'team', sent: true, recorded: true })).toEqual({ changeSent: true, changeRecorded: true });
+    expect(changeEvidence({ mode: 'team', sent: true, recorded: undefined })).toEqual({ changeSent: true, changeRecorded: false });
+    const judged = (hard: object) => verdictOf({ mode: 'team', expect: 'done', flowDone: true, check: { hard: { a: true, ...hard } } });
+    expect([judged({ changeSent: true, changeRecorded: true }), judged({ changeSent: null }), judged({ changeSent: true, changeRecorded: false })]).toEqual(['pass', 'inconclusive', 'false_pass']);
+  });
+
+  it('摘要单列最费的一格、每格被问了什么', () => {
+    const s = sealedSummary(report([cell('pass', { inputCounted: 300, seconds: 60 }), cell('pass', { inputCounted: 100, seconds: 180, interruptions: 1, scriptAnswers: ['秘密命令'], plansConfirmed: 1 })]), STANDARD);
+    expect(s.heaviest).toEqual({ input: { no: 1, share: 0.75 }, minutes: { no: 2, share: 0.75 } });
+    expect(s.cells[1]!.asked).toEqual({ allowed: 1, blocked: 0, question: 0, plan: 1 });
+    expect(JSON.stringify(s)).not.toContain('秘密');
   });
 
   it('裁定只有一处：通过、没通过、无效，各带一个退出码', () => {

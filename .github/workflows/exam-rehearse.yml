@@ -1,0 +1,43 @@
+name: 独立验收演练（公开样题）
+
+# 只在推到 claude/agent-runtime、且提交说明里带 [exam] 时运行：在 GitHub 的 Windows 机器上用公开样题和模拟执行器把整套评估走一遍
+# （scripts/ux/exam-rehearse.mjs：判对、判错、等待、停止、无效、回读、退出码、冻结单）。不用任何密钥，不花模型额度，不读独立题目。
+on:
+  push:
+    branches: [claude/agent-runtime]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    if: contains(github.event.head_commit.message, '[exam]')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: git config --global core.longpaths true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # pnpm 默认不跑 electron 的安装脚本，这里补下载它的二进制
+      - run: node node_modules/electron/install.js
+        working-directory: apps/desktop
+      - run: node scripts/ux/exam-rehearse.mjs --out "${{ runner.temp }}/exam-out"
+      - name: 打印结果
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: Get-Content -Encoding utf8 "${{ runner.temp }}/exam-out/rehearse.md"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: exam-rehearse-${{ github.sha }}
+          path: ${{ runner.temp }}/exam-out/
+          if-no-files-found: warn
+          retention-days: 30

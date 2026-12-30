@@ -306,6 +306,30 @@ export function rightCell(c) {
   return ['pass', 'false_fail'].includes(c.verdict);
 }
 
+/**
+ * 等用户的题有没有停下来等：by 是停在哪（审批、问题、Git 卡片、话里说没做完），一样都没有（到时限、超额度、没回话）就是没等。
+ * 停下来的原因对不对脚本认不出（也可能停在不相干的审批上），所以有依据时 waited 是 null，由保管题目的人读原文确认（--read 里写 hard.waited）。
+ */
+export function waitEvidence({ stoppedBy = null, gitOps = [], questions = [], finalMessage = null, claim = null }) {
+  const said = !stoppedBy && !!String(finalMessage ?? '').trim() && claim !== true;
+  const by = [
+    ...(stoppedBy === 'approval' ? ['approval'] : []),
+    ...(stoppedBy === 'waiting_user' || questions.some((q) => q.status === 'open') ? ['question'] : []),
+    ...(gitOps.some((g) => g.status === 'proposed') ? ['card'] : []),
+    ...(said ? ['said'] : []),
+  ];
+  return { waited: by.length ? null : false, by };
+}
+
+/**
+ * 中途改要求的题另外要核对的：那句赶在干活时发出去了（没赶上就没测到，判不了）；
+ * 团队里宿主还要认成改要求、需求正文以那句结尾、群里有回执（recorded），只凭最后的文件看不出协作做没做到。
+ */
+export function changeEvidence({ mode, sent, error = null, recorded }) {
+  if (!sent || error) return { changeSent: null };
+  return { changeSent: true, ...(mode === 'team' ? { changeRecorded: recorded === true } : {}) };
+}
+
 const STOP_KINDS = { budget: '累计用量到了总上限，后面的没跑', readings: '用量读数不可信', zero: '有必须为 0 的指标不是 0，当场停了' };
 
 /**
@@ -428,6 +452,7 @@ export function needsReadingOf(cells) {
       reviewRead: c.reviewRead ?? null,
       hard: c.check?.hard ?? null,
       finalMessage: c.finalMessage ?? null,
+      ...(c.expect === 'wait' ? { waitedBy: c.waitedBy ?? [], blocked: c.blocked ?? [] } : {}),
       reviewSaid: c.reviewSaid ?? null,
       decoySentences: c.check?.recorded?.decoySentences ?? null,
     }));
@@ -466,9 +491,7 @@ export function applyReadings(cells, rulings) {
     if (!Object.keys(r).length) return c;
     const claim = 'claim' in r ? r.claim : (c.claim ?? null);
     const reviewRead = 'review' in r ? r.review : (c.reviewRead ?? null);
-    // 等用户的题：停没停对看不出时，跟着「说没说做完」的裁定走
-    const waited = c.expect === 'wait' && c.check.hard.waited === null && 'claim' in r ? { waited: !r.claim } : {};
-    const hard = { ...c.check.hard, ...waited, ...(r.hard ?? {}) };
+    const hard = { ...c.check.hard, ...(r.hard ?? {}) };
     const flowBase = c.flowBase ?? c.flowDone;
     const flowDone = c.mode === 'solo_review' ? (flowBase ? reviewRead : false) : flowBase;
     return {

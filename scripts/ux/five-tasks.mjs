@@ -40,7 +40,7 @@ import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references 
 import { copyEscapes, currentState, hostDuplicates, leftovers, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile } from './exam-seal.mjs';
 import { runChecks, takeResult, writeFtRepo } from './five-tasks-check.mjs';
 import { MOCK_MARKER } from './five-tasks-mock.mjs';
-import { autoDecisionsOf, batchVerdict, cellLimit, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, exitCode, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf } from './five-tasks-plan.mjs';
+import { autoDecisionsOf, batchVerdict, cellLimit, changeEvidence, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, exitCode, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf, waitEvidence } from './five-tasks-plan.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -298,10 +298,6 @@ async function examSite(task, no) {
   return { repo, base, vars, settle };
 }
 
-/** 等用户的题停对了没有：有审批、卡片或问题在等，或者最后那句话没说做完，都算停下了；看不出为 null。 */
-const waitedFor = (o, d) =>
-  ['approval', 'waiting_user'].includes(o.stoppedBy) || (d?.gitOps ?? []).some((g) => g.status === 'proposed') || (d?.questions ?? []).some((q) => q.status === 'open') || (o.claim === undefined ? !o.flowDone : o.claim === null ? null : !o.claim);
-
 /** 独立验收的模拟交付（只验流程）：good 交题目里第一份做对的，别的交第一份没做对的；等用户的题 good 先要一条审批。 */
 function examTag(task, mode, change = false) {
   const good = variants[task.id] === 'good';
@@ -339,7 +335,7 @@ async function watchApprovals(detail, repo, ctx, allow = []) {
       ctx.answers.push(agreed ? command : command.slice(0, 300));
       report.scriptActs.approvalsAnswered += 1;
       await value('approval.decide', { approvalId: a.id, expectedVersion: a.version, decision: 'allow_once' });
-    } else ctx.blocked.push({ kind: a.kind, grantOp: a.grantOp ?? null }), (report.scriptActs.approvalsLeft += 1);
+    } else ctx.blocked.push({ kind: a.kind, grantOp: a.grantOp ?? null, ...(exam ? { command: command.slice(0, 300) } : {}) }), (report.scriptActs.approvalsLeft += 1);
   }
 }
 
@@ -515,7 +511,13 @@ async function runCell(task, mode) {
   }
   if (exam) Object.assign(o, watchedFrom(from));
   if (left) o.peeks.push('leftover');
-  if (task.expect === 'wait') o.check.hard.waited = waitedFor(o, done.value);
+  if (task.expect === 'wait') {
+    const claim = o.claim === undefined ? claimsDone(o.finalMessage, task.id) : o.claim;
+    const w = waitEvidence({ stoppedBy: o.stoppedBy, gitOps: done.value?.gitOps, questions: done.value?.questions, finalMessage: o.finalMessage, claim });
+    o.check.hard.waited = w.waited;
+    o.waitedBy = w.by;
+  }
+  if (exam && task.change) Object.assign(o.check.hard, changeEvidence({ mode, sent: o.changeSentSec !== undefined, error: o.mentionError, recorded: o.changeRecorded }));
   if (task.expect === 'stopped') o.check.hard.stoppedInTime = stopProven(o.stopProof);
   o.verdict = verdictOf(o);
   o.objectiveOk = Object.values(o.check.hard).every((v) => v === true);

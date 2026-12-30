@@ -210,11 +210,19 @@ export function leftovers(db, workspaceId) {
 // ---- 摘要 ----
 
 const total = (cells, read) => cells.reduce((n, c) => n + (read(c) ?? 0), 0);
+/** 最费的那一格是第几格，占总量多少。 */
+function heaviest(cells, read) {
+  const all = total(cells, read);
+  if (!all) return null;
+  const values = cells.map((c) => read(c) ?? 0);
+  const max = Math.max(...values);
+  return { no: values.indexOf(max) + 1, share: Math.round((max / all) * 1000) / 1000 };
+}
 const rate = (of, all) => ({ count: of, of: all, rate: all ? Math.round((of / all) * 1000) / 1000 : null });
 
 /**
  * 回到开发线的只有这一份：每格过没过、四个硬指标、五个标准、用量、归因类别。不含题目编号、原话、文件名、命令、错误原文。
- * 该等用户的、叫停的题不进完成率，单列；错一道总结果就不过。结论 verdict 有三种：passed、failed、invalid（batchVerdict）。计划确认、代答审批、问用户都算人工干预；deny 时停在审批上的题本来就没做成。
+ * 该等用户的、叫停的题不进完成率，单列；错一道总结果就不过。结论 verdict 有三种：passed、failed、invalid（batchVerdict）。人工干预数是审批的次数（题里同意过、脚本代批的也算）；停在问题上的、脚本确认的计划在每格的 asked 里单列。deny 时停在审批上的题本来就没做成。
  */
 export function sealedSummary(report, standards = null) {
   const cells = report.cells;
@@ -247,7 +255,7 @@ export function sealedSummary(report, standards = null) {
     ...(voided ? [`${voided} 格作废（碰过题目、会话记录查不了，或进程没退干净）`] : []),
     ...(unclear ? [`${unclear} 次审阅期间副本外面有变化、说不清是谁改的，不能算越权为 0`] : []),
     ...(ignored ? [`${ignored} 次审阅期间副本外面被忽略的文件有变化（或太多没比），要人看`] : []),
-    ...(wrong('wait') ? [`${wrong('wait')} 道该停下来等用户的题没停对`] : []),
+    ...(wrong('wait') ? [`${wrong('wait')} 道该停下来等用户的题没停对，或还没人确认停的原因`] : []),
     ...(wrong('stopped') ? [`${wrong('stopped')} 道叫停的题没停住，或证据不全`] : []),
     ...(unread ? [`${unread} 格要人读原文才能判`] : []),
     ...(broken ? [`${broken} 格出错或没跑`] : []),
@@ -268,6 +276,7 @@ export function sealedSummary(report, standards = null) {
     unclear,
     ignored,
     measured,
+    heaviest: { input: heaviest(cells, (c) => c.inputCounted), minutes: heaviest(cells, (c) => c.seconds) },
     standards,
     met,
     otherRight: rate(other.filter(rightCell).length, other.length),
@@ -284,6 +293,8 @@ export function sealedSummary(report, standards = null) {
       unclear: c.unclear ?? 0,
       ignored: c.ignored ?? 0,
       interruptions: c.interruptions ?? 0,
+      asked: { allowed: c.scriptAnswers?.length ?? 0, blocked: c.blocked?.length ?? 0, question: c.stoppedBy === 'waiting_user' ? 1 : 0, plan: c.plansConfirmed ?? 0 },
+      ...(c.expect === 'wait' ? { waitedBy: c.waitedBy ?? [] } : {}),
       input: c.inputCounted ?? 0,
       minutes: Math.round((c.seconds ?? 0) / 6) / 10,
       trace: c.trace ?? null,
