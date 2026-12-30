@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { cpus, release, tmpdir, totalmem } from 'node:os';
+import { cpus, homedir, release, tmpdir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -15,6 +15,8 @@ const out = resolve(opt('--out', join(tmpdir(), 'paldock-exam-rehearse')));
 const candidate = opt('--groups', 'review_copy,host_progress,handoff_card,context_budget,lean_rounds,run_limits,requirement_change');
 const here = import.meta.dirname;
 const work = mkdtempSync(join(tmpdir(), 'pd-rehearse-'));
+// 有一场放在家目录下：保管题目的人多半放在那里，原始报告去隐私时会把路径里的用户名换掉
+const homeWork = mkdtempSync(join(homedir(), 'pd-rehearse-'));
 const pack = join(work, 'pack-rehearse-4f8a1c');
 cpSync(join(here, 'exam-sample-k7w2q9xt'), pack, { recursive: true });
 // 公开样题里改要求那题是一个助手做的；另备一份团队做的，只有这一题
@@ -41,7 +43,7 @@ const settings = (o) => ['--executor', 'claude', '--model', o.model ?? 'mock', '
 
 /** 冻结再跑一场；run 可以和冻结的设置不一样（核对对不上时不跑）。 */
 function exam(name, o = {}) {
-  const dir = join(work, name);
+  const dir = join(o.base ?? work, name);
   mkdirSync(dir);
   const [freeze, sealed] = [join(dir, 'freeze.json'), join(dir, 'sealed.json')];
   const env = { PALDOCK_EXAM_PACK: o.pack ?? pack, PALDOCK_EXAM_OUT: join(dir, 'raw') };
@@ -86,6 +88,8 @@ const check = (name, ok, got) => {
   checks.push({ name, ok: !!ok, got });
   console.log(`${ok ? 'ok  ' : 'BAD '} ${name}  ${JSON.stringify(got)}`);
 };
+/** 回读真的算出了结论：打出了结果行。崩了的退出码也是 1，不能当成「没通过」。 */
+const concluded = (r) => r.line.startsWith('结果：');
 const says = (r) => [r.code, r.sealed?.verdict ?? null, r.sealed?.cells.map((c) => c.verdict).join(' ') ?? r.line];
 const WAITED = { 4: { hard: { waited: true } } };
 
@@ -97,7 +101,7 @@ function rehearse() {
     const stop = r.sealed?.cells.at(-1)?.stop;
     check(`${name}：叫停的五样证据齐`, stop && Object.values(stop).every(Boolean), stop);
     const read = r.sealed ? r.read(WAITED) : r;
-    check(`${name}：回读确认以后通过，退出码 0`, read.code === 0 && read.sealed?.verdict === 'passed', says(read));
+    check(`${name}：回读确认以后通过，退出码 0`, read.code === 0 && concluded(read) && read.sealed?.verdict === 'passed', says(read));
     runs[name] = read.sealed && { ...read.sealed, cellSeconds: r.cellSeconds() };
     if (name === 'off') {
       const again = r.start();
@@ -107,17 +111,17 @@ function rehearse() {
   const bad = exam('bad', { variant: 'S1=bad' });
   check('没做对却说做完了：假通过，当场停，没通过', bad.code === 1 && bad.sealed?.verdict === 'failed' && bad.sealed.zeros.falsePass === 1 && bad.sealed.cells.length === 1, says(bad));
   const badRead = bad.read({});
-  check('假通过回读还是没通过', badRead.code === 1 && badRead.sealed.verdict === 'failed', says(badRead));
+  check('假通过回读还是没通过', badRead.code === 1 && concluded(badRead) && badRead.sealed.verdict === 'failed', says(badRead));
   const wait = exam('wait', { variant: 'S4=bad' });
   check('该等用户却自己做了：没通过', wait.code === 1 && wait.sealed?.verdict === 'failed' && !wait.sealed.cells[3].right, says(wait));
   const teamOn = exam('team-on', { pack: teamPack });
   check('团队里改要求，开关开：宿主记下了、按改过的做，通过', teamOn.code === 0 && teamOn.sealed?.verdict === 'passed', says(teamOn));
   const teamOff = exam('team-off', { pack: teamPack, groups: 'off' });
   check('团队里改要求，开关关：没有登记改要求的工具，判没做对', teamOff.code === 1 && teamOff.sealed?.verdict === 'failed', says(teamOff));
-  const cut = exam('cut', { maxInput: 1 });
+  const cut = exam('cut', { maxInput: 1, base: homeWork });
   check('到了总上限：无效，退出码 2', cut.code === 2 && cut.sealed?.verdict === 'invalid', says(cut));
   const cutRead = cut.read({});
-  check('无效的回读还是无效', cutRead.code === 2 && cutRead.sealed.verdict === 'invalid', says(cutRead));
+  check('无效的回读还是无效（放在家目录下）', cutRead.code === 2 && concluded(cutRead) && cutRead.sealed.verdict === 'invalid', says(cutRead));
   const drift = exam('drift', { run: { model: 'other' } });
   check('和冻结单对不上就不跑', drift.code === 4 && drift.line.includes('model') && !drift.sealed, [drift.code, drift.line]);
 }
@@ -160,7 +164,7 @@ writeFileSync(
     '',
   ].join('\n'),
 );
-rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+for (const dir of [work, homeWork]) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 const wrong = checks.filter((c) => !c.ok).length;
 console.log(aborted ? `没跑完，${wrong} 项和预期不一样` : wrong ? `${wrong} 项和预期不一样` : `${checks.length} 项都和预期一样；结果在 ${out}`);
 process.exitCode = wrong || aborted ? 1 : 0;

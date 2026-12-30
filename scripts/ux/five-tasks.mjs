@@ -37,7 +37,7 @@ import { harness, leftAfterStop, processTree, removeTemp, request, sleep, stopAp
 import { applyEnv, commandOfDetail, evalSwitchOf, scrubber, sessionIdsOf, tokensOf, toolCallsOf, usageParts, userName } from './d-eval-plan.mjs';
 import { cleanExecutorSessions, findFile } from './eval-leftovers.mjs';
 import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references } from './exam-pack.mjs';
-import { copyEscapes, currentState, hostDuplicates, leftoverRows, peeksIn, refusal, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile } from './exam-seal.mjs';
+import { copyEscapes, currentState, hostDuplicates, leftoverRows, peeksIn, refusal, sealedPathOf, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile, writeRaw } from './exam-seal.mjs';
 import { runChecks, takeResult, writeFtRepo } from './five-tasks-check.mjs';
 import { MOCK_MARKER } from './five-tasks-mock.mjs';
 import { autoDecisionsOf, batchVerdict, cellLimit, changeEvidence, cellMinutes, cellStop, claimsDone, claudeInflight, CODEX_PER_MINUTE, CELL_MINUTES, codexInflight, countedInput, exitCode, FT_MODE_TEXT, FT_MODES, FT_TASKS, ftTask, nextMode, readingCheck, applyReadings, rulingsError, soloReviewPassed, stopProven, summarize, tableAnswer, untrustedReadings, verdictOf, waitEvidence } from './five-tasks-plan.mjs';
@@ -52,7 +52,7 @@ const fail = (text) => (console.error(text), process.exit(4));
  * 汇总、结果行、退出码（跑完和 --read 重算共用）；整批的结论由 batchVerdict 定：有假通过一律没通过 1，再看无效（起不来 3，护栏停下或被叫停 2）、没通过 1、通过 0。
  * 固定任务没通过的情形：有假通过、有格子要读原文才能判、有格子出错、留下进程、--fake-burn 没在 20 秒内停住。
  */
-function conclude(report) {
+function conclude(report, sealedFile = null) {
   const counted = report.cells.filter((c) => !['skipped', 'error'].includes(c.verdict));
   report.summary = summarize(counted);
   report.skipped = report.cells.filter((c) => c.verdict === 'skipped').map((c) => `${c.task} ${c.mode}：${c.why}`);
@@ -60,7 +60,7 @@ function conclude(report) {
   if (report.exam) {
     // 独立验收：过不过按封存摘要算，回到开发线的只有这一份
     const sealed = sealedSummary(report, report.exam.standards);
-    writeFileSync(report.exam.sealedFile, JSON.stringify(sealed, null, 2));
+    writeFileSync(sealedFile, JSON.stringify(sealed, null, 2));
     const said = { passed: '独立验收通过', failed: '独立验收没通过', invalid: '这一次独立验收无效，不能当通过' }[sealed.verdict];
     report.verdict = sealed.verdict;
     report.result = `结果：${said}${sealed.reasons.length ? `（${sealed.reasons.join('；')}）` : ''}`;
@@ -92,7 +92,9 @@ if (argv.includes('--read')) {
   const error = rulingsError(old.cells ?? [], rulings);
   if (error) fail(`裁定文件不对：${error}`);
   const next = { ...old, cells: applyReadings(old.cells, rulings), readAt: new Date().toISOString(), readFrom: basename(rulingsFile), resultBeforeReading: old.result };
-  const code = conclude(next);
+  const sealedFile = old.exam ? opt('--sealed', sealedPathOf(reportIn)) : null;
+  if (old.exam && !sealedFile) fail(`找不到封存摘要在哪：${basename(reportIn)} 旁边没有 .sealed-path 文件，用 --sealed <文件> 指明`);
+  const code = conclude(next, sealedFile);
   const outFile = reportIn.replace(/\.json$/, '') + '-read.json';
   writeFileSync(outFile, JSON.stringify(next, null, 2));
   if (!old.exam) for (const c of next.cells.filter((x) => x.reading)) console.log(`READ  格子 ${c.repoNo} ${c.task} ${FT_MODE_TEXT[c.mode]}：${c.reading.before.verdict} → ${c.verdict}（裁定 ${JSON.stringify(c.reading.ruling)}）`);
@@ -190,11 +192,11 @@ const report = {
   stopped: null,
   stopKind: null,
   startFailed: null,
-  ...(exam ? { planned: exam.pack.tasks.length, exam: { standards, sealedFile: exam.sealedFile } } : {}),
+  ...(exam ? { planned: exam.pack.tasks.length, exam: { standards } } : {}),
 };
 const groupsTag = evalSwitch.groups.all ? '' : evalSwitch.groups.named.length === 0 ? '-group0' : `-${evalSwitch.groups.named.join('+')}`;
 const reportFile = join(out, exam ? `exam-${report.startedAt.replace(/[:.]/g, '-')}.json` : `five-tasks-step${step}${groupsTag}.json`);
-const writeReport = (partial) => writeFileSync(reportFile, scrub(JSON.stringify({ ...report, partial }, null, 2), Infinity));
+const writeReport = (partial) => writeRaw(reportFile, { ...report, partial }, scrub, exam?.sealedFile);
 /** 没过的格子留下的东西（演示仓库、库）放在这里，名字用报告名和开跑时间。 */
 const keptDir = join(out, `${basename(reportFile, '.json')}-${report.startedAt.replace(/[:.]/g, '-')}`);
 
@@ -815,7 +817,7 @@ try {
   report.input = state.input;
   report.inputDb = state.inputDb;
   report.usage = usageParts(report.cells.map((c) => c.tokens?.parts ?? {}));
-  const code = conclude(report);
+  const code = conclude(report, exam?.sealedFile);
   const s = report.summary;
   writeReport(false);
   if (!keep) {

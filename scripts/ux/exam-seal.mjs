@@ -210,6 +210,17 @@ export function leftoverRows(db, workspaceId) {
     .all(workspaceId);
 }
 
+// ---- 原始报告 ----
+
+const sealedPathFile = (reportFile) => `${reportFile}.sealed-path`;
+/** 写原始报告：整份去隐私。封存摘要的位置带用户名，去过隐私就找不回来，所以另放在旁边的 .sealed-path 里，给回读（--read）用。 */
+export function writeRaw(reportFile, report, scrub, sealedFile = null) {
+  writeFileSync(reportFile, scrub(JSON.stringify(report, null, 2), Infinity));
+  if (sealedFile) writeFileSync(sealedPathFile(reportFile), sealedFile);
+}
+/** 这份原始报告的封存摘要在哪；旁边没有 .sealed-path（报告单独挪过）时为 null。 */
+export const sealedPathOf = (reportFile) => (existsSync(sealedPathFile(reportFile)) ? readFileSync(sealedPathFile(reportFile), 'utf8') : null);
+
 // ---- 摘要 ----
 
 const total = (cells, read) => cells.reduce((n, c) => n + (read(c) ?? 0), 0);

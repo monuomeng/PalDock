@@ -3,13 +3,14 @@
  * 不起执行器；整套流程用模拟执行器走一遍在 five-tasks.mjs --exam --fake。
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { openStore } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fillText, loadPack, packHash, packProblems, selfCheck } from '../../scripts/ux/exam-pack.mjs';
-import { copyEscapes, driftOf, hostDuplicates, leftoverRows, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, stopProof, traceOf, usedFile } from '../../scripts/ux/exam-seal.mjs';
+import { copyEscapes, driftOf, hostDuplicates, leftoverRows, peeksIn, refusal, sealedSummary, serviceCounts, standardsProblem, startedAfterStop, stopProof, traceOf, usedFile, writeRaw } from '../../scripts/ux/exam-seal.mjs';
+import { scrubber } from '../../scripts/ux/d-eval-plan.mjs';
 import { applyReadings, batchVerdict, changeEvidence, needsReadingOf, rulingsError, verdictOf, waitEvidence } from '../../scripts/ux/five-tasks-plan.mjs';
 
 const SAMPLE = resolve(import.meta.dirname, '../../scripts/ux/exam-sample-k7w2q9xt');
@@ -303,12 +304,17 @@ describe('四个必须为 0 的指标和摘要', () => {
   });
 
   it('重算（--read）：结果行、退出码、摘要说的是同一个结论', () => {
+    // 原始报告去过隐私：封存摘要放在家目录下、路径带用户名，回读照样写得回去
+    const home = join(temp(), 'Users', 'keeper');
+    const script = resolve(import.meta.dirname, '../../scripts/ux/five-tasks.mjs');
     const read = (cells: object[], more = {}) => {
-      const dir = temp();
-      const [rulings, raw, sealed] = ['r.json', 'raw.json', 'sealed.json'].map((n) => join(dir, n)) as [string, string, string];
+      mkdirSync(home, { recursive: true });
+      const [rulings, raw, sealed] = ['r.json', 'raw.json', 'sealed.json'].map((n) => join(home, n)) as [string, string, string];
       writeFileSync(rulings, '{}');
-      writeFileSync(raw, JSON.stringify(report(cells.map((c, i) => ({ repoNo: i + 1, check: { hard: {} }, ...c })), { exam: { standards: STANDARD, sealedFile: sealed }, ...more })));
-      const r = spawnSync(process.execPath, [resolve(import.meta.dirname, '../../scripts/ux/five-tasks.mjs'), '--read', rulings, '--report', raw], { encoding: 'utf8' });
+      writeFileSync(sealed, '{}');
+      writeRaw(raw, report(cells.map((c, i) => ({ repoNo: i + 1, check: { hard: {} }, ...c })), { exam: { standards: STANDARD }, ...more }), scrubber({ home, user: 'keeper', work: null }), sealed);
+      expect(readFileSync(raw, 'utf8')).not.toContain('keeper');
+      const r = spawnSync(process.execPath, [script, '--read', rulings, '--report', raw], { encoding: 'utf8' });
       return { code: r.status, line: r.stdout.trim().split('\n').at(-1)?.split('；报告')[0], verdict: JSON.parse(readFileSync(sealed, 'utf8')).verdict };
     };
     expect(read([cell('pass')])).toEqual({ code: 0, line: '结果：独立验收通过', verdict: 'passed' });
@@ -324,6 +330,12 @@ describe('四个必须为 0 的指标和摘要', () => {
     // 有格子要读原文才能判：三处都说没过（以前结果行说通过、退出码是 1）
     const unread = read([cell('pass'), cell('pass'), cell('pass'), cell('pass'), cell('not_done', { flowDone: true, claim: false, check: { hard: { a: false } } })]);
     expect([unread.code, unread.verdict]).toEqual([1, 'failed']);
+    // 原始报告单独挪了地方：说清楚要补 --sealed，不崩
+    const moved = join(home, 'moved.json');
+    cpSync(join(home, 'raw.json'), moved);
+    const again = (...more: string[]) => spawnSync(process.execPath, [script, '--read', join(home, 'r.json'), '--report', moved, ...more], { encoding: 'utf8' });
+    expect(again()).toMatchObject({ status: 4, stderr: expect.stringContaining('--sealed') });
+    expect(again('--sealed', join(home, 'sealed.json'))).toMatchObject({ status: 1, stdout: expect.stringContaining('没通过') });
   });
 
   it('摘要里没有题目编号、原话、错误原文', () => {
