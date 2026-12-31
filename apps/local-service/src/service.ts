@@ -648,12 +648,7 @@ export class LocalService {
       // 上次是正常退出：停下的都等他点，不自己接着花额度（0.6.0-p6.2）。有一点对不上的（锁没放、还有没收尾的、换过数据）按崩溃走
       const quitAt = takeQuit(store);
       const quiet = quitAt !== undefined && !lock.leftover && !restored && interruptedRuns === 0 && recoveryReport.blockedSubtasks.length === 0;
-      let held: Promise<string[]> | undefined;
-      void recovery
-        .recover(recoveryReport, quiet)
-        .then(async () => quiet && service.tellStopped(quitAt, (await held) ?? []))
-        .catch((error) => log(`recovery failed: ${(error as Error).message}`))
-        .finally(() => (service.recovering = false));
+      const recovered = recovery.recover(recoveryReport, quiet);
       void service.mentions.recoverSending().catch((error) => log(`mention recovery failed: ${(error as Error).message}`));
       service.channels.start();
       service.delivery.start();
@@ -668,7 +663,12 @@ export class LocalService {
       memoryTick();
       setInterval(memoryTick, 60 * 60 * 1000).unref();
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）；上次是正常退出的改回等他确认
-      held = plans.start(quiet).catch((error) => (log(`plan recovery failed: ${(error as Error).message}`), []));
+      const held = plans.start(quiet).catch((error) => (log(`plan recovery failed: ${(error as Error).message}`), []));
+      // 两样都收拾完了再说停着哪几件
+      void recovered
+        .then(async () => quiet && service.tellStopped(quitAt, await held))
+        .catch((error) => log(`recovery failed: ${(error as Error).message}`))
+        .finally(() => (service.recovering = false));
       if (guard) setInterval(() => guard.track(), GUARD_TRACK_MS).unref();
       service.hosted.start();
       service.outputs.recover();
