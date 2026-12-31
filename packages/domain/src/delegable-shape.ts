@@ -82,7 +82,7 @@ export function segments(command: string): Segment[] | null {
 }
 
 /** 换目录的命令，认不认得出去了哪里另说。 */
-export const CD_WORD = /^(?:cd|chdir|pushd|popd|sl|Set-Location)(?![\w-])/i;
+export const CD_WORD = /^(?:cd|chdir|pushd|popd|sl|(?:Set|Push|Pop)-Location)(?![\w-])/i;
 
 /** cd 一个写明的目录（和跑测试的 cd 同样的写法）；不是这种写法、cd - 返回 null。 */
 export function cdTarget(text: string): string | null {

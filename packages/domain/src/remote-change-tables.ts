@@ -68,7 +68,7 @@ export const PASSES: Record<string, Pass> = {
   torsocks: { values: ['-u', '-p', '-a', '-P', '--user', '--pass', '--address', '--port'] },
   toolbox: { subs: ['run'], values: ['-c', '--container', '-d', '--distro', '-r', '--release'] },
   // Windows
-  start: { slash: true, skip: /^$/ },
+  start: { slash: true, skip: /^$/, values: ['/d', '/D', '/node', '/affinity', '/machine'] },
   call: {},
   runas: { slash: true },
   '&': {},

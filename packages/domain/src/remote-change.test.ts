@@ -71,6 +71,7 @@ const BYPASS: readonly string[] = [
   `powershell -EncodedCommand ${btoa(String.fromCharCode(...Array.from('npm publish').flatMap((c) => [c.charCodeAt(0), 0])))}`,
   'Start-Process -NoN npm -WindowStyle Hidden publish', 'Start-Process -Wi Hidden -NoN npm -Pass publish', 'start -Wo . npm -Wa publish', "Start-Process npm -a 'publish', '--tag', 'x'", "Start-Process -Arg 'publish', 'x' -FileP npm -Wait",
   'echo "$(npm publish)"', 'echo "`npm publish`"', 'A="$(npm publish 2>&1)" && echo "$A"', 'echo "a $(echo "$(npm publish)")"', 'if [ -n "$(ssh host uptime)" ]; then ls; fi', 'git commit -m "$(cat <<EOF\nfix $(npm publish)\nEOF\n)"', 'git commit -m "$(bash <<EOF\nnpm publish\nEOF\n)"',
+  'np\\m publish', 'gi\\t-x; npm publ\\ish', 'cmd /c start /d packages npm publish',
   'eval "npm publish"', "trap 'npm publish' EXIT", 'trap -- "npm publish" EXIT INT', 'iex "ssh host"', 'Invoke-Expression "npm publish"', 'echo $(ssh host uptime)', 'echo `ssh host uptime`', '(npm publish)', '{ npm publish; }',
   '& "C:\\tools\\scp.exe" a host:b', 'Start-Process npm -ArgumentList publish', 'Start-Process -FilePath npm -ArgumentList "publish","--access","public"',
   "Start-Process npm 'publish'", 'Start-Process npm publish -Wait', "Start-Process -Wait -WindowStyle Hidden npm 'publish','--access','public'", 'Start-Process -FilePath npm publish',

@@ -31,6 +31,9 @@ export interface ScriptLook {
 const INLINE = /^(?:node|deno|bun|python[\d.]*|ruby|perl|php)\s(?:.*\s)?-{1,2}(?:e|p|c|r|eval|print)(?=\s)/i;
 const PRINTS = /^(?:cat|type|head|tail|less|more|printenv|env|set|grep|sed|awk|base64)(?=\s|$)/i;
 
+/** 启动时另给目录的：env -C D、Start-Process -WorkingDirectory D、start /d D。 */
+const STARTS_ELSEWHERE = /(?:^|[\s;&|({"'])(?:(?:env|mise|uv|poetry|conda|mamba|micromamba)\s(?:[^;|&]*\s)?(?:-C|--chdir|--cwd|--cd|--directory)(?![\w-])|(?:saps|start|Start-Process)\s(?:[^;|&]*\s)?(?:-wo[a-z]*|\/d)(?=[\s:"]))/i;
+
 /** 在当前 shell 里跑那段文字的，里面的 cd 留得下来。 */
 const EVALUATES = /^(?:eval|iex|Invoke-Expression)\s/i;
 
@@ -237,6 +240,8 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     for (const inner of tasks.commands) inside(inner, at);
     return true;
   };
+  /** 没有这个目录（CDPATH、刚建的）就不知道换到了哪。 */
+  const isDir = (path: string): boolean => statOf(path)?.isDirectory() ?? false;
   /**
    * 段开头的认完以后，补看这一段里写在循环、括号、替换里的，和由 time、xargs、npx 这类去跑的（按远程变更那套规则找）。
    * 写在这些地方的 cd 说不准管到哪：从那以后，能换到的目录都看。first 是段开头那一句，已经看过；moves 为 false 时段开头的 cd 另外算，这里不管。
@@ -246,7 +251,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       if (CD_WORD.test(program)) {
         if (!moves) continue;
         const to = args.find((a) => !/^(?:-|\/d$)/i.test(a));
-        if (to === undefined || /[$`%*?]/.test(to) || isComputed(to) || reach.length > 16) lost = true;
+        if (to === undefined || /[$`%*?]/.test(to) || isComputed(to) || reach.length > 16 || ![dir, ...reach, own].some((d) => isDir(resolve(d, to)))) lost = true;
         else reach = [...new Set([...reach, ...[dir, ...reach].map((d) => resolve(d, to))])];
         continue;
       }
@@ -281,6 +286,12 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     return moved;
   };
   const look = (written: string): void => {
+    const before = lost;
+    if (STARTS_ELSEWHERE.test(written)) lost = true;
+    lookIn(written);
+    if (STARTS_ELSEWHERE.test(written)) lost = before;
+  };
+  const lookIn = (written: string): void => {
     // 套了一层外壳的（bash -c '…'、cmd /c "…"）先看里面那一段（eval、iex 里的 cd 出得来，按不知道在哪个目录算），再看外面剩下的
     let text = written;
     for (const { script } of wrappedScripts(written)) {
@@ -293,7 +304,10 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     if (CD_WORD.test(text)) others(text, undefined, false);
     if (cd !== null) {
       if (isAbsolute(cd)) [known, lost] = [true, false];
-      dir = resolve(dir, cd);
+      // 记下的目录不一定准：从那里换不过去，就从项目根目录算
+      const to = [resolve(dir, cd), ...(known ? [] : [resolve(own, cd)])].find(isDir);
+      if (!to) lost = true;
+      dir = to ?? resolve(dir, cd);
       reach = [...new Set(reach.map((d) => resolve(d, cd)))];
       return;
     }
