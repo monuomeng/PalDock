@@ -5,6 +5,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { REQUEST_IS_DATA } from '../../packages/application/src/coordinator.js';
+import { toApprovalRequest as claudeAsks } from '../../packages/runtime-claude/src/event-mapping.js';
+import { toApprovalRequest as codexAsks } from '../../packages/runtime-codex/src/event-mapping.js';
 import { command, harness, until, type Ask, type FakeRun, type Harness } from './approval-harness.js';
 import { cdForms, dirLink, fileLink, NO_FILE_LINKS } from '../links.js';
 
@@ -389,5 +391,38 @@ describe('交给席位的', () => {
     expect.soft(await run.ask(command('npm install left-pad', undefined as never))).toBe('deny');
     expect.soft(h.store.db.all('SELECT status FROM approvals')).toEqual([{ status: 'cancelled' }]);
     expect.soft(await ask(run, 'git status')).toMatch(/^放行/);
+  });
+});
+
+describe('用改文件工具改已有的凭据文件', () => {
+  /** 两种执行器真的报上来的样子：Claude 一次一个文件，Codex 一次可以几个。 */
+  const tool = (name: string, path: string) => claudeAsks(name, name === 'Write' ? { file_path: path, content: 'A=1\n' } : { file_path: path, old_string: 'x', new_string: 'y' }, 'x', dirname(path));
+  const patch = (...paths: string[]) => codexAsks('item/fileChange/requestApproval', { itemId: 'i' }, 'x', new Map([['i', paths]]))!;
+  const ROUNDS = [
+    ...(['current', 'worktree'] as const).flatMap((mode) => (['claude', 'codex'] as const).flatMap((by) => (['单人', '开发'] as const).map((who) => [mode, who, by] as const))),
+    ...(['claude', 'codex'] as const).flatMap((by) => (['审阅', '协调助手'] as const).map((who) => ['current', who, by] as const)),
+  ];
+  it.each(ROUNDS)('%s，%s（%s）', async (mode, who, by) => {
+    h = await harness(mode, { solo: who === '单人' });
+    h.coordinator();
+    const run = who === '开发' ? await h.roundOf('work', 'developer', by) : who === '审阅' ? await h.roundOf('review', 'reviewer', by) : await h.coordinatorTurn(by);
+    const at = (path: string) => join(run.request.cwd, path);
+    for (const f of ['.env', 'conf/.env', 'id_rsa', '.env.example', 'src/a.ts']) {
+      mkdirSync(dirname(at(f)), { recursive: true });
+      writeFileSync(at(f), 'x\n');
+    }
+    const change = (...paths: string[]) => (by === 'codex' ? [patch(...paths.map(at))] : ['Write', 'Edit'].map((name) => tool(name, at(paths[0]!))));
+    const writer = who === '单人' || who === '开发';
+    for (const f of ['.env', 'conf/.env', 'id_rsa']) {
+      for (const what of change(f)) {
+        expect.soft(await h.handling(run, what), what.summary + f).toBe(writer ? '问你:null' : '拒绝:deny:readonly');
+        if (writer) expect.soft(h.lastApproval().routed_to, f).toBeNull();
+      }
+    }
+    // 样例、普通文件、还没有的文件照旧
+    for (const f of ['.env.example', 'src/a.ts', 'new/.env']) for (const what of change(f)) expect.soft(await h.handling(run, what), what.summary + f).toBe(writer ? '放行:allow:write_in_worktree' : '拒绝:deny:readonly');
+    if (by !== 'codex') return;
+    expect.soft(await h.handling(run, patch(at('src/a.ts'), at('.env'), at('src/b.ts')))).toBe(writer ? '问你:null' : '拒绝:deny:readonly');
+    expect.soft(await h.handling(run, patch(at('src/a.ts'), at('src/b.ts')))).toBe(writer ? '放行:allow:write_in_worktree' : '拒绝:deny:readonly');
   });
 });

@@ -23,9 +23,11 @@ export const overwritesCredentials = (command: string, from: readonly string[], 
 const realCredential = (sensitive: (path: string) => boolean) => (written: string, dir: string): boolean => {
   // 目录写在变量里、名字写明了的（"$ROOT/.env"）：变量可能就是这个目录，按这里的那一份看
   const word = written.replace(/^.*[$`%][^\\/]*[\\/](?=[^\\/]+$)/, '');
-  const path = resolve(dir, word);
-  return !/[*?$`%]/.test(word) && sensitive(path) && statOf(path)?.isFile() === true;
+  return !/[*?$`%]/.test(word) && existingCredential(resolve(dir, word), sensitive);
 };
+
+/** 这个位置现在有一个真实的凭据文件。改文件工具写明的路径直接用它判。 */
+export const existingCredential = (path: string, sensitive: (path: string) => boolean): boolean => sensitive(path) && statOf(path)?.isFile() === true;
 
 /** 命令里写出来的删除目标（writes 时是改写的目标），从 from 起的哪个目录算上符合 hits 就算。 */
 function deletes(command: string, from: readonly string[], hits: (word: string, dir: string) => boolean, writes = false): boolean {

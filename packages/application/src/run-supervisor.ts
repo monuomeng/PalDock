@@ -162,7 +162,7 @@ import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type Proce
 import { HOST_SOURCE } from './stop-service.js';
 import { credentialRead, envNames, holdsCredentials, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
-import { deletesCredentials, deletesRoot, overwritesCredentials } from './deletes.js';
+import { deletesCredentials, deletesRoot, existingCredential, overwritesCredentials } from './deletes.js';
 import { configSha256, fileState, inPackageDirs, lookAtScripts, scriptFinder, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
@@ -2112,6 +2112,9 @@ export class RunSupervisor {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:readonly');
         return this.reply(live, request.nativeRequestId, 'deny');
       }
+      const sensitive = (p: string) => this.sensitive(p);
+      // 改文件工具直接改已有的凭据文件，和用命令改写它一样
+      if (request.kind === 'file_change' && request.paths?.some((p) => existingCredential(resolve(request.cwd ?? own, p), sensitive))) return this.asksCredentialLoss(live, request);
       if (this.asksRemoteChange(live, request)) return;
       if (request.userOnly) return this.askApproval(live, request, undefined);
       // 除了这条命令还要别的：看命令判断不了，不放行、不交代批
@@ -2130,7 +2133,6 @@ export class RunSupervisor {
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
       const from = request.cwd ? [request.cwd] : [...new Set([live.shellDir ?? own, ...(live.shellLost ? [own] : [])])];
-      const sensitive = (p: string) => this.sensitive(p);
       if (request.kind === 'command' && [deletesCredentials, overwritesCredentials].some((loses) => loses(request.command ?? '', request.cwd ? from : [...from, own], sensitive))) return this.asksCredentialLoss(live, request);
       if (this.guardsCredentials(live, request)) return;
       // 搜索里排除掉的名字（--exclude=.env）不是要读的东西，后面的规则按去掉它们判；审批里给人看的仍是原文
