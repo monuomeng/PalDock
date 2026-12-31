@@ -21,6 +21,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # 不装仓库依赖：v5 看到 package.json 的 packageManager 会自动找 pnpm 开缓存，这里没装 pnpm
+          package-manager-cache: false
       # 和 Willem 电脑上同一个版本；装在仓库以外
       - run: npm install --no-save --prefix "${{ runner.temp }}/cc" @anthropic-ai/claude-code@2.1.358
       - run: node scripts/ux/env-ask-check.mjs "${{ runner.temp }}/cc/node_modules/@anthropic-ai/claude-code/bin/claude.exe" "${{ runner.temp }}/env-ask.json"
