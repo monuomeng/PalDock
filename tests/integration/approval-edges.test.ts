@@ -177,6 +177,14 @@ describe('换一份 package.json 跑脚本', () => {
     }
   });
 
+  it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
+    const run = await workspace(who);
+    put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { report: 'node scripts/a.mjs' } }));
+    for (const task of ['deploy', 'test deploy']) for (const c of [`npx turbo run ${task}`, `npx lerna run ${task}`, `npx nx run-many -t ${task}`]) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    for (const c of ['npx nx run pa:deploy', 'npx nx run pb:serve:production']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    for (const task of ['test', 'build', 'report', 'test report']) for (const c of [`npx turbo run ${task} --filter pb`, `npx nx run-many -t ${task}`]) expect.soft(await ask(run, c), c).toBe('交协调助手:run_commands');
+  });
+
   it.each<Who>(['单人', '开发', '审阅'])('%s：脚本里再去别的包、别的脚本里跑，接着往里看', async (who) => {
     const run = await workspace(who);
     for (const c of ['npm run rel:all', 'npm run rel:turbo', 'npm run rel:m', 'npm run rel:one', 'npm run rel:pa', 'npm run rel:prefix', 'npm run rel:cd', 'npx run-s test rel:all', 'npx npm-run-all "rel:*"', 'npx concurrently "npm:rel:all"', 'npx concurrently "npm run rel:all"']) expect.soft(await ask(run, c), c).toMatch(/^问你/);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict } from './package-scripts.js';
+import { checksAsTests, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict } from './package-scripts.js';
 
 describe('scriptCallOf', () => {
   it('认出跑的是哪个脚本', () => {
@@ -34,7 +34,13 @@ describe('runnerTasks', () => {
       expect(tasks.names, c).toEqual(expect.arrayContaining(names));
     }
     expect(runnerTasks('concurrently "npm run a" \'x b\'')!.commands).toEqual(['npm run a', 'x b']);
-    expect(['turbo run a', 'nx affected -t a', 'turbo gen a', 'nx g a'].map((c) => runnerTasks(c)!.plain)).toEqual([true, true, false, false]);
+    const asked: [string, string[]][] = [
+      ['turbo run a b --filter pa', ['a', 'b']], ['turbo run --filter=pa pb#a', ['a']], ['turbo test', ['test']], ['turbo deploy', []], ['lerna run a --scope pa', ['a']], ['nx run pa:a:production', ['a']],
+      ['nx affected -t a', ['a']], ['nx run-many -t a b --projects pa', ['a', 'b']], ['nx run-many --projects=pa --target=a,b', ['a', 'b']], ['nx run-many', []], ['turbo gen a', []], ['nx g a', []], ['run-s a', []],
+    ];
+    for (const [c, tasks] of asked) expect(runnerTasks(c)!.asked, c).toEqual(tasks);
+    expect(checksAsTests('npx turbo run test deploy')).toBeNull();
+    expect(checksAsTests('npx turbo run test deploy', (n) => n === 'deploy')).toBe('npm test');
     for (const c of ['npm test', 'node turbo.js', 'npx vitest run', 'cat turbo.json', 'turbocharge x']) expect(runnerTasks(c), c).toBeNull();
   });
 });

@@ -114,6 +114,12 @@ export function inPackageDirs(command: string, own: string, base: string, lost: 
   return changed ? out : command;
 }
 
+/** 项目里有没有哪个包写了这个脚本；第一次问时才去找。 */
+export function scriptFinder(own: string): (name: string) => boolean {
+  let packages: ReturnType<typeof packagesIn> | undefined;
+  return (name) => (packages ??= packagesIn(own)).some((p) => Object.hasOwn(p.scripts, name));
+}
+
 /** 名字（或 ./目录）对上的那一个包的目录；没有、不止一个的返回 undefined。pnpm 不写 @scope 也找得到。 */
 function packageDir(all: ReturnType<typeof packagesIn>, own: string, name: string, pnpm: boolean): string | undefined {
   const dirs = (test: (p: (typeof all)[number]) => boolean) => all.filter(test).map((p) => dirname(p.path));

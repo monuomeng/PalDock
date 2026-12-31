@@ -137,8 +137,36 @@ export interface RunnerTasks {
   local: boolean;
   /** 整句写在引号里的命令（concurrently "npm run a"）。 */
   commands: string[];
-  /** 看得出只是去跑脚本（turbo gen、nx g 这类会写文件的不是）。 */
-  plain: boolean;
+  /** turbo、lerna、nx 点名要跑的每个任务（取自 names 的写法）；看不出是去跑任务的（turbo gen、nx g）是空的。 */
+  asked: string[];
+}
+
+/** 看名字就知道是跑测试、构建、代码检查的任务。 */
+const CHECK_TASK = /^(?:test|build|lint|check|type-?check)(?::|$)/;
+/** 带值、值不是任务名的选项（写成两个词的）。 */
+const TASK_OPTIONS = /^(?:-F|--(?:filter|scope|ignore|since|concurrency|projects?|exclude|parallel|configuration|output-logs|log-order|base|head|cache-dir|runner))$/;
+
+function askedTasks(tool: string, sub: string, words: readonly string[]): string[] {
+  const bare = tool === 'turbo' && CHECK_TASK.test(sub);
+  if (!/^(?:turbo|lerna|nx)$/.test(tool) || !(bare || /^(?:run|run-many|affected)$/.test(sub))) return [];
+  const after = words.slice(words.indexOf(sub) + (bare ? 0 : 1));
+  const many = tool === 'nx' && sub !== 'run';
+  const out: string[] = [];
+  // nx run-many -t a b、--target=a,b：任务写在选项里；别的直接写在后面
+  let taking = !many;
+  for (let i = 0; i < after.length; i++) {
+    const word = after[i]!;
+    const target = many ? /^(?:-t|--targets?)(?:=(.*))?$/.exec(word) : null;
+    if (target) {
+      taking = target[1] === undefined;
+      if (target[1]) out.push(...target[1].split(','));
+    } else if (word.startsWith('-')) {
+      if (TASK_OPTIONS.test(word)) i++;
+      if (many) taking = false;
+    } else if (taking) out.push(...(many ? word.split(',') : [word]));
+  }
+  // nx run 项目:任务:配置、turbo run 包#任务
+  return out.filter((t) => t !== '').map((t) => (tool === 'nx' && !many ? (t.split(':')[1] ?? t) : (t.split('#')[1] ?? t)));
 }
 
 export function runnerTasks(segment: string): RunnerTasks | null {
@@ -154,7 +182,7 @@ export function runnerTasks(segment: string): RunnerTasks | null {
     names: [...new Set(names.filter((n) => n !== ''))],
     local: /^(?:npm-run-all2?|run-s|run-p|concurrently|wireit)$/.test(tool),
     commands: tool === 'concurrently' ? [...rest.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2]!) : [],
-    plain: /^(?:turbo|lerna|nx)$/.test(tool) && (/^(?:run|run-many|affected)$/.test(sub) || (tool === 'turbo' && /^(?:test|build|lint|check|type-?check)(?::|$)/.test(sub))),
+    asked: askedTasks(tool, sub, words),
   };
 }
 
@@ -233,11 +261,13 @@ const plainWords = (text: string): boolean => !/[$`<>(){}*]|\.\.|\s[\/~]|[A-Za-z
 /**
  * 只读的轮次要跑的构建、代码检查（npm run build、npx tsc --noEmit、npx eslint src）：会写产物，宿主不直接放行，但也不用问用户，交代批。
  * 换了包、说不准是哪个包的（pnpm --filter 找不到的名字、pnpm -r test）也一样交代批。把这些段换成 npm test 返回，别的段原样留着，由调用方按组合命令的规则核对；一段这样的都没有返回 null。
+ * turbo、lerna、nx 的任务可能只写在它们自己的配置里：名字看不出是测试、构建、检查，hasScript 又说哪个包里都没有这个脚本的，不算。
  */
-export function checksAsTests(command: string): string | null {
+export function checksAsTests(command: string, hasScript: (name: string) => boolean = () => false): string | null {
   const parts = segments(command);
   if (!parts) return null;
   let found = false;
+  const knownTasks = (asked: readonly string[]) => asked.length > 0 && asked.every((t) => CHECK_TASK.test(t) || hasScript(t));
   const out = parts.map(({ text, op }) => {
     const [, head = '', tail = ''] = /^(.*?)((?:\s+2>&1)?)$/.exec(text) ?? [];
     const away = packageSwitch(head);
@@ -246,7 +276,7 @@ export function checksAsTests(command: string): string | null {
       return `${op ? ` ${op} ` : ''}npm test${tail}`;
     }
     const call = scriptCallOf(head);
-    const check = plainWords(head) && (runnerTasks(head)?.plain || (call !== null && call !== 'unknown') || (CHECKERS.test(head) && !REWRITES.test(head)));
+    const check = plainWords(head) && (knownTasks(runnerTasks(head)?.asked ?? []) || (call !== null && call !== 'unknown') || (CHECKERS.test(head) && !REWRITES.test(head)));
     found ||= check;
     return `${op ? ` ${op} ` : ''}${check ? `npm test${tail}` : text}`;
   });

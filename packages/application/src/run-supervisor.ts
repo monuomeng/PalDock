@@ -159,7 +159,7 @@ import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type Proce
 import { HOST_SOURCE } from './stop-service.js';
 import { credentialRead, envNames, holdsCredentials, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
-import { CD_WORD, configSha256, fileState, inPackageDirs, lookAtScripts, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
+import { CD_WORD, configSha256, fileState, inPackageDirs, lookAtScripts, scriptFinder, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -2412,7 +2412,7 @@ export class RunSupervisor {
 
   /** 每一段都认得：看东西、跑测试，或者构建、代码检查。 */
   private looksOrChecks(live: LiveRun, request: RuntimeApprovalRequest): boolean {
-    const checks = checksAsTests(request.command ?? '');
+    const checks = checksAsTests(request.command ?? '', scriptFinder(live.ownDir!));
     return !!(this.looks(live, request) || (checks && this.looks(live, { ...request, command: checks })));
   }
 
@@ -2424,7 +2424,7 @@ export class RunSupervisor {
   /** 命令里有跑测试、构建、代码检查的段。 */
   private runsChecks(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     const command = request.command ?? '';
-    return request.kind === 'command' && (this.runsTests(live, request) || testShape(command) !== null || checksAsTests(command) !== null);
+    return request.kind === 'command' && (this.runsTests(live, request) || testShape(command) !== null || checksAsTests(command, scriptFinder(live.ownDir!)) !== null);
   }
 
   /** 项目目录里现在有别的一轮占着在改（直接在项目目录里改的成员、单人助手）。 */
