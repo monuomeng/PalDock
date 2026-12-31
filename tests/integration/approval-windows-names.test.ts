@@ -48,6 +48,17 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     for (const c of ['cat README.md', 'cat ./README.md', 'ls .']) expect.soft(await from(run, c), c).not.toMatch(/^问你:null/);
   });
 
+  it.each(['开发', '审阅'])('%s：pnpm --filter 名字... 连依赖的包一起看', async (who) => {
+    const run = await start(who);
+    put('packages/pa/package.json', JSON.stringify({ name: 'pa', dependencies: { pb: 'workspace:*' }, scripts: { rel: 'node --test' } }));
+    put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { rel: 'npm publish' } }));
+    for (const c of ['pnpm --filter pa... rel', 'pnpm -F "pa..." rel', 'pnpm --filter=pa... run rel', 'pnpm --filter "{packages/pa}..." rel']) {
+      expect.soft(await from(run, c), c).toMatch(/^问你/);
+      expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
+    }
+    expect.soft(await from(run, 'pnpm --filter pa rel')).not.toMatch(/^问你/);
+  });
+
   it.for(['开发', '审阅'])('%s：.env 和 .ssh 的短文件名和原名判得一样', async (who, ctx) => {
     const run = await start(who);
     put('.env', 'API_KEY=not-a-real-one\n');

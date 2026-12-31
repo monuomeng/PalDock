@@ -32,7 +32,16 @@ describe('Windows 上同一个文件的几种写法', () => {
     expect(powershell(command)).toBe(plain);
   });
 
-  it.each(['cat README.md', 'git show HEAD~1:a.txt', 'git diff HEAD~2', 'cat //server/share/ENV~1', "sed -n '/a/p' x", "sed -n '/c/p' x", 'cmd /c dir', 'echo "a b" > out.txt', 'cat a~1.txt', 'npm test 2>&1 | tail -5', 'ls . .. ./ ../ ../..', 'go test ./...', 'cut -d" " -f1 a', 'cat ./.gitignore'])('不相干的原样：%s', (command) => {
+  it.each(['pnpm --filter pa... rel', 'pnpm -F "pa..." rel', 'pnpm --filter=pa... rel', 'pnpm "--filter=pa..." rel', 'pnpm "--filter" pa^... rel', 'pnpm --filter "{packages/pa}..." rel', 'pnpm --filter {./packages/pa}... rel', 'pnpm --filter-prod pa... rel', 'cat a.txt && pnpm --filter pa... rel', 'pnpm -r --filter pa... --filter "@x/pb..." run rel'])('选包的写法原样：%s', (command) => {
+    expect(posix(command)).toBe(command);
+    expect(powershell(command)).toBe(command);
+  });
+
+  it.each([['grep -e KEY -F .env...', 'grep -e KEY -F .env'], ['pnpm exec grep -e KEY -F conf/.env.', 'pnpm exec grep -e KEY -F conf/.env'], ['cat --filter pa... .env...', 'cat --filter pa .env'], ['pnpm --filter pa... rel; cat -F .env...', 'pnpm --filter pa... rel; cat -F .env']])('写在后面的凭据文件照样去掉：%s', (command, plain) => {
+    expect(posix(command)).toBe(plain);
+  });
+
+  it.each(['cat README.md', 'git show HEAD~1:a.txt', 'git diff HEAD~2', 'cat //server/share/ENV~1', "sed -n '/a/p' x", "sed -n '/c/p' x", 'cmd /c dir', 'echo "a b" > out.txt', 'cat a~1.txt', 'npm test 2>&1 | tail -5', 'ls . .. ./ ../ ../..', 'go test ./...', 'cut -d" " -f1 a', 'cat ./.gitignore', 'cat {./a,./b}/x', 'x --dir=../a', 'x "--dir=./a"', 'make -C./a', 'curl -d @./a x', 'bash -c "cat <./a"'])('不相干的原样：%s', (command) => {
     expect(posix(command)).toBe(command);
   });
 });
