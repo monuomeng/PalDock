@@ -31,7 +31,7 @@ const plainQuotes = (command: string): string[] => [...new Set([UNQUOTED, UNESCA
 const UNQUOTED = /(?<=^|[\s;&|({])(?:[\w./\\-]|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
 const UNESCAPED = /(?<=^|[\s;&|({])(?:[\w./-]|\\(?!["'])|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
 
-const STARTS = new RegExp(String.raw`${AT}(saps|start|Start-Process)(?:\.exe)?(?=\s)`, 'gi');
+const STARTS = new RegExp(String.raw`${AT}(?:\.\s+)?(saps|start|Start-Process)(?:\.exe)?(?=\s)`, 'gi');
 /** Start-Process 换一个身份去跑。start 在 cmd、bash 里是另一条命令，选项不一样，只看点明换身份的。 */
 const startedAsOther = (command: string, shell: CommandShell | undefined): boolean => {
   const text = command.replace(/(["'])(saps|start|Start-Process)\1/gi, '$2').replace(/"(?:[^"\\]|\\.)*"/g, (q) => (/\$\(/.test(q) ? q.replace(/"/g, ' ') : q));

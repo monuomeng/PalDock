@@ -8,13 +8,18 @@ const PLAIN = [
 const OPTION = /^[-–—―]([A-Za-z][^:]*)(?::(.*))?$/s;
 const short = (name: string, full: string) => full.startsWith(name);
 
+/** 去掉引号以后是 -Verb、-Credential（缩写至少两个字母）；带空格的一整个引号词不算。 */
+const QUOTED_NAME = /^["'`]*[-–—―]["'`]*(?:v["'`]*e(?:["'`]*r(?:["'`]*b)?)?|c["'`]*r[a-z"'`]*)["'`]*(?::\S*)?$/i;
+
 /**
  * Start-Process 有没有换一个身份去跑：-Verb 不是 open 的（RunAs、RunAsUser、别的动词）、-Credential。
  * 按允许清单认：strict 时有一个选项不在清单里也算。text 是命令名后面的部分。
  */
 export function startsAsOther(text: string, strict: boolean): boolean {
   const words = argumentsOf(text);
-  return words.some((word, i) => {
+  return words.some((raw, i) => {
+    // 引号套在换身份的名字上、夹在名字里（"-Verb" x、-"Verb" x）：外面是 bash、cmd 时引号会先被剥掉，照样算
+    const word = QUOTED_NAME.test(raw) ? raw.replace(/["'`]/g, '') : raw;
     // 逗号后面的是上一个参数的值
     if (words[i - 1]?.endsWith(',')) return false;
     if (/^@\w/.test(word)) return strict;
