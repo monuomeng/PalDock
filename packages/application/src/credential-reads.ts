@@ -81,7 +81,7 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
     if (names) continue;
     // findstr /s 的 *.* 是「搜哪些文件」，按递归搜索另判
     for (const file of namedFiles(sweeps(text, next) === 'findstr' ? readable(text).replace(/[*?]/g, '') : readable(text), dir, known, ctx, all)) read.add(file);
-    const found = sweepOf(text, next, dir, ctx, all);
+    const found = sweepOf(text, next, parts?.[i]?.piped ?? false, dir, ctx, all);
     if (found) sweep ??= found;
   }
   return read.size > 0 ? { kind: 'read', files: [...read] } : sweep;
@@ -98,7 +98,7 @@ function readable(text: string): string {
   // -e / -Pattern 点明了内容时去掉它的值，否则去掉第一个操作数；-f 的值是文件，留着
   const named = words.findIndex((w) => /^(?:-e|--regexp|-Pattern)$/i.test(w));
   const at = named >= 0 ? named + 1 : words.some((w) => /^(?:--regexp=|\/c:)/i.test(w)) ? -1 : words.findIndex((w) => !/^(?:-|\/[a-z]+$)/i.test(w));
-  return words.filter((w, i) => i !== at && !/^(?:--(?:include|exclude|exclude-dir|glob|regexp)=|\/c:)/i.test(w) && !/^(?:-g|--glob|--include|--exclude|--exclude-dir|-Include|-Exclude|-Filter)$/i.test(words[i - 1] ?? '')).join(' ');
+  return words.filter((w, i) => i !== at && !/^["']?:(?:[!^]|\(exclude\))/.test(w) && !/^(?:--(?:include|exclude|exclude-dir|glob|regexp)=|\/c:)/i.test(w) && !/^(?:-g|--glob|--include|--exclude|--exclude-dir|-Include|-Exclude|-Filter)$/i.test(words[i - 1] ?? '')).join(' ');
 }
 
 /** 一段里写明的、现在存在的敏感文件。 */
@@ -144,62 +144,186 @@ const list = (dir: string): string[] => {
 };
 /** 文件名的通配（带 {a,b}）；不分大小写。 */
 const globRe = (glob: string): RegExp =>
-  new RegExp(`^${glob.replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\{([^}]*)\}/g, (_, a: string) => `(?:${a.split(',').join('|')})`).replace(/\*+/g, '.*').replace(/\?/g, '.')}$`, 'i');
+  new RegExp(`^${glob.replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.').replace(/\{([^}]*)\}/g, (_, a: string) => `(?:${a.split(',').join('|')})`)}$`, 'is');
 
-/** grep、rg 命令里点名排除的文件和目录；值只认普通的名字和通配，别的写法不动。 */
-const EXCLUDES = /(?<=\s)(?:--exclude(?:-dir)?(?:=|\s+)(["']?)[\w.*@+,{}-]+\1|(?:-g|--glob)(?:=|\s+)(["']?)![\w.*@+,{}/-]+\2)(?=\s|$)/g;
+/** grep、rg、git grep 命令里点名排除的文件和目录；值只认普通的名字和通配，别的写法不动。 */
+const EXCLUDES = /(?<=\s)(?:--exclude(?:-dir)?(?:=|\s+)(["']?)[\w.*@+,{}-]+\1|(?:-g|--glob)(?:=|\s+)(["']?)![\w.*@+,{}/-]+\2|(["']):(?:[!^]|\(exclude\))[\w.*@+,{}/-]+\3)(?=[\s;|&)]|$)/g;
 export const withoutExcludes = (command: string): string => (/(?:^|[\s;|&])(?:[ef]?grep|rg)\s/.test(command) ? command.replace(EXCLUDES, '').replace(/ {2,}/g, ' ').trim() : command);
 
-type Tool = 'grep' | 'rg' | 'powershell' | 'find' | 'findstr';
+type Tool = 'grep' | 'rg' | 'git grep' | 'Grep' | 'powershell' | 'find' | 'findstr';
 
-/** 递归把一整个目录的内容翻出来的段（grep -r、rg --hidden、findstr /s、Get-ChildItem -Recurse 接着读、find 接着读）。 */
+/** 把一整个目录的内容翻出来的段（grep -r、rg、git grep、findstr /s、Get-ChildItem -Recurse 接着读、find 接着读）。读得到哪些文件见 reachOf。 */
 function sweeps(text: string, next: string): Tool | null {
   if (/^[ef]?grep\s/.test(text) && /\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--(?:dereference-)?recursive)(?=\s|$)/.test(text)) return 'grep';
-  if (/^rg\s/.test(text) && /\s(?:--hidden|-[a-zA-Z]*uu[a-zA-Z]*|-\.|--unrestricted\s+--unrestricted)(?=\s|$)/.test(text)) return 'rg';
+  if (/^rg\s/.test(text) && !/\s--files(?=\s|$)/.test(text)) return 'rg';
+  if (/^git(?:\s+--no-pager)?\s+grep\s/.test(text)) return 'git grep';
   if (/^findstr\s/i.test(text) && /\s\/[a-z]*s[a-z]*(?=\s|$)/i.test(text)) return 'findstr';
   if (/^(?:Get-ChildItem|gci|dir|ls)\s/i.test(text) && /\s-r(?:ecurse)?(?=\s|$)/i.test(text) && FEEDS.test(next)) return 'powershell';
   if (FIND.test(text) && (FIND_ACTS.test(text) || FEEDS.test(next))) return 'find';
   return null;
 }
 
+/**
+ * 每种工具默认读得到什么（2026-12-31 实测 ripgrep 14、git、Claude Code 2.1.358 的 Grep 工具）：
+ * - grep -r、PowerShell、find、findstr：全读；
+ * - rg：跳过点开头的和被忽略的；--hidden 只放开前一种，--no-ignore、-u 只放开后一种，-uu 两种都放开；
+ * - Grep 工具：点开头的也读，被忽略的跳过；从子目录搜时，上级目录里的忽略规则不管用；
+ * - git grep：只读已跟踪的；--untracked 加上没被忽略的；--no-index、--no-exclude-standard 全读。
+ * rg 和 Grep 工具写明要搜的 glob（-g '*.key'）盖过这两种跳过。
+ */
+interface Reach {
+  hidden: boolean;
+  /** 只读已跟踪的。 */
+  tracked?: true;
+  /** all 全读；skip 跳过被忽略的；own 只认搜的那个目录里面写的忽略规则。 */
+  ignored: 'all' | 'skip' | 'own';
+}
+
+function reachOf(tool: Tool, text: string): Reach {
+  if (tool === 'Grep') return { hidden: true, ignored: 'own' };
+  if (tool === 'git grep') {
+    if (/\s--(?:no-index|no-exclude-standard|recurse-submodules)(?=\s|$)/.test(text)) return { hidden: true, ignored: 'all' };
+    return { hidden: true, ignored: 'skip', ...(/\s--untracked(?=\s|$)/.test(text) ? {} : { tracked: true }) };
+  }
+  if (tool !== 'rg') return { hidden: true, ignored: 'all' };
+  const short = wordsOf(text).filter((w) => /^-[^-]/.test(w)).join(' ');
+  const us = (short.match(/u/g) ?? []).length + (text.match(/\s--unrestricted(?=\s|$)/g) ?? []).length;
+  return { hidden: us > 1 || short.includes('.') || /\s--hidden(?=\s|$)/.test(text), ignored: us > 0 || /\s--no-ignore/.test(text) ? 'all' : 'skip' };
+}
+
+interface Filters {
+  include: RegExp[];
+  exclude: RegExp[];
+  /** rg 和 Grep 工具的 glob，按先后；最后一个对得上的算数，path 是带目录的写法。 */
+  globs: { re: RegExp; no: boolean; path: boolean }[];
+}
+
+/** rg 的一个 glob。方括号：要搜的按「什么都可能」放宽，要排除的当没写。 */
+function rgGlob(raw: string, anyCase = false): Filters['globs'] {
+  const no = raw.startsWith('!');
+  const glob = (no ? raw.slice(1) : raw).replace(/^\*\*\/(?=[^/]*$)/, '').replace(/^\//, './');
+  if (no && glob.includes('[')) return [];
+  const body = glob.replace(/^\.\//, '').replace(/\/$/, '').replace(/\[[^\]]*\]/g, '?').replace(/[.+^$()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\/|\*+|\?/g, (m) => (m === '**/' ? '(?:.*/)?' : m === '?' ? '.' : '.*')).replace(/\{([^}]*)\}/g, (_, a: string) => `(?:${a.split(',').join('|')})`);
+  return [{ re: new RegExp(`^${body}$`, no && !anyCase ? 's' : 'is'), no, path: glob.replace(/\/$/, '').includes('/') }];
+}
+
 /** 命令里的包含、排除条件。 */
-function filtersOf(text: string): { include: RegExp[]; exclude: RegExp[] } {
+function filtersOf(text: string, tool: Tool): Filters {
   const include: RegExp[] = [];
   const exclude: RegExp[] = [];
-  const add = (to: RegExp[], raw: string) => to.push(...unquote(raw).split(/,(?![^{]*\})/).map((g) => globRe(g.replace(/^(?:\*\*?|\.)[\\/]/, '').replace(/[\\/]\*{0,2}$/, ''))));
+  const globs: Filters['globs'] = [];
+  const add = (to: RegExp[], raw: string) => to.push(...unquote(raw).split(/,(?![^{]*\})/).map((g) => globRe(g.replace(/^(?:\*\*?|\.)[\\/]/, '').replace(/[\\/]\*{0,2}$/, '').replace(/\[[^\]]*\]/g, to === include ? '?' : '$&'))));
   const value = String.raw`("[^"]*"|'[^']*'|\S+)`;
-  for (const m of text.matchAll(new RegExp(String.raw`\s(--include|--exclude-dir|--exclude|--glob|--iglob|-g|-Include|-Filter|-Exclude)(?:=|\s+)${value}`, 'gi'))) {
-    const raw = unquote(m[2]!);
-    if (/exclude/i.test(m[1]!)) add(exclude, raw);
-    else if (raw.startsWith('!')) add(exclude, raw.slice(1));
-    else add(include, raw);
-  }
+  if (tool === 'rg') for (const m of text.matchAll(new RegExp(String.raw`\s(?:--(i?)glob(?:=|\s+)|-g\s*)${value}`, 'g'))) globs.push(...rgGlob(unquote(m[2]!), !!m[1]));
+  else for (const m of text.matchAll(new RegExp(String.raw`\s(--include|--exclude-dir|--exclude|-Include|-Filter|-Exclude)(?:=|\s+)${value}`, 'gi'))) add(/exclude/i.test(m[1]!) ? exclude : include, m[2]!);
   for (const m of text.matchAll(new RegExp(String.raw`(\s(?:!|-not))?\s-(?:i?name|path)\s+${value}`, 'g'))) add(m[1] ? exclude : include, m[2]!);
   if (/^findstr\s/i.test(text)) for (const w of wordsOf(text).slice(1)) if (/^\*\.\w+$/.test(w)) add(include, w);
-  return { include, exclude };
+  if (tool === 'git grep') {
+    const at = text.search(/\s--\s/);
+    for (const w of at < 0 ? [] : wordsOf(text.slice(at + 3)).map(unquote)) if (/^[^:/]*\*[^/]*$/.test(w)) add(include, w);
+  }
+  return { include, exclude, globs };
 }
 
-function sweepOf(text: string, next: string, dir: string, ctx: CredentialContext, all: () => Found): CredentialRead | null {
+/** git grep 排除的路径（:!x、:^x、:(exclude)x；前面带 / 的从仓库根算）。只认写全的路径，通配的当没写。 */
+const gitExcluded = (text: string, dir: string, root: string): string[] =>
+  wordsOf(text).map(unquote).flatMap((w) => {
+    const m = /^:(?:[!^]|\(exclude\))(\/?)([^*?[]+)$/.exec(w);
+    return m ? [resolve(m[1] ? root : dir, m[2]!)] : [];
+  });
+
+function sweepOf(text: string, next: string, piped: boolean, dir: string, ctx: CredentialContext, all: () => Found): CredentialRead | null {
   const tool = sweeps(text, next);
   if (!tool) return null;
-  const operands = wordsOf(readable(text)).map(unquote).filter((w) => !w.startsWith('-')).map((w) => resolve(dir, w));
+  // 带通配符的位置看它前面写明的那一截目录
+  const operands = wordsOf(readable(text)).map(unquote).filter((w) => !w.startsWith('-')).map((w) => resolve(dir, w.replace(/[^\\/]*[*?{[].*$/, '')));
   const dirs = operands.filter((p) => statOf(p)?.isDirectory());
-  return swept(dirs.length > 0 ? dirs : [dir], filtersOf(text), tool, ctx, all);
+  // rg 接在管道后面读的是管道；只点名了文件的不翻目录（点名的另外判）
+  if (tool === 'rg' && dirs.length === 0 && (piped || (operands.some((p) => statOf(p)?.isFile()) && !/\s(?:-f|--file|--pre)(?=[\s=])/.test(text)))) return null;
+  const excluded = tool === 'git grep' ? gitExcluded(text, dir, ctx.root) : [];
+  return swept(dirs.length > 0 ? dirs : [dir], filtersOf(text, tool), tool, reachOf(tool, text), ctx, all, excluded, / -- /.test(text));
 }
 
-function swept(dirs: string[], { include, exclude }: { include: RegExp[]; exclude: RegExp[] }, tool: Tool, ctx: CredentialContext, all: () => Found): CredentialRead | null {
-  const { files, complete } = all();
+const git = (cwd: string, args: string[], input?: string): string[] | null => {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 5_000, windowsHide: true, maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'], input: input ?? '' }).split('\0');
+  } catch (e) {
+    // check-ignore 一条都不忽略时退出码是 1，不是出错
+    return (e as { status?: number }).status === 1 ? [] : null;
+  }
+};
+
+/** 这些文件里 git 忽略的（已跟踪的不算）；own 时只认 dir 里面写的规则。不是仓库、问不出来的都算没忽略。 */
+function ignoredIn(dir: string, files: readonly string[], own: boolean): Set<string> {
+  const out = files.length > 0 ? git(dir, ['check-ignore', '-v', '-z', '--stdin'], files.join('\0')) : null;
+  // 规则写在哪个文件是从仓库根算的
+  const top = own ? resolve(dir, git(dir, ['rev-parse', '--show-cdup'])?.[0]?.trim() || '.') : dir;
+  const ignored = new Set<string>();
+  // 四个一组：规则写在哪个文件、第几行、规则、路径；! 开头的是「不忽略」
+  for (let i = 0; out && i + 3 < out.length; i += 4) if (!out[i + 2]!.startsWith('!') && (!own || under(dir, resolve(top, out[i]!)))) ignored.add(resolve(dir, out[i + 3]!));
+  return ignored;
+}
+
+/** 搜索工具自己的忽略文件里写了「不忽略」：git 说忽略的它也可能读。 */
+const reopens = (dir: string): boolean => ['.ignore', '.rgignore'].some((name) => {
+  try {
+    return /^\s*!/m.test(readFileSync(join(dir, name), 'utf8'));
+  } catch {
+    return false;
+  }
+});
+
+/** 工具从 dir 搜起，读得到这些文件里的哪些。 */
+function reached(dir: string, files: string[], reach: Reach, globs: Filters['globs'], root: string): string[] {
+  const picked = (file: string): boolean | undefined => {
+    const parts = relative(dir, file).split(/[\\/]/);
+    const top = relative(root, file).replace(/\\/g, '/');
+    let verdict: boolean | undefined;
+    for (const { re, no, path } of globs) {
+      const heads = parts.map((_, i) => parts.slice(0, i + 1).join('/'));
+      if (no ? (path ? heads : parts).some((p) => re.test(p)) : path ? re.test(heads.at(-1)!) || re.test(top) : re.test(parts.at(-1)!)) verdict = !no;
+    }
+    return verdict ?? (globs.some((g) => !g.no) ? false : undefined);
+  };
+  const open = files.filter((f) => picked(f) === undefined && (reach.hidden || !relative(dir, f).split(/[\\/]/).some((p) => p.startsWith('.'))));
+  let rest = open;
+  if (reach.tracked) {
+    const tracked = open.length > 0 ? git(dir, ['ls-files', '-z', '--', ...open]) : [];
+    rest = tracked === null ? open : tracked.filter(Boolean).map((p) => resolve(dir, p));
+  } else if (reach.ignored !== 'all' && !reopens(root) && !reopens(dir)) {
+    const ignored = ignoredIn(dir, open, reach.ignored === 'own');
+    rest = open.filter((f) => !ignored.has(f));
+  }
+  return [...files.filter((f) => picked(f) === true), ...rest];
+}
+
+function swept(dirs: string[], filters: Filters, tool: Tool, reach: Reach, ctx: CredentialContext, all: () => Found, excluded: string[] = [], dashed = false): CredentialRead | null {
+  const { include, exclude, globs } = filters;
+  let { files, complete } = all();
+  // 没扫完的大项目：只读 git 看得见的那些时，直接问 git
+  if (!complete && reach.ignored !== 'all' && !globs.some((g) => !g.no)) {
+    const listed = git(ctx.root, ['ls-files', '-z', ...(reach.tracked ? [] : ['-co', '--exclude-standard'])]);
+    if (listed) [files, complete] = [[...new Set([...files, ...listed.filter(Boolean).map((p) => resolve(ctx.root, p)).filter(ctx.sensitive)])], true];
+  }
   const wanted = (file: string) => {
     if (include.length > 0 && !include.some((re) => re.test(basename(file)))) return false;
-    return !relative(ctx.root, file).split(/[\\/]/).some((part) => exclude.some((re) => re.test(part)));
+    if (excluded.some((p) => p === file || under(p, file))) return false;
+    // Grep 工具不进 .git
+    const parts = relative(ctx.root, file).split(/[\\/]/);
+    return !(tool === 'Grep' && parts.includes('.git')) && !parts.some((part) => exclude.some((re) => re.test(part)));
   };
-  const hits = files.filter((f) => dirs.some((d) => under(d, f)) && wanted(f));
-  if (hits.length === 0 && (complete || include.length > 0 || exclude.some((re) => re.test('.env')))) return null;
+  const hits = [...new Set(dirs.flatMap((d) => reached(d, files.filter((f) => under(d, f) && wanted(f)), reach, globs, ctx.root)))];
+  if (hits.length === 0 && (complete || include.length > 0 || globs.some((g) => !g.no || g.re.test('.env')) || exclude.some((re) => re.test('.env')))) return null;
   const names = [...new Set(hits.length > 0 ? hits.map((f) => (/[\\/]\.git[\\/]/.test(f) ? '.git' : basename(f))) : ['.env*'])].slice(0, 8);
   const option = (n: string) =>
     tool === 'grep' ? (n === '.git' ? '--exclude-dir=.git' : `--exclude='${n}'`) : tool === 'rg' ? `-g '!${n}'` : tool === 'find' ? (n === '.git' ? "-not -path './.git/*'" : `-not -name '${n}'`) : null;
-  const options = names.map(option);
-  const hint = tool === 'powershell' ? `加上 -Exclude ${names.join(',')}` : tool === 'findstr' ? '把要搜的文件写明（例如 *.ts），或改用 git grep' : `加上 ${options.join(' ')}`;
+  const hint =
+    tool === 'powershell' ? `加上 -Exclude ${names.join(',')}`
+    : tool === 'findstr' ? '把要搜的文件写明（例如 *.ts），或改用 git grep'
+    : tool === 'Grep' ? `在 glob 参数${globs.length > 0 ? '原来的内容后面' : '里'}加上 ${names.map((n) => `!${n}`).join(' ')}`
+    : tool === 'git grep' ? `在最后加上 ${dashed ? '' : '-- '}${hits.slice(0, 8).map((f) => `':!/${relative(ctx.root, f).replace(/\\/g, '/')}'`).join(' ')}`
+    : `加上 ${names.map(option).join(' ')}`;
   return { kind: 'sweep', files: hits, hint };
 }
 
@@ -222,8 +346,9 @@ export function toolRead(request: RuntimeApprovalRequest, ctx: CredentialContext
   if (input.output_mode !== 'content') return null;
   const dirs = paths.filter((p) => statOf(p)?.isDirectory());
   if (dirs.length === 0) return null;
-  const filters = typeof input.glob === 'string' ? filtersOf(` -g "${input.glob}"`) : { include: [], exclude: [] };
-  return swept(dirs, filters, 'rg', ctx, lazy(() => sensitiveFiles(ctx.root, ctx.sensitive)));
+  // 几个 glob 用空格或逗号隔开都行（花括号里的逗号除外）
+  const globs = typeof input.glob === 'string' ? input.glob.split(/\s+|,(?![^{]*\})/).filter(Boolean).flatMap((g) => rgGlob(g)) : [];
+  return swept(dirs, { include: [], exclude: [], globs }, 'Grep', reachOf('Grep', ''), ctx, lazy(() => sensitiveFiles(ctx.root, ctx.sensitive)));
 }
 
 interface Found {
@@ -281,6 +406,7 @@ export function envNames(path: string): string[] {
   }
   const names = new Set<string>();
   let until: string | null = null;
+  let loose = false;
   for (const line of text.split(/\r?\n/)) {
     if (until) {
       if (line.includes(until)) until = null;
@@ -290,7 +416,11 @@ export function envNames(path: string): string[] {
     const value = m?.[2] ?? line;
     if (/-----BEGIN/.test(value) && !/-----END/.test(value)) until = '-----END';
     else if (/^["'`]/.test(value) && !value.slice(1).includes(value[0]!)) until = value[0]!;
-    if (m) names.add(m[1]!);
+    // 值是空的（或只有 =）：可能是没加引号、折成多行的密钥的最后一行，上一行没写 = 的不给，别的也要名字像变量名才给
+    if (m && (!/^=*\s*$/.test(value) || (!loose && m[1]!.length <= 40 && /^(?:[A-Z][A-Z0-9_]*|[a-z][a-z0-9_]*)$/.test(m[1]!)))) names.add(m[1]!);
+    // 还在一段折行的值里：没写 = 的行开始，到空行、注释或有值的变量为止
+    if (/^\s*(?:#|$)/.test(line) || (m && !/^=*\s*$/.test(value))) loose = false;
+    else if (!m) loose = true;
     if (names.size >= 100) break;
   }
   return [...names];
@@ -306,21 +436,23 @@ export const redactRemote = (text: string): string =>
 const REMOTE_LOOK = /(?<![\w./\\-])git(\s+--no-pager)?\s+remote\s+(?:-v|--verbose|get-url\s+[\w.-]+)(?=\s*(?:$|[;|&]|2>&1))/g;
 
 /**
- * 看远端地址的点名写法（git remote -v、--verbose、get-url 名字）由宿主先跑一遍：
+ * 看远端地址的点名写法（git remote -v、--verbose、get-url 名字）由宿主先在它会跑的目录里跑一遍：
  * 去掉凭据前后一字不差，说明没有凭据，返回换成 git remote（只列名字）的命令去走别的规则；有凭据的返回去掉凭据后的结果。
+ * 执行器没报目录时按记下的位置和项目根各跑一遍，项目里别的仓库（子模块、嵌套的仓库）有一份配置带凭据也算有。
  * 别的写法、换了目录或环境变量的、宿主跑不成的返回 null，照旧按读 git 凭据问。
  */
-export function remoteLook(command: string, root: string): { command: string } | { redacted: string } | null {
+export function remoteLook(command: string, root: string, cwd?: string, hint?: string): { command: string } | { redacted: string } | null {
   const plain = command.replace(REMOTE_LOOK, 'git$1 remote');
   if (plain === command || /\bGIT_|\bHOME=|\bexport\b|\$env:|(?:^|[;&|]\s*)(?:cd|pushd|chdir|sl|Set-Location)\s/i.test(command)) return null;
-  let out: string;
-  try {
-    out = execFileSync('git', ['remote', '-v'], { cwd: root, encoding: 'utf8', timeout: 5_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    return null;
+  const outs: string[] = [];
+  for (const dir of new Set(cwd !== undefined ? [cwd] : [hint ?? root, root])) {
+    try {
+      outs.push(execFileSync('git', ['remote', '-v'], { cwd: dir, encoding: 'utf8', timeout: 5_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }));
+    } catch {
+      return null;
+    }
   }
-  const redacted = redactRemote(out);
-  // 执行器可能停在子模块里：项目里任何一份 git 配置带凭据，都不按没有凭据算
-  if (redacted === out && !gitConfigs(join(root, '.git')).some(hasUrlCredentials)) return { command: plain };
-  return { redacted: redacted.trim() };
+  const leaks = outs.find((out) => redactRemote(out) !== out);
+  if (leaks === undefined && (cwd !== undefined || sensitiveFiles(root, () => false).files.length === 0)) return { command: plain };
+  return { redacted: redactRemote(leaks ?? outs[0]!).trim() };
 }

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { credentialRead, envNames, redactRemote, remoteLook, toolRead } from './credential-reads.js';
 import { isSensitiveFor } from './sensitive-path.js';
 
@@ -45,10 +45,10 @@ describe('命令会不会把凭据读进来', () => {
   });
 
   it('递归搜索：会扫到又没排除的算，排除了、限定了文件、目录里没有的不算', () => {
-    for (const c of ['grep -r A .', 'grep -rn "x"', 'grep -R x . | head', 'grep --recursive x conf', 'rg --hidden x', 'rg -uu x .', 'find . -type f | xargs cat', 'find . -type f -exec cat {} +', "grep -rn --exclude='.env' x .", 'cd conf && grep -r x .']) expect(kind(c), c).toBe('sweep');
+    for (const c of ['grep -r A .', 'grep -rn "x"', 'grep -R x . | head', 'grep --recursive x conf', 'rg --hidden x', 'rg -uu x .', 'rg x', "rg --hidden -g '.en[v]' x", "rg --hidden -g '!*' -g '*' x", "grep -rn --include='.{env,txt}' x .", 'find . -type f | xargs cat', 'find . -type f -exec cat {} +', "grep -rn --exclude='.env' x .", 'cd conf && grep -r x .']) expect(kind(c), c).toBe('sweep');
     for (const c of ['Get-ChildItem -Recurse | Select-String x', 'gci . -r | gc']) expect(kind(c, root, 'powershell'), c).toBe('sweep');
     expect(kind('findstr /s /i x *.*', root, 'powershell')).toBe('sweep');
-    for (const c of ['grep -rn x src', "grep -rn --include='*.ts' x .", 'grep -rn --include=*.{ts,tsx} x .', "grep -rn --exclude='.env*' --exclude='*.key' x .", 'grep -rn --exclude-dir=conf --exclude=.env x .', 'rg x', 'git grep x', "rg --hidden -g '*.ts' x", "rg --hidden -g '!.env*' -g '!*.key' x", 'findstr /s x *.ts']) expect(kind(c), c).toBeNull();
+    for (const c of ['grep -rn x src', "grep -rn --include='*.ts' x .", 'grep -rn --include=*.{ts,tsx} x .', "grep -rn --exclude='.env*' --exclude='*.key' x .", 'grep -rn --exclude-dir=conf --exclude=.env x .', 'rg x src', 'cat README.md | rg x', 'rg x README.md', 'rg --files --hidden', "rg --hidden -g '*.ts' x", "rg --hidden -g '!.env*' -g '!*.key' x", 'findstr /s x *.ts']) expect(kind(c), c).toBeNull();
     expect(kind('Get-ChildItem -Recurse -Include *.ts | Select-String x', root, 'powershell')).toBeNull();
   });
 
@@ -101,4 +101,89 @@ describe('给执行器的脱敏结果', () => {
     expect(JSON.stringify(look)).not.toContain('tok');
     rmSync(repo, { recursive: true, force: true });
   });
+});
+
+// 期望来自真的工具（2026-12-31：ripgrep 14.1、git、Claude Code 2.1.358 的 Grep 工具，对着同样的文件跑一遍看读到了谁）
+describe('搜索会不会扫到凭据，和各工具真的读得到的范围一致', () => {
+  let repo: string;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+  const put = (f: string, text = 'KEY=1\n') => (mkdirSync(join(repo, f, '..'), { recursive: true }), writeFileSync(join(repo, f), text));
+  const files = (command: string, cwd = repo) => {
+    const found = credentialRead(command, { cwd, root: repo, shell: 'posix', sensitive });
+    return (found?.files ?? []).map((f) => f.slice(repo.length + 1)).sort();
+  };
+  const grep = (input: object = {}, dir = '') => {
+    const found = toolRead({ nativeRequestId: 'r', kind: 'permissions', summary: '', readPaths: [join(repo, dir)], detail: JSON.stringify({ pattern: 'KEY', output_mode: 'content', ...input }) }, { cwd: repo, root: repo, sensitive });
+    return { files: (found?.files ?? []).map((f) => f.slice(repo.length + 1)).sort(), hint: found?.kind === 'sweep' ? found.hint : '' };
+  };
+  const ALL = ['.env', '.hidden/server.key', 'server.key', 'sub/.env'];
+  beforeEach(() => {
+    repo = mkdtempSync(join(tmpdir(), 'paldock-reach-'));
+    git('init', '-q');
+    for (const f of [...ALL, 'plain.txt', 'sub/a.ts']) put(f);
+  });
+  afterEach(() => rmSync(repo, { recursive: true, force: true }));
+  const ignore = () => put('.gitignore', '.env\nserver.key\n');
+
+  it('被忽略的：rg、git grep、Grep 工具读不到，不拦；grep -r 和放开忽略的写法照旧拦', () => {
+    ignore();
+    for (const c of ['rg KEY', 'rg KEY .', 'rg KEY sub', 'rg --hidden KEY', 'rg -. KEY', 'git grep KEY', 'git grep --untracked KEY', 'rg -n KEY | head']) expect(files(c), c).toEqual([]);
+    expect(files('rg --no-ignore KEY')).toEqual(['server.key']);
+    expect(files('rg -u KEY')).toEqual(['server.key']);
+    for (const c of ['rg -uu KEY', 'rg --hidden --no-ignore KEY .', 'grep -r KEY .', 'git grep --no-index KEY', "rg -g '**/*' KEY", "rg -g '*' KEY"]) expect(files(c), c).toEqual(ALL);
+    // 写明要搜的 glob 盖过忽略规则和点开头
+    expect(files("rg -g '*.key' KEY")).toEqual(['.hidden/server.key', 'server.key']);
+    expect(files("rg -g '.env' KEY")).toEqual(['.env', 'sub/.env']);
+    expect(files("rg -g 'sub/**' KEY")).toEqual(['sub/.env']);
+    expect(files("rg -g '*.ts' KEY")).toEqual([]);
+    // 搜索工具自己的忽略文件里写了「不忽略」：说不准，按会读算
+    put('.rgignore', '!server.key\n');
+    expect(files('rg KEY')).toEqual(['server.key']);
+  });
+
+  it('没忽略的：rg 只跳过点开头的，git grep 只看已跟踪的', () => {
+    expect(files('rg KEY')).toEqual(['server.key']);
+    expect(files('rg --hidden KEY')).toEqual(ALL);
+    expect(files('git grep KEY')).toEqual([]);
+    expect(files('git grep --untracked KEY')).toEqual(ALL);
+    git('add', '-f', '.env');
+    expect(files('git grep KEY')).toEqual(['.env']);
+    expect(files("git grep KEY -- '*.ts'")).toEqual([]);
+    expect(files('git grep KEY sub')).toEqual([]);
+  });
+
+  it('Grep 工具：点开头的也读；从子目录搜时上级的忽略规则不管用；照说明改 glob 就放过', () => {
+    expect(grep().files).toEqual(ALL);
+    expect(grep({ glob: '*.txt' }).files).toEqual([]);
+    for (const glob of [undefined, '*.{txt,key}']) {
+      const { hint } = grep(glob ? { glob } : {});
+      const add = /加上 (.+)$/.exec(hint)![1]!;
+      expect(grep({ glob: glob ? `${glob} ${add}` : add }).files, hint).toEqual([]);
+    }
+    // 排除写在前面、后面又写了要搜的：后面的算数
+    expect(grep({ glob: '!.env *' }).files).toEqual(ALL);
+    ignore();
+    expect(grep().files).toEqual([]);
+    expect(grep({ glob: '!*.txt' }).files).toEqual([]);
+    expect(grep({ glob: '*.{txt,key}' }).files).toEqual(['.hidden/server.key', 'server.key']);
+    expect(grep({}, 'sub').files).toEqual(['sub/.env']);
+    put('sub/.gitignore', '.env\n');
+    expect(grep({}, 'sub').files).toEqual([]);
+    expect(grep({ output_mode: 'files_with_matches' }, 'sub').files).toEqual([]);
+  });
+
+  it('照说明加上排除项再来就放过（命令行）', () => {
+    git('add', '-f', '.');
+    for (const c of ['git grep KEY', 'git grep KEY -- .', 'rg --hidden KEY', 'grep -r KEY .', "rg -g '*.key' KEY"]) {
+      const found = credentialRead(c, { cwd: repo, root: repo, shell: 'posix', sensitive });
+      const add = /加上 (.+)$/.exec(found?.kind === 'sweep' ? found.hint : '')![1]!;
+      expect(files(`${c} ${add}`), `${c} ${add}`).toEqual([]);
+    }
+  });
+});
+
+it('变量名：没加引号折成多行的密钥，哪一行都不说出去', () => {
+  const file = join(root, 'keys.env');
+  writeFileSync(file, ['A_KEY=QUJDREVGR0hJSktM', 'TU5PUFFSU1RVVldY', 'WVoxMjM0NTY3ODk=', 'zmfrzxlubw==', 'Mixed=', 'URL=x', 'EMPTY=', 'lower='].join('\n'));
+  expect(envNames(file)).toEqual(['A_KEY', 'URL', 'EMPTY', 'lower']);
 });
