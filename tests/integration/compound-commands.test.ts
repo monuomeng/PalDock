@@ -14,6 +14,9 @@ const setup = (dir: string) => {
   // 项目外的一个目录，里面有普通文件也有凭据
   mkdirSync(join(dir, '..', 'mixed'), { recursive: true });
   for (const f of ['notes.txt', '.env', 'id_rsa']) writeFileSync(join(dir, '..', 'mixed', f), 'X=1\n');
+  // 项目外只有普通文件的目录
+  mkdirSync(join(dir, '..', 'plain'), { recursive: true });
+  writeFileSync(join(dir, '..', 'plain', 'hosts'), 'x\n');
 };
 async function round(who: string): Promise<{ h: Harness; run: FakeRun; cwd: string }> {
   const h = await harness('current');
@@ -62,7 +65,9 @@ describe('组合命令按段判', () => {
       // 执行器说清了目录就不用交
       if (who === '审阅') for (const c of UNSURE) expect.soft(await h.handling(run, command(c, join(cwd, 'sub'))), c).toMatch(/^放行/);
       // 项目外不敏感的文件：通配符展开的、先 cd 过去的，和写全路径一样交代批
-      for (const c of [...forms.map((d) => `cd ${d} && cat /etc/host*`), 'cd /etc && cat hosts', 'rg x ../other', 'find / -name x']) expect.soft(await h.handling(run, command(c, cwd)), c).toBe('交协调助手:read_outside');
+      // /etc 只在别的平台上有；自己建的那个目录三个平台都验
+      const plain = join(cwd, '..', 'plain').replaceAll('\\', '/');
+      for (const c of [...[plain, ...(process.platform === 'win32' ? [] : ['/etc'])].flatMap((at) => [...forms.map((d) => `cd ${d} && cat ${at}/host*`), `cd ${at} && cat hosts`]), 'rg x ../other', 'find / -name x']) expect.soft(await h.handling(run, command(c, cwd)), c).toBe('交协调助手:read_outside');
       // 更新快照会写文件：不直接放行，代批
       expect.soft(await h.handling(run, command('npm test -- -u | tail -3', cwd))).toBe('交协调助手:run_commands');
       for (const c of forms.flatMap((d) => NEVER(d, join(cwd, '..', 'mixed').replaceAll('\\', '/')))) expect.soft(await h.handling(run, command(c, cwd)), c).toMatch(/^(?:问你|拒绝)/);
