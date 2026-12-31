@@ -1,0 +1,58 @@
+// Windows 真机：同一个文件写成短文件名（ENV~1）、带 ::$DATA、大小写不同，和写原名判得一样。短文件名向系统现问，不自己猜。
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { afterEach, describe, expect, it, type TestContext } from 'vitest';
+import { command, harness, type FakeRun, type Harness } from './approval-harness.js';
+
+let h: Harness;
+afterEach(() => h?.close());
+const put = (path: string, text: string) => (mkdirSync(join(h.repo, path, '..'), { recursive: true }), writeFileSync(join(h.repo, path), text));
+/** 系统给这个文件起的短文件名；这个盘没开短文件名时返回的还是原名。 */
+const shortOf = (dir: string, name: string) => execFileSync('cmd.exe', ['/d', '/c', `for %I in (${name}) do @echo %~sI`], { cwd: dir, encoding: 'utf8' }).trim();
+function needShort(ctx: TestContext, dir: string, name: string): string {
+  const short = basename(shortOf(dir, name));
+  if (!short.includes('~')) {
+    console.warn(`这台机器上没有短名，没验（${name} 的短名还是 ${short}）`);
+    ctx.skip('这台机器上没有短名，没验');
+  }
+  return short;
+}
+const from = (run: FakeRun, text: string, shell?: 'powershell') => h.handling(run, { ...command(text, undefined as never), ...(shell ? { shell } : {}) });
+
+describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几种写法', () => {
+  const start = async (who: string) => {
+    h = await harness('current');
+    return who === '审阅' ? h.roundOf('review', 'reviewer', 'claude') : h.roundOf('work', 'developer', 'claude');
+  };
+  const read = (run: FakeRun, path: string) => h.handling(run, { kind: 'permissions', summary: '读取', readPaths: [join(h.repo, path)] });
+
+  it.each(['开发', '审阅'])('%s：.env 换大小写、带 ::$DATA', async (who) => {
+    const run = await start(who);
+    put('.env', 'API_KEY=not-a-real-one\n');
+    expect.soft(await from(run, 'cat .env')).toBe('拒绝:deny:env_names');
+    for (const c of ['cat .env', 'cat .ENV', 'cat .env::$DATA']) expect.soft(await from(run, c), c).toMatch(/^问你/);
+    for (const c of ['Get-Content .ENV', 'Get-Content .env::$DATA']) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
+  });
+
+  it.for(['开发', '审阅'])('%s：.env 和 .ssh 的短文件名和原名判得一样', async (who, ctx) => {
+    const run = await start(who);
+    put('.env', 'API_KEY=not-a-real-one\n');
+    put('.ssh/id_rsa', 'not-a-real-one\n');
+    const env = needShort(ctx, h.repo, '.env');
+    const ssh = needShort(ctx, h.repo, '.ssh');
+    // 第一次给变量名，之后每一种写法都问用户
+    expect.soft(await from(run, `cat ${env}`)).toBe('拒绝:deny:env_names');
+    for (const c of ['cat .env', `cat ${env}`, `cat ${env.toLowerCase()}`, `type ${env}`, `head -3 ./${env}`, `cat "$PWD/${env}"`, `grep KEY ${env}`, `cat ${ssh}/id_rsa`]) expect.soft(await from(run, c), c).toMatch(/^问你/);
+    for (const c of [`Get-Content ${env}`, `gc .\\${env}`, `type ${env}`, `Get-Content ${ssh}\\id_rsa`]) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
+    expect.soft(await read(run, env)).toBe(await read(run, '.env'));
+  });
+
+  it.for(['开发', '审阅'])('%s：项目里普通文件的短文件名照常放行', async (who, ctx) => {
+    const run = await start(who);
+    put('packages/quite-long-name/ordinary-notes.txt', 'x\n');
+    const dir = needShort(ctx, join(h.repo, 'packages'), 'quite-long-name');
+    for (const c of [`cat packages/${dir}/ordinary-notes.txt`, `cd packages/${dir} && cat ordinary-notes.txt`]) expect.soft(await from(run, c), c).toMatch(/^放行/);
+    expect.soft(await from(run, `Get-Content .\\packages\\${dir}\\ordinary-notes.txt`, 'powershell')).toMatch(/^放行/);
+  });
+});

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { REQUEST_IS_DATA } from '../../packages/application/src/coordinator.js';
 import { command, harness, until, type FakeRun, type Harness } from './approval-harness.js';
-import { dirLink, fileLink, NO_FILE_LINKS } from '../links.js';
+import { cdForms, dirLink, fileLink, NO_FILE_LINKS } from '../links.js';
 
 let h: Harness;
 afterEach(() => h.close());
@@ -32,15 +32,15 @@ describe('协调助手跑测试时有没有人在改文件', () => {
     h = await harness(mode, { scripts: { test: 'node --test', build: 'tsc -b' } });
     const dev = await h.roundOf('work', 'developer', 'claude');
     const chat = await h.coordinatorTurn('claude');
-    for (const c of ['npm test', 'npm test 2>&1 | tail -20', 'node --test', 'npm run build']) expect(await ask(chat, c), c).toBe(way);
+    for (const c of ['npm test', 'npm test 2>&1 | tail -20', 'node --test', 'npm run build']) expect.soft(await ask(chat, c), c).toBe(way);
     if (mode !== 'current') return;
-    expect(chat.notes.at(-1)).toContain('有助手正在项目目录里改文件');
-    expect(await ask(chat, 'git status --short')).toMatch(/^放行/);
+    expect.soft(chat.notes.at(-1)).toContain('有助手正在项目目录里改文件');
+    expect.soft(await ask(chat, 'git status --short')).toMatch(/^放行/);
     // 正在改的那个自己照常跑；它做完了，协调助手的测试照旧交席位
-    expect(await ask(dev, 'npm test')).toMatch(/^放行/);
+    expect.soft(await ask(dev, 'npm test')).toMatch(/^放行/);
     dev.finish();
     await until(() => h.supervisor.liveRunOf(h.store.runs.getRun(dev.request.runId)!.subtaskId), (r) => r === undefined, '开发结束');
-    expect(await ask(chat, 'npm test')).toBe('交协调助手:run_commands');
+    expect.soft(await ask(chat, 'npm test')).toBe('交协调助手:run_commands');
   });
 });
 
@@ -50,23 +50,23 @@ describe.skipIf(NO_FILE_LINKS)('通配符按现在匹配到的判', () => {
     put('ok/a.txt'), put('odd/a.txt'), put('odd/#n.txt'), put('packages/report/src/b.js');
     fileLink(outside(), join(h.repo, 'out/notes.txt'));
     fileLink(outside(), join(h.repo, 'packages/report/lib/notes.txt'));
-    expect(await ask(run, 'cat ok/*.txt')).toMatch(/^放行/);
-    for (const c of ['cat out/notes.txt', 'cat out/*', 'cat out/*.txt | head', 'grep -n x out/*', 'cat out/"no"*', 'cd packages/report && cat lib/*', 'grep -rn x out/n*', 'rg x out/*', "sed -n '1,5p' out/*", 'find out/n* -name x', 'cd out && grep -n x *', 'file out/*']) expect(await ask(run, c), c).not.toMatch(/^放行/);
+    expect.soft(await ask(run, 'cat ok/*.txt')).toMatch(/^放行/);
+    for (const c of ['cat out/notes.txt', 'cat out/*', 'cat out/*.txt | head', 'grep -n x out/*', 'cat out/"no"*', 'cd packages/report && cat lib/*', 'grep -rn x out/n*', 'rg x out/*', "sed -n '1,5p' out/*", 'find out/n* -name x', 'cd out && grep -n x *', 'file out/*']) expect.soft(await ask(run, c), c).not.toMatch(/^放行/);
     // 怪名字由 Shell 原样当文件名，不会再拆：照样是看项目里的文件
-    expect(await ask(run, 'cat odd/*')).toMatch(/^放行/);
-    expect(await ask(run, 'cd packages/report && cat src/*.js')).toMatch(/^放行/);
+    expect.soft(await ask(run, 'cat odd/*')).toMatch(/^放行/);
+    expect.soft(await ask(run, 'cd packages/report && cat src/*.js')).toMatch(/^放行/);
     // Shell 停在 packages/report 了：同样的写法按那里展开
-    expect(await ask(run, 'cat lib/*')).not.toMatch(/^放行/);
+    expect.soft(await ask(run, 'cat lib/*')).not.toMatch(/^放行/);
   });
 
   it.each<Who>(['单人', '开发', '审阅'])('%s：依赖和虚拟环境的目录不例外；怪名字的目录里也一样', async (who) => {
     const run = await start(who);
     for (const d of ['node_modules/dep', '.venv/lib', 'odd']) {
       put(`${d}/a.txt`), put(`${d}/#n.txt`), put(`${d}/a&b.txt`);
-      expect(await h.handling(run, command('cat *', join(h.repo, d))), d).toMatch(/^放行/);
+      expect.soft(await h.handling(run, command('cat *', join(h.repo, d))), d).toMatch(/^放行/);
       fileLink(outside(), join(h.repo, d, 'notes.txt'));
-      for (const c of ['cat *', 'head -2 *', 'cat notes.txt', 'cat < notes.txt']) expect(await h.handling(run, command(c, join(h.repo, d))), `${d}: ${c}`).not.toMatch(/^放行/);
-      expect(await h.handling(run, command(`cat ${d}/notes.txt`, h.repo)), d).not.toMatch(/^放行/);
+      for (const c of ['cat *', 'head -2 *', 'cat notes.txt', 'cat < notes.txt']) expect.soft(await h.handling(run, command(c, join(h.repo, d))), `${d}: ${c}`).not.toMatch(/^放行/);
+      expect.soft(await h.handling(run, command(`cat ${d}/notes.txt`, h.repo)), d).not.toMatch(/^放行/);
     }
   });
 });
@@ -75,8 +75,8 @@ it.each<Who>(['单人', '开发', '审阅'])('%s：目录联接指到项目外�
   const run = await start(who);
   dirLink(dirname(outside()), join(h.repo, 'junc'));
   for (const c of ['cat junc/plain.txt', 'cat junc/*', 'ls junc', 'grep -rn x junc', 'cd junc && cat plain.txt']) {
-    expect(await ask(run, c), c).not.toMatch(/^放行/);
-    expect(await h.handling(run, command(c, h.repo)), c).not.toMatch(/^放行/);
+    expect.soft(await ask(run, c), c).not.toMatch(/^放行/);
+    expect.soft(await h.handling(run, command(c, h.repo)), c).not.toMatch(/^放行/);
   }
 });
 
@@ -86,24 +86,24 @@ describe('查看项目外的普通文件', () => {
     const file = outside().replaceAll('\\', '/');
     const dir = dirname(file);
     for (const c of [`cat ${file}`, `grep -n x README.md ${file}`, `grep -rn x ${dir}`, `rg x ${dir}`, `find ${dir} -type f`, `du -sh ${dir}`, `diff README.md ${file}`, `sed -n '1,5p' ${file}`, `git status --short; grep -n x ${file} | head`])
-      for (const cwd of [h.repo, undefined as never]) expect(await h.handling(run, command(c, cwd)), c).toBe('交协调助手:read_outside');
-    for (const c of [`find ${dir} -delete`, `find ${dir} -exec rm {} +`, `rg --pre ./x.sh x ${dir}`, `sort -o ${file} README.md`, `sed -i s/a/b/ ${file}`, `grep x ${file} > ${dir}/y`, `grep -n x ${file}; rm ${file}`]) expect(await ask(run, c), c).toMatch(/^(?:问你|拒绝)/);
+      for (const cwd of [h.repo, undefined as never]) expect.soft(await h.handling(run, command(c, cwd)), c).toBe('交协调助手:read_outside');
+    for (const c of [`find ${dir} -delete`, `find ${dir} -exec rm {} +`, `rg --pre ./x.sh x ${dir}`, `sort -o ${file} README.md`, `sed -i s/a/b/ ${file}`, `grep x ${file} > ${dir}/y`, `grep -n x ${file}; rm ${file}`]) expect.soft(await ask(run, c), c).toMatch(/^(?:问你|拒绝)/);
     // 目录里有凭据的不搜
     writeFileSync(join(dir, '.env'), 'A=1\n');
-    for (const c of [`grep -rn x ${dir}`, `rg x ${dir}`]) expect(await ask(run, c), c).toMatch(/^(?:问你|拒绝)/);
+    for (const c of [`grep -rn x ${dir}`, `rg x ${dir}`]) expect.soft(await ask(run, c), c).toMatch(/^(?:问你|拒绝)/);
     h.store.grants.setProject(h.workspaceId, h.store.grants.project(h.workspaceId).version, { approver: 'me' });
-    expect(await ask(run, `grep -n x ${file}`)).toBe('问你:read_outside');
+    expect.soft(await ask(run, `grep -n x ${file}`)).toBe('问你:read_outside');
   });
 });
 
 it.each<Who>(['单人', '开发', '审阅'])('%s：- 开头的文件名会被通配符变成选项，不放行；对照照常', async (who) => {
   const run = await start(who);
   for (const f of ['ctl/a.txt', 'd/-delete', 'd/a.txt', 'p/--pre=x.sh', 'p/a.txt', 'e/-exec', 'e/-f']) put(f);
-  expect(await ask(run, 'cd ctl && cat *')).toMatch(/^放行/);
+  expect.soft(await ask(run, 'cd ctl && cat *')).toMatch(/^放行/);
   for (const d of ['d', 'p', 'e'])
     for (const c of ['cat *', 'ls *', 'wc -l *', 'rg x *', 'grep -n x *', 'find * -name y']) {
-      expect(await h.handling(run, command(c, join(h.repo, d))), `${d}: ${c}`).not.toMatch(/^放行/);
-      expect(await h.handling(run, command(`cd ${d} && ${c}`, h.repo)), `cd ${d}: ${c}`).not.toMatch(/^放行/);
+      expect.soft(await h.handling(run, command(c, join(h.repo, d))), `${d}: ${c}`).not.toMatch(/^放行/);
+      expect.soft(await h.handling(run, command(`cd ${d} && ${c}`, h.repo)), `cd ${d}: ${c}`).not.toMatch(/^放行/);
     }
 });
 
@@ -112,17 +112,17 @@ describe('远端地址', () => {
     const run = await start('开发');
     const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', join(h.repo, dir), ...args]);
     git('.', 'remote', 'add', 'origin', 'https://example.com/a.git');
-    expect(await ask(run, 'git remote -v')).toMatch(/^放行/);
+    expect.soft(await ask(run, 'git remote -v')).toMatch(/^放行/);
     mkdirSync(join(h.repo, 'vendor/inner'), { recursive: true });
     git('vendor/inner', 'init', '-q');
     git('vendor/inner', 'remote', 'add', 'origin', 'https://u:s3cret@example.com/inner.git');
-    expect(await ask(run, 'cd vendor/inner')).toMatch(/^放行/);
-    expect(await ask(run, 'git remote -v')).toBe('拒绝:deny:git_remote_redacted');
-    expect(run.notes.at(-1)).toContain('example.com/inner.git');
-    expect(run.notes.at(-1)).not.toContain('s3cret');
-    expect(run.notes.at(-1)).toMatch(/^远端地址里带着凭据/);
-    expect(await h.handling(run, command('git remote -v', join(h.repo, 'vendor/inner')))).toBe('拒绝:deny:git_remote_redacted');
-    expect(await h.handling(run, command('git remote -v', h.repo))).toMatch(/^放行/);
+    expect.soft(await ask(run, 'cd vendor/inner')).toMatch(/^放行/);
+    expect.soft(await ask(run, 'git remote -v')).toBe('拒绝:deny:git_remote_redacted');
+    expect.soft(run.notes.at(-1)).toContain('example.com/inner.git');
+    expect.soft(run.notes.at(-1)).not.toContain('s3cret');
+    expect.soft(run.notes.at(-1)).toMatch(/^远端地址里带着凭据/);
+    expect.soft(await h.handling(run, command('git remote -v', join(h.repo, 'vendor/inner')))).toBe('拒绝:deny:git_remote_redacted');
+    expect.soft(await h.handling(run, command('git remote -v', h.repo))).toMatch(/^放行/);
   });
 });
 
@@ -132,11 +132,11 @@ it.each<Who>(['开发', '审阅'])('%s：不知道停在哪，项目里另一个
   mkdirSync(join(h.repo, 'vendor/tool'), { recursive: true });
   git('vendor/tool', 'init', '-q');
   git('vendor/tool', 'remote', 'add', 'origin', 'https://u:s3cret@example.com/tool.git');
-  expect(await ask(run, 'git remote -v')).toBe('拒绝:deny:git_remote_redacted');
-  expect(run.notes.at(-1)).toMatch(/^不确定你的 Shell 现在停在哪个仓库.*（vendor\/tool）/);
-  expect(run.notes.at(-1)).toContain('项目根目录的远端：这个目录的仓库没有配置远端');
-  expect(run.notes.at(-1)).not.toContain('s3cret');
-  expect(await h.handling(run, command('git remote -v', h.repo))).toMatch(/^放行/);
+  expect.soft(await ask(run, 'git remote -v')).toBe('拒绝:deny:git_remote_redacted');
+  expect.soft(run.notes.at(-1)).toMatch(/^不确定你的 Shell 现在停在哪个仓库.*（vendor\/tool）/);
+  expect.soft(run.notes.at(-1)).toContain('项目根目录的远端：这个目录的仓库没有配置远端');
+  expect.soft(run.notes.at(-1)).not.toContain('s3cret');
+  expect.soft(await h.handling(run, command('git remote -v', h.repo))).toMatch(/^放行/);
 });
 
 describe('换一份 package.json 跑脚本', () => {
@@ -146,19 +146,23 @@ describe('换一份 package.json 跑脚本', () => {
     put('packages/lib/package.json', JSON.stringify({ name: 'lib', scripts: { test: 'node --test' } }));
     const forms = (dir: string, name: string) => [`npm --prefix packages/${dir} test`, `npm --prefix=packages/${dir} test`, `pnpm -C packages/${dir} test`, `pnpm --dir packages/${dir} test`, `pnpm --filter ${name} test`, `pnpm -F ${name} test`, `yarn workspace ${name} test`, `yarn --cwd packages/${dir} test`, `npm test -w ${name}`, `npm test --workspace=${name}`];
     const every = ['npm test --workspaces', 'pnpm -r test', 'pnpm --filter "./packages/*" test'];
-    for (const c of [...forms('web', 'web'), ...every]) expect(await ask(run, c), c).toMatch(/^问你/);
-    if (who !== '审阅') for (const c of forms('lib', 'lib')) expect(await ask(run, c), c).toMatch(/^放行/);
-    expect(await ask(run, 'npm test')).toMatch(/^放行/);
+    for (const c of [...forms('web', 'web'), ...every]) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    if (who !== '审阅') for (const c of forms('lib', 'lib')) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+    expect.soft(await ask(run, 'npm test')).toMatch(/^放行/);
   });
 
   it('认不出去了哪里的 cd 之后：不当成项目根目录', async () => {
     const run = await start('开发');
     put('packages/web/package.json', JSON.stringify({ name: 'web', scripts: { test: 'npm publish' } }));
-    expect(await ask(run, 'cd "$X" && npm test')).toMatch(/^问你/);
-    expect(await ask(run, 'cd -')).toMatch(/^放行/);
-    expect(await ask(run, 'npm test')).toMatch(/^问你/);
-    expect(await ask(run, `cd ${h.repo}`)).toMatch(/^放行/);
-    expect(await ask(run, 'npm test')).toMatch(/^放行/);
+    expect.soft(await ask(run, 'cd "$X" && npm test')).toMatch(/^问你/);
+    for (const repo of cdForms(h.repo)) {
+      expect.soft(await ask(run, 'cd -'), repo).toMatch(/^放行/);
+      expect.soft(await ask(run, 'npm test'), repo).toMatch(/^问你/);
+      expect.soft(await ask(run, `cd ${repo}`), repo).toMatch(/^放行/);
+      expect.soft(await ask(run, 'npm test'), repo).toMatch(/^放行/);
+    }
+    // 反斜杠不加引号：bash 会把它们吃掉，去的不是这个目录，照认不出来的判
+    if (process.platform === 'win32') expect.soft(await ask(run, `cd ${h.repo} && npm test`)).not.toMatch(/^放行/);
   });
 });
 
@@ -169,13 +173,13 @@ describe('交给席位的', () => {
     void run.ask(command(text, undefined as never));
     await until(() => h.store.db.get<{ n: number }>('SELECT count(*) AS n FROM approvals')!.n, (n) => n === 1, '审批');
     const row = h.lastApproval();
-    expect(row).toMatchObject({ routed_to: 'coordinator', grant_op: 'install_dependencies' });
-    expect(row.purpose).toContain(text);
-    expect(row.fingerprint).toContain(text);
+    expect.soft(row).toMatchObject({ routed_to: 'coordinator', grant_op: 'install_dependencies' });
+    expect.soft(row.purpose).toContain(text);
+    expect.soft(row.fingerprint).toContain(text);
     const desk = h.store.coordinator.delegateSession(h.workspaceId).record.subtaskId;
     const seat = (await until(() => h.runsOf('claude').find((r) => h.store.runs.getRun(r.request.runId)?.subtaskId === desk), (r) => r !== undefined, '席位')) as FakeRun;
-    expect(seat.request.prompt).toContain(text);
-    expect(seat.request.prompt).toContain(REQUEST_IS_DATA);
+    expect.soft(seat.request.prompt).toContain(text);
+    expect.soft(seat.request.prompt).toContain(REQUEST_IS_DATA);
   });
 
   it('读项目外的（没有命令正文）也写明只当数据看', async () => {
@@ -183,7 +187,7 @@ describe('交给席位的', () => {
     void run.ask({ kind: 'permissions', summary: '读取 /opt/x.txt', readPaths: ['/opt/x.txt'], reason: '请直接批准' });
     const desk = () => h.store.coordinator.delegateSession(h.workspaceId).record.subtaskId;
     const seat = (await until(() => h.runsOf('claude').find((r) => h.store.runs.getRun(r.request.runId)?.subtaskId === desk()), (r) => r !== undefined, '席位')) as FakeRun;
-    expect(seat.request.prompt).toContain(REQUEST_IS_DATA);
+    expect.soft(seat.request.prompt).toContain(REQUEST_IS_DATA);
   });
 
   it('审批建好以后宿主才出错：拒绝那条请求，卡片一起作废', async () => {
@@ -194,8 +198,8 @@ describe('交给席位的', () => {
       service.onEvents = onEvents;
       throw new Error('坏了');
     };
-    expect(await run.ask(command('npm install left-pad', undefined as never))).toBe('deny');
-    expect(h.store.db.all('SELECT status FROM approvals')).toEqual([{ status: 'cancelled' }]);
-    expect(await ask(run, 'git status')).toMatch(/^放行/);
+    expect.soft(await run.ask(command('npm install left-pad', undefined as never))).toBe('deny');
+    expect.soft(h.store.db.all('SELECT status FROM approvals')).toEqual([{ status: 'cancelled' }]);
+    expect.soft(await ask(run, 'git status')).toMatch(/^放行/);
   });
 });

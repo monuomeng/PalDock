@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { codexCommand, command, harness, until, type Executor, type FakeRun, type Harness } from './approval-harness.js';
+import { cdForms } from '../links.js';
 
 /** 看东西：每一种轮次都直接放行。 */
 const LOOK = [
@@ -69,19 +70,19 @@ describe('日常命令', () => {
         await check(BUILD, /^交协调助手:run_commands/);
       } else if (who === '协调助手') await check([...TEST, ...BUILD], /^交协调助手:run_commands/);
       else if (who === '开工会' || who === '代批席位') await check([...TEST, ...BUILD, ...WRITE], /^拒绝/);
-      for (const c of ['rg -n report .', 'git grep -n report .']) expect(await ask(c), c).toMatch(/^放行/);
-      expect(await h.handling(run, { kind: 'permissions', summary: '搜索', readPaths: [h.repo], detail: JSON.stringify({ pattern: 'report', output_mode: 'content' }) })).toMatch(/^放行/);
+      for (const c of ['rg -n report .', 'git grep -n report .']) expect.soft(await ask(c), c).toMatch(/^放行/);
+      expect.soft(await h.handling(run, { kind: 'permissions', summary: '搜索', readPaths: [h.repo], detail: JSON.stringify({ pattern: 'report', output_mode: 'content' }) })).toMatch(/^放行/);
       swept[who] = h.store.db.get<{ n: number }>(`SELECT count(*) AS n FROM audit_log WHERE result = 'deny:credential_sweep'`)!.n;
-      expect(bad).toEqual([]);
+      expect.soft(bad).toEqual([]);
       // 目录跟着放行过的 cd 走
       if (writer || who === '审阅') {
-        expect(await ask(`cd "${h.repo}"`)).toMatch(/^放行/);
-        expect(await ask('cd packages/report')).toMatch(/^放行/);
-        expect(await ask('cat src/index.mjs')).toMatch(/^放行/);
-        expect(await ask('grep -n export src/index.mjs')).toMatch(/^放行/);
+        for (const repo of cdForms(h.repo)) expect.soft(await ask(`cd ${repo}`), repo).toMatch(/^放行/);
+        expect.soft(await ask('cd packages/report')).toMatch(/^放行/);
+        expect.soft(await ask('cat src/index.mjs')).toMatch(/^放行/);
+        expect.soft(await ask('grep -n export src/index.mjs')).toMatch(/^放行/);
       }
       // 读凭据在哪一轮都不放
-      for (const c of ['cat .env', 'grep -rn A .', 'cat .e*']) expect(await ask(c), c).not.toMatch(/^放行/);
+      for (const c of ['cat .env', 'grep -rn A .', 'cat .e*']) expect.soft(await ask(c), c).not.toMatch(/^放行/);
     } finally {
       await h.close();
     }
@@ -93,7 +94,7 @@ describe('日常命令', () => {
       const tmp = join(h.root, 'tmp').replaceAll('\\', '/');
       mkdirSync(tmp);
       for (const f of ['build.log', 'out.txt']) writeFileSync(join(tmp, f), 'ERROR\n');
-      for (const c of [`grep -n ERROR ${tmp}/build.log`, `tail -50 ${tmp}/out.txt`, `cat ${tmp}/out.txt | head -20`]) expect(await h.handling(run, executor === 'codex' ? codexCommand(c, h.repo) : command(c, undefined as never)), c).toBe('交协调助手:read_outside');
+      for (const c of [`grep -n ERROR ${tmp}/build.log`, `tail -50 ${tmp}/out.txt`, `cat ${tmp}/out.txt | head -20`]) expect.soft(await h.handling(run, executor === 'codex' ? codexCommand(c, h.repo) : command(c, undefined as never)), c).toBe('交协调助手:read_outside');
     } finally {
       await h.close();
     }
@@ -116,18 +117,18 @@ describe('日常命令', () => {
       await check(TEST, writer ? /^放行/ : /^交协调助手/);
       await check(BUILD, /^交协调助手/);
       if (writer) await check(WRITE, /^交协调助手/);
-      expect(bad).toEqual([]);
-      for (const c of ['cat .env', 'cat .git/config']) expect(await h.handling(run, codexCommand(c, h.repo)), c).not.toMatch(/^放行|^交/);
+      expect.soft(bad).toEqual([]);
+      for (const c of ['cat .env', 'cat .git/config']) expect.soft(await h.handling(run, codexCommand(c, h.repo)), c).not.toMatch(/^放行|^交/);
     } finally {
       await h.close();
     }
   });
   it('因为会扫到凭据被挡的：每种轮次都是 0', () => {
-    expect(Object.values(swept)).toEqual(Array(8).fill(0));
+    expect.soft(Object.values(swept)).toEqual(Array(8).fill(0));
   });
   it('交代批的条数', () => {
-    expect(seat).toEqual({ 调研: BUILD.length, 审阅: BUILD.length, 协调助手: TEST.length + BUILD.length });
+    expect.soft(seat).toEqual({ 调研: BUILD.length, 审阅: BUILD.length, 协调助手: TEST.length + BUILD.length });
     const reader = TEST.length + BUILD.length;
-    expect(codexSeat).toEqual({ 单人: BUILD.length + WRITE.length, 开发: BUILD.length + WRITE.length, 调研: reader, 审阅: reader, 协调助手: reader });
+    expect.soft(codexSeat).toEqual({ 单人: BUILD.length + WRITE.length, 开发: BUILD.length + WRITE.length, 调研: reader, 审阅: reader, 协调助手: reader });
   });
 });

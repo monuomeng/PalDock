@@ -14,6 +14,16 @@ export function dirLink(target: string, path: string): void {
   symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
+/**
+ * bash 里去一个绝对目录的写法（可以直接拼在 cd 后面）。Windows 上反斜杠不加引号会被 bash 吃掉，执行器真正会写的是这三种：
+ * 加引号的 "C:\x"、C:/x、Git Bash 的 /c/x。
+ */
+export function cdForms(dir: string): string[] {
+  if (process.platform !== 'win32') return [dir, `"${dir}"`];
+  const slashed = dir.replaceAll('\\', '/');
+  return [`"${dir}"`, slashed, slashed.replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`)];
+}
+
 export const NO_FILE_LINKS = (() => {
   if (process.platform !== 'win32' || process.env.CI) return false;
   const dir = mkdtempSync(join(tmpdir(), 'paldock-link-'));

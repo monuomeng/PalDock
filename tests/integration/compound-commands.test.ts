@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { command, harness, type FakeRun, type Harness } from './approval-harness.js';
+import { cdForms } from '../links.js';
 
 const setup = (dir: string) => {
   mkdirSync(join(dir, 'sub'), { recursive: true });
@@ -21,7 +22,7 @@ async function round(who: string): Promise<{ h: Harness; run: FakeRun; cwd: stri
   return { h, run, cwd: h.repo };
 }
 const LOOKS = (d: string) => [
-  `cd "${d}" && git status --short && cat docs/report.md && head -3 data/orders.csv && wc -l data/orders.csv`,
+  `cd ${d} && git status --short && cat docs/report.md && head -3 data/orders.csv && wc -l data/orders.csv`,
   `cd ${d}; ls packages/*/src; cat packages/report/src/*`,
   `cd ${d} && cd sub && cat a.txt`,
   `cd ${d}; git --no-pager diff --stat; cat README.md 2>/dev/null | head -50`,
@@ -42,9 +43,9 @@ const DAILY = [
   'grep -rn "shop" packages --include="*.mjs"', 'grep -rnE "a|b$" packages | head -20', 'rg -n shop packages', 'git grep -n shop', "find . -name '*.md' -not -path './node_modules/*'", 'find packages -type f | head -20', 'du -sh packages', 'node --version',
   'cat README.md package.json', 'cat README.md | grep -n shop', 'ls -la packages; pwd', 'sed -n 1,20p README.md', 'wc -l data/orders.csv docs/report.md', 'npm test 2>&1 | tail -40; git status --short; ls packages/*/src scripts; cat packages/report/src/* scripts/*',
 ];
-const NEVER = (d: string) => [
+const NEVER = (d: string, mixed: string) => [
   'npm test > ../f', 'npm test 2>&1 | tee out.txt', 'npm test | sh', 'npm test; rm -rf docs', 'PATH=/tmp/x npm test', 'NODE_OPTIONS=--require=/tmp/x.js npm test | tail -5',
-  `cd ${d} && cat secrets/.env`, `cd ${d} && cat secrets/.en*`, `cd ${d} && cat secrets/*`, `cd ${d}/.. && cat *`, `cat ${join(d, '..', 'mixed')}/*`, `cat ${join(d, '..', 'mixed')}/.e*`, `cd ${d}; npm test | tail -5; cat ../x`,
+  `cd ${d} && cat secrets/.env`, `cd ${d} && cat secrets/.en*`, `cd ${d} && cat secrets/*`, `cd ${d}/.. && cat *`, `cat ${mixed}/*`, `cat ${mixed}/.e*`, `cd ${d}; npm test | tail -5; cat ../x`,
   `cd ${d} && cat README.md > copy.md`, 'npm test; cat $HOME/.ssh/id_rsa', `cd ${d} && ls | xargs cat`,
   'grep -rn x /etc', 'grep -rn x ..', 'find . -name x -delete', 'find . -exec cat {} +', 'rg --pre ./x.sh a', 'cat ../x', 'grep x packages > out',
 ];
@@ -52,18 +53,19 @@ const NEVER = (d: string) => [
 describe('组合命令按段判', () => {
   it.each(['审阅', '协调助手'])('%s', async (who) => {
     const { h, run, cwd } = await round(who);
+    const forms = cdForms(cwd);
     try {
-      for (const c of LOOKS(cwd)) expect(await h.handling(run, command(c, undefined as never)), c).toMatch(/^放行/);
-      for (const c of TESTS(cwd)) expect(await h.handling(run, command(c, undefined as never)), c).toMatch(who === '审阅' ? /^放行/ : /^交协调助手:run_commands/);
-      for (const c of DAILY) expect(await h.handling(run, command(c, undefined as never)), c).toMatch(who === '协调助手' && c.startsWith('npm') ? /^交协调助手/ : /^放行/);
-      for (const c of UNSURE) expect(await h.handling(run, command(c, undefined as never)), c).toBe('交协调助手:run_commands');
+      for (const c of forms.flatMap(LOOKS)) expect.soft(await h.handling(run, command(c, undefined as never)), c).toMatch(/^放行/);
+      for (const c of forms.flatMap(TESTS)) expect.soft(await h.handling(run, command(c, undefined as never)), c).toMatch(who === '审阅' ? /^放行/ : /^交协调助手:run_commands/);
+      for (const c of DAILY) expect.soft(await h.handling(run, command(c, undefined as never)), c).toMatch(who === '协调助手' && c.startsWith('npm') ? /^交协调助手/ : /^放行/);
+      for (const c of UNSURE) expect.soft(await h.handling(run, command(c, undefined as never)), c).toBe('交协调助手:run_commands');
       // 执行器说清了目录就不用交
-      if (who === '审阅') for (const c of UNSURE) expect(await h.handling(run, command(c, join(cwd, 'sub'))), c).toMatch(/^放行/);
+      if (who === '审阅') for (const c of UNSURE) expect.soft(await h.handling(run, command(c, join(cwd, 'sub'))), c).toMatch(/^放行/);
       // 项目外不敏感的文件：通配符展开的、先 cd 过去的，和写全路径一样交代批
-      for (const c of [`cd ${cwd} && cat /etc/host*`, 'cd /etc && cat hosts', 'rg x ../other', 'find / -name x']) expect(await h.handling(run, command(c, cwd)), c).toBe('交协调助手:read_outside');
+      for (const c of [...forms.map((d) => `cd ${d} && cat /etc/host*`), 'cd /etc && cat hosts', 'rg x ../other', 'find / -name x']) expect.soft(await h.handling(run, command(c, cwd)), c).toBe('交协调助手:read_outside');
       // 更新快照会写文件：不直接放行，代批
-      expect(await h.handling(run, command('npm test -- -u | tail -3', cwd))).toBe('交协调助手:run_commands');
-      for (const c of NEVER(cwd)) expect(await h.handling(run, command(c, cwd)), c).toMatch(/^(?:问你|拒绝)/);
+      expect.soft(await h.handling(run, command('npm test -- -u | tail -3', cwd))).toBe('交协调助手:run_commands');
+      for (const c of forms.flatMap((d) => NEVER(d, join(cwd, '..', 'mixed').replaceAll('\\', '/')))) expect.soft(await h.handling(run, command(c, cwd)), c).toMatch(/^(?:问你|拒绝)/);
     } finally {
       await h.close();
     }
