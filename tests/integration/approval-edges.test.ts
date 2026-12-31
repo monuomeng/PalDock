@@ -186,6 +186,16 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of ['pnpm --filter pa rel', 'pnpm run --filter pa rel', 'CI=1 npm run rel -w pa', 'npm run rel -w pa', 'pnpm test --filter pa', ...(who === '审阅' ? [] : ['pnpm --reporter silent --filter pa rel'])]) expect.soft(await ask(run, c), c).not.toMatch(/^问你/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅'])('%s：跑脚本的命令外面套一层 bash -c、cmd /c，照样看脚本写的是什么', async (who) => {
+    const run = await workspace(who);
+    put('packages/pa/package.json', JSON.stringify({ name: 'pa', dependencies: { pb: 'workspace:*' }, scripts: { rel: 'node --test', test: 'node --test' } }));
+    put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { rel: 'npm publish', test: 'node --test' } }));
+    put('package.json', JSON.stringify({ scripts: { rel: 'npm publish', nested: `sh -c "npm run rel"`, test: 'node --test', ok: 'node --test' } }));
+    for (const c of ['bash -c "npm run rel"', "sh -c 'pnpm rel'", 'bash -euo pipefail -c "npm test; npm run \\"rel\\""', 'bash -c "cd packages/pb && npm run rel"', 'cd packages/pb && bash -c "npm run rel"', 'bash -c "pnpm --filter pa... rel"', 'bash -c "npx turbo run rel"', "bash -c \"bash -c 'npm run rel'\"", 'eval "npm run rel"', 'eval "cd packages/pb" && npm run rel', 'npm run ok $(bash -c "npm run rel")', 'npm run rel $(bash -c "echo x")', 'npm run nested', 'cmd /c "npm test & npm run rel"', 'powershell -Command "npm run rel"']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    if (who === '审阅') return;
+    for (const c of ['bash -c "npm test"', 'bash -c "npm test 2>&1 | tail -5"', 'bash -c "cd packages/pa && npm run rel"', 'bash -c "pnpm --filter pa rel"', 'bash -c "cd packages/pb"; npm run ok', `bash -c "grep -n 'npm run rel' package.json"`, 'cmd /c "npm test"']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+  });
+
   it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
     const run = await workspace(who);
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { report: 'node scripts/a.mjs' } }));

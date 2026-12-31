@@ -25,20 +25,27 @@ const masked = (command: string) => command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g
 /** 整个词都是普通的字、只是加了引号（"sudo"、s""udo）：和不加一样。 */
 const plainQuotes = (command: string) => command.replace(/(?<=^|[\s;&|({])(?:[\w./\\-]|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g, (word) => word.replace(/["']/g, ''));
 
-/** 外壳带着一段脚本：bash -c '…'、powershell -Command …、cmd /c "…"。 */
+/** 外壳带着一段脚本：bash -c '…'、bash -euo pipefail -c '…'、eval '…'、powershell -Command …、iex '…'、cmd /c "…"。 */
 const WRAPPED = new RegExp(
-  String.raw`${AT}(?:(?<posix>(?:ba|z|da)?sh)(?:\.exe)?\s+(?:-(?!\w*c\b)[\w-]+\s+)*-\w*c|(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?:nologo|noprofile|nop|noninteractive|sta|mta|(?:executionpolicy|ep|ex|windowstyle|w)\s+\w+))*(?:\s+-c(?:ommand)?)?(?!\s+-)|cmd(?:\.exe)?\s+(?:\/{1,2}[a-bd-jl-z]\S*\s+)*\/{1,2}[ck])\s+`,
+  String.raw`${AT}(?:(?<posix>(?:ba|z|da)?sh)(?:\.exe)?\s+(?:[-+](?!\w*c\b)[\w-]+\s+(?:(?![-+])\w+\s+)?)*-\w*c(?:\s+--)?|(?<eval>eval)|iex|Invoke-Expression|(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?:nologo|noprofile|nop|noninteractive|sta|mta|(?:executionpolicy|ep|ex|windowstyle|w)\s+\w+))*(?:\s+-c(?:ommand)?)?(?!\s+-)|cmd(?:\.exe)?\s+(?:\/{1,2}[a-bd-jl-z]\S*\s+)*\/{1,2}[ck])\s+`,
   'gi',
 );
-function wrapped(command: string): { script: string; shell: CommandShell | undefined }[] {
-  const text = plainQuotes(command);
+/** 引号里带空格的外壳路径（"C:\\Program Files\\Git\\bin\\bash.exe" -c …）只留文件名。 */
+const SHELL_PATH = /(?<=^|[\s;&|({])(["'])[^"']*[\\/]((?:(?:ba|z|da)?sh|powershell|pwsh|cmd)(?:\.exe)?)\1(?=\s)/gi;
+
+/** 外壳带着的每一段脚本，和解释它的 shell（看不出是 bash 还是别的时不给）。 */
+export function wrappedScripts(command: string): { script: string; shell: CommandShell | undefined }[] {
+  const text = plainQuotes(command.replace(SHELL_PATH, '$2'));
   const mask = masked(text);
-  return [...mask.matchAll(WRAPPED)].map((m) => {
+  return [...mask.matchAll(WRAPPED)].flatMap((m) => {
     const at = m.index + m[0].length;
     const rest = mask.slice(at);
     const word = /^(["'])_*\1/.exec(rest)?.[0];
     const script = word ? text.slice(at + 1, at + word.length - 1) : text.slice(at, at + (/^[^;|&\n]*/.exec(rest)?.[0].length ?? 0));
-    return { script, shell: m.groups?.posix ? 'posix' : undefined };
+    const shell = m.groups?.posix || m.groups?.eval ? 'posix' : undefined;
+    // bash 双引号里的转义去掉再给一份，原样的也留着：两份都要看，少看哪一份都可能漏
+    const plain = shell && word?.startsWith('"') ? script.replace(/\\(["\\$`])/g, '$1') : script;
+    return [...new Set([plain, script])].map((s) => ({ script: s, shell }));
   });
 }
 
@@ -65,7 +72,7 @@ export function userOnly(command: string, shell?: CommandShell, windows = false,
   if (CLIPBOARD.test(bare)) return { kind: 'clipboard', note: '要读你的剪贴板，里面可能是刚复制的口令。' };
   if (ELEVATED.test(bare) || /(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b/i.test(command)) return { kind: 'elevated', note: '要换成管理员身份运行。' };
   if (depth >= 2) return null;
-  for (const inner of wrapped(command)) {
+  for (const inner of wrappedScripts(command)) {
     const hit = userOnly(inner.script, inner.shell, windows, network, depth + 1);
     if (hit) return hit;
   }

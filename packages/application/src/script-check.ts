@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
+import { cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 
 /**
@@ -26,6 +26,11 @@ export interface ScriptLook {
 /** 正文里直接写着的代码：能看出读凭据文件的也算。 */
 const INLINE = /^(?:node|deno|bun|python[\d.]*|ruby|perl|php)\s(?:.*\s)?-{1,2}(?:e|p|c|r|eval|print)(?=\s)/i;
 const PRINTS = /^(?:cat|type|head|tail|less|more|printenv|env|set|grep|sed|awk|base64)(?=\s|$)/i;
+
+/** 在当前 shell 里跑那段文字的，里面的 cd 留得下来。 */
+const EVALUATES = /^(?:eval|iex|Invoke-Expression)\s/i;
+/** 外面这一层自己不跑脚本（npm run a $(bash -c '…') 的外面还要看）。 */
+const onlyWraps = (text: string): boolean => scriptCallOf(text) === null && !runnerTasks(text);
 
 /** 路径现在是什么；不在了、名字太长、没权限看都返回 undefined（命令里的词不一定是路径，不能因为它抛错）。 */
 export function statOf(path: string): Stats | undefined {
@@ -205,6 +210,11 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   /** 正文里的一条命令：里面再跑的脚本。at 是它从哪个目录起跑。 */
   const follow = (body: string, at: string) => {
     for (const { text } of segments(body) ?? []) {
+      const inner = wrappedScripts(text);
+      if (inner.length > 0) {
+        for (const { script } of inner) follow(script, at);
+        if (onlyWraps(text)) continue;
+      }
       const to = cdTarget(text);
       if (to !== null) at = resolve(at, to);
       if (to !== null || runTasks(text, at, false)) continue;
@@ -221,42 +231,53 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   };
   if (cwd !== undefined) lost = false;
   // 分不出段的（引号外换行、单个 &）按行、按 & 拆开看，只求多看不求准
-  const texts = segments(command)?.map((s) => s.text) ?? command.split(/[\r\n;|&]+/).map((t) => t.trim());
-  for (const text of texts) {
+  const textsOf = (part: string) => segments(part)?.map((s) => s.text) ?? part.split(/[\r\n;|&]+/).map((t) => t.trim());
+  const look = (text: string): void => {
+    // 套了一层外壳的（bash -c '…'、cmd /c "…"）看里面那一段；里面的 cd 出不来（eval、iex 的出得来，按不知道在哪个目录算）
+    const inner = wrappedScripts(text);
+    if (inner.length > 0) {
+      const before = { dir, known, lost };
+      for (const { script } of inner) for (const part of textsOf(script)) look(part);
+      const moved = dir !== before.dir || lost !== before.lost;
+      ({ dir, known, lost } = before);
+      if (moved && EVALUATES.test(text)) lost = true;
+      if (onlyWraps(text)) return;
+    }
     const cd = cdTarget(text);
     if (cd !== null) {
       if (isAbsolute(cd)) [known, lost] = [true, false];
       dir = resolve(dir, cd);
-      continue;
+      return;
     }
     if (CD_WORD.test(text)) {
       lost = true;
-      continue;
+      return;
     }
-    if (runTasks(text, dir, lost)) continue;
+    if (runTasks(text, dir, lost)) return;
     const call = scriptCallOf(text);
-    if (call === null || (call === 'unknown' && listsDependencies(text))) continue;
+    if (call === null || (call === 'unknown' && listsDependencies(text))) return;
     if (call === 'unknown') {
       unclear = '看不出跑的是哪个包的脚本';
       // 脚本名混在选项和它们的值里认不准：每个词都当脚本名找一遍
       const words = wordsIn(text);
       runEverywhere(words, packageNamed(text));
-      continue;
+      return;
     }
     if (lost) {
       runEverywhere([call.name]);
       if (!(packages ?? []).some((p) => Object.hasOwn(p.scripts, call.name)) && !call.bare) unclear = '不知道在哪个目录跑，项目里没有这个脚本';
-      continue;
+      return;
     }
     const found = packageOf(dir, own);
-    if (call.bare && !(found && Object.hasOwn(found.scripts, call.name))) continue;
+    if (call.bare && !(found && Object.hasOwn(found.scripts, call.name))) return;
     // 没有这个脚本：npm 自己会报错，什么都不跑（start 例外，默认跑 server.js）。不知道执行器在哪个目录时，可能是别的包里的
     if (!found || (!Object.hasOwn(found.scripts, call.name) && call.name !== 'start')) {
       if (!known) unclear = '不知道在哪个目录跑，项目根目录的 package.json 里没有这个脚本';
-      continue;
+      return;
     }
     run(found, call.name);
-  }
+  };
+  for (const text of textsOf(command)) look(text);
   if (bodies.length === 0 && unclear === undefined) return null;
   const pick = <T>(find: (body: string) => T | null): T | null => bodies.reduce<T | null>((hit, { body }) => hit ?? find(body), null);
   return {
