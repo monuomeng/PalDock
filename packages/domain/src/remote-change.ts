@@ -360,11 +360,16 @@ const startProcess: Special = (words, i, walk) => {
     const at = args.findIndex((a) => names.test(a));
     return at >= 0 ? args[at + 1] : undefined;
   };
-  // 没写选项名的：先是程序，再是参数；别的选项后面跟的是它自己的值
-  const bare = args.filter((a, k) => !a.startsWith('-') && !/^-(?!(?:Wait|NoNewWindow|PassThru|LoadUserProfile|UseNewEnvironment|WhatIf|Confirm)$)/i.test(args[k - 1] ?? ''));
-  const file = named(/^-(?:FilePath|File|FileP|PSPath)$/i) ?? bare.shift();
-  const list = named(/^-(?:ArgumentList|Args|Arg|ArgumentL)$/i) ?? bare.shift() ?? '';
-  return { found: file ? scan(`${file} ${list.replace(/,/g, ' ')}`, deeper(walk)) : null };
+  // 没写选项名的：先是程序，再是参数。一个选项后面跟的是它的值，还是它只是开关，缩写时分不清：两种读法都认
+  const plain = args.filter((a) => !a.startsWith('-'));
+  const afterValues = args.filter((a, k) => !a.startsWith('-') && !/^-(?!(?:Wait|NoNewWindow|PassThru|LoadUserProfile|UseNewEnvironment|WhatIf|Confirm)$)/i.test(args[k - 1] ?? ''));
+  for (const bare of [plain, afterValues]) {
+    const file = named(/^-(?:FilePath|File|FileP|PSPath)$/i) ?? bare.shift();
+    const list = named(/^-(?:ArgumentList|Args|Arg|ArgumentL)$/i) ?? bare.shift() ?? '';
+    const found = file ? scan(`${file} ${list.replace(/,/g, ' ')}`, deeper(walk)) : null;
+    if (found) return { found };
+  }
+  return { found: null };
 };
 
 /** find -exec / -execdir / -ok / -okdir 后面到 ; 或 + 为止是一条命令。 */

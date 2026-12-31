@@ -72,6 +72,7 @@ const BYPASS: readonly string[] = [
   'eval "npm publish"', 'iex "ssh host"', 'Invoke-Expression "npm publish"', 'echo $(ssh host uptime)', 'echo `ssh host uptime`', '(npm publish)', '{ npm publish; }',
   '& "C:\\tools\\scp.exe" a host:b', 'Start-Process npm -ArgumentList publish', 'Start-Process -FilePath npm -ArgumentList "publish","--access","public"',
   "Start-Process npm 'publish'", 'Start-Process npm publish -Wait', "Start-Process -Wait -WindowStyle Hidden npm 'publish','--access','public'", 'Start-Process -FilePath npm publish',
+  'Start-Process -NoN npm -ArgumentList publish', 'Start-Process -Wa npm publish', 'Start-Process -Pass npm -Args publish', 'Start-Process -Wait:$false npm -ArgumentList publish', 'Start-Process -WindowSt Hidden npm publish',
   'start "" npm publish', 'xargs -n1 npm publish', 'wsl npm publish', 'wsl -e npm publish', 'nice -n 5 ssh host',
 ];
 
