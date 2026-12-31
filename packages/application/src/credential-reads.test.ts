@@ -29,6 +29,11 @@ describe('命令会不会把凭据读进来', () => {
     for (const c of ['Get-Content .env', 'gc .env -Raw', 'Get-Content -Path:.env', 'type .env', 'Get-Content *', 'gci .env | gc', 'Select-String -Pattern A -Path .env', '[IO.File]::ReadAllText(".env")']) expect.soft(kind(c, root, 'powershell'), c).toBe('read');
   });
 
+  it('外面套一层 bash -c、cmd /c：里面再加一层引号也认得，只看名字的还是不算', () => {
+    for (const c of ['bash -c "cat .env"', 'bash -c "cat \\".env\\""', 'bash -c "grep KEY \\".env\\" | head -2"', 'bash -euo pipefail -c "cat ./\\".env\\""', 'npm test && sh -c "head -3 \\".env\\""', `bash -c "bash -c 'cat \\".env\\"'"`]) expect.soft(kind(c), c).toBe('read');
+    for (const c of ['bash -c "ls -la \\".env\\""', 'bash -c "echo \\".env\\" >> .gitignore"', 'bash -c "cat \\"README.md\\""', 'bash -c "npm test 2>&1 | tail -5"']) expect.soft(kind(c), c).toBeNull();
+  });
+
   it('不知道执行器在哪个目录：项目里有同名的就算', () => {
     expect.soft(credentialRead('cat server.key', { cwd: undefined, root, shell: 'posix', sensitive })?.kind).toBe('read');
     expect.soft(credentialRead('cat other.key', { cwd: undefined, root, shell: 'posix', sensitive })).toBeNull();

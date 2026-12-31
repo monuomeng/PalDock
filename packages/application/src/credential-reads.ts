@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, parse, relative, resolve } from 'node:path';
 import type { RuntimeApprovalRequest } from '@paldock/contracts';
-import { commandWords, patternOption, segments, type CommandShell } from '@paldock/domain';
+import { commandWords, patternOption, segments, wrappedScripts, type CommandShell } from '@paldock/domain';
 import { withDriveRoot } from './glob-words.js';
 import { statOf } from './script-check.js';
 
@@ -87,6 +87,12 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
       known ||= resolve('/x', to) === resolve('/y', to);
       dir = resolve(dir, to);
       continue;
+    }
+    // 套了一层外壳的（bash -c "cat \\".env\\""）：里面那一段去掉转义再看一遍
+    for (const { script, shell } of wrappedScripts(text)) {
+      const inner = credentialRead(script, { ...ctx, cwd: known ? dir : undefined, hint: dir, shell: shell ?? ctx.shell });
+      if (inner?.kind === 'read') for (const file of inner.files) read.add(file);
+      else sweep ??= inner;
     }
     let to = i + 1;
     while (parts?.[to]?.piped && PASSES.test(texts[to]!) && parts[to + 1]?.piped) to++;
