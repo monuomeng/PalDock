@@ -96,8 +96,8 @@ export interface Harness {
   main: MainSessionRecord;
   /** 某个角色的某一轮（role 的执行器按 executor）：干活是节点自己的一轮；审阅、开工会、答复轮先让一个开发节点做完，再在它的子任务上起这一轮。 */
   roundOf(round: Round, role: AgentRole, executor: Executor): Promise<FakeRun>;
-  /** 协调助手自己的一轮（在 session 这个主对话里说一句，缺省是演示项目的主对话）。 */
-  coordinatorTurn(executor: Executor, session?: MainSessionRecord): Promise<FakeRun>;
+  /** 协调助手自己的一轮（在 session 这个主对话里说一句，缺省是演示项目的主对话；source 是谁说的，不写是用户本人）。 */
+  coordinatorTurn(executor: Executor, session?: MainSessionRecord, source?: string): Promise<FakeRun>;
   /** 演示项目的主对话。 */
   main: MainSessionRecord;
   /** 某个执行器到现在起过的每一轮。 */
@@ -185,10 +185,10 @@ export async function harness(mode: 'worktree' | 'current', options: { solo?: bo
     },
     runsOf: (executor) => runtimes[executor].runs,
     coordinator: () => (coordinator ??= new CoordinatorService({ store, supervisor, publish, log: () => {} })),
-    async coordinatorTurn(executor, session = main) {
+    async coordinatorTurn(executor, session = main, source) {
       store.agents.setOverride(session.workspaceId, 'coordinator', executor);
       const before = runtimes[executor].runs.length;
-      h.coordinator().send(session.sessionId, '看看现在怎么样了', `k-${Math.random()}`);
+      h.coordinator().send(session.sessionId, '看看现在怎么样了', `k-${Math.random()}`, source ?? null);
       return until(() => runtimes[executor].runs[before], (r) => r !== undefined, '协调助手开始');
     },
     async handling(run, what) {
