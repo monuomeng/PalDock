@@ -353,15 +353,17 @@ const pythonModule: Special = (words, i, walk) => {
   return undefined;
 };
 
-/** Start-Process -FilePath x -ArgumentList "a b"：程序和参数拼起来再认。 */
+/** Start-Process -FilePath x -ArgumentList "a b"（选项名可以不写）：程序和参数拼起来再认。 */
 const startProcess: Special = (words, i, walk) => {
   const args = words.slice(i + 1);
   const named = (names: RegExp) => {
     const at = args.findIndex((a) => names.test(a));
     return at >= 0 ? args[at + 1] : undefined;
   };
-  const file = named(/^-(?:FilePath|File|FileP|PSPath)$/i) ?? args.find((a) => !a.startsWith('-'));
-  const list = named(/^-(?:ArgumentList|Args|Arg|ArgumentL)$/i) ?? '';
+  // 没写选项名的：先是程序，再是参数；别的选项后面跟的是它自己的值
+  const bare = args.filter((a, k) => !a.startsWith('-') && !/^-(?!(?:Wait|NoNewWindow|PassThru|LoadUserProfile|UseNewEnvironment|WhatIf|Confirm)$)/i.test(args[k - 1] ?? ''));
+  const file = named(/^-(?:FilePath|File|FileP|PSPath)$/i) ?? bare.shift();
+  const list = named(/^-(?:ArgumentList|Args|Arg|ArgumentL)$/i) ?? bare.shift() ?? '';
   return { found: file ? scan(`${file} ${list.replace(/,/g, ' ')}`, deeper(walk)) : null };
 };
 
