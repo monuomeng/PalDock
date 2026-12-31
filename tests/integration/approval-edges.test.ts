@@ -207,6 +207,14 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of [...forms.map((f) => f.replace('X', 'npm run ok')), 'time npm test 2>&1 | tail -5', 'cd packages/pa && (npm run rel)', 'cd packages/pa && npm run rel 2>&1', 'grep -n "npm run up" package.json', 'echo npm run up']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅'])('%s：换到哪个目录看不出、或换过目录再跑一遍的，每个可能的包都看', async (who) => {
+    const run = await workspace(who);
+    put('packages/pa/package.json', JSON.stringify({ name: 'pa', scripts: { rel: 'node --test' } }));
+    put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { rel: 'npm publish' } }));
+    put('package.json', JSON.stringify({ scripts: { rel: 'node --test' } }));
+    for (const c of ["cd $(bash -c 'echo packages/pb') && npm run rel", "cd `sh -c 'echo packages/pb'` && npm run rel", "pushd $(bash -c 'echo packages/pb') && npm run rel", 'cd $(eval echo packages/pb) && npm run rel']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+  });
+
   it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
     const run = await workspace(who);
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { report: 'node scripts/a.mjs' } }));

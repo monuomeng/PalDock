@@ -277,7 +277,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       const moved = dir !== before.dir || lost !== before.lost;
       ({ dir, known, lost } = before);
       if (moved && EVALUATES.test(text)) lost = true;
-      if (onlyWraps(text)) return;
+      if (onlyWraps(text) && !CD_WORD.test(text)) return;
     }
     const cd = cdTarget(text);
     if (cd !== null) {
