@@ -23,7 +23,7 @@ import {
 } from '@paldock/contracts';
 import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isPlainConfirmation, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { beforeRestore } from './restore-cutoff.js';
-import { bodyForModel, handOverSaid, isOwnWords, openHandOvers, questionForModel, saidByUser, titleForModel } from './handover.js';
+import { bodyForModel, clientLabel, clientSaid, handOverSaid, isOwnWords, openHandOvers, questionForModel, saidByUser, titleForModel } from './handover.js';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -137,7 +137,7 @@ const actionForFrame = (a: UserActionRecord): UserActionRecord =>
     ? { ...a, content: a.content && capText(a.content, FRAME_CAPS.detail, '在数据库里') }
     : { ...a, content: a.content && clipText(a.content, CLOSED_ACTION_PREVIEW), reply: a.reply && clipText(a.reply, ACTION_REPLY_PREVIEW) };
 /** 运行快照里「这次为什么被唤醒」（AU-03）：触发方式 + 唤醒摘要。 */
-const wakeText = (wake: WakeRecord) => `${wake.trigger === 'user_message' ? '你的消息' : '任务事件'}：${wake.summary}`;
+const wakeText = (wake: WakeRecord, client: string | null = null) => `${client !== null ? `${clientLabel(client)}的消息` : wake.trigger === 'user_message' ? '你的消息' : '任务事件'}：${wake.summary}`;
 const CHANNEL_NAME: Record<ChannelProvider, string> = { feishu: '飞书', telegram: 'Telegram' };
 
 /**
@@ -456,7 +456,8 @@ export class CoordinatorService {
     if (this.store.coordinator.wakeByKey(dedupeKey)) return void this.schedule(sessionId);
     // 这句是计划里某一步在等的卡片的回复（指明了，或对话里只有这一张在等）：交回那一步，不唤醒协调助手。
     // 打字说「停止」之类的不算回复，照常交给宿主叫停
-    const card = taskId || (!pick && isStopIntent(text)) ? undefined : cardFor(this.store, sessionId, pick, said?.order);
+    // 外部客户端发来的不是他的回复：不交回那一步，也不关卡片（下面 bindReply 同理）
+    const card = taskId || source !== null || (!pick && isStopIntent(text)) ? undefined : cardFor(this.store, sessionId, pick, said?.order);
     if (card?.source === 'node') {
       const actions = this.deps.userActions?.();
       if (!actions) throw new CodedError('internal', '「需要你做」卡片的功能没启动');
@@ -466,11 +467,11 @@ export class CoordinatorService {
     }
     const added = this.store.transaction(() => {
       if (this.store.coordinator.wakeByKey(dedupeKey)) return undefined;
-      // 对话里有在等你的「需要你做」卡片（E1）：唤醒带上卡片原文，只有一张或你指明了哪张时这句就是它的回复；任务群里说的话不算
-      const bound = taskId ? undefined : bindReply(this.store, sessionId, text, summary, pick, said?.order);
+      // 对话里有在等你的「需要你做」卡片（E1）：唤醒带上卡片原文，只有一张或你指明了哪张时这句就是它的回复；任务群里说的话、外部客户端发来的不算
+      const bound = taskId || source !== null ? undefined : bindReply(this.store, sessionId, text, summary, pick, said?.order);
       // 对话里有交给你决定的步骤（AU-00 卡片，3.7）：唤醒里也带上卡片原文
       const full = bound?.summary ?? summary;
-      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary: taskId ? full : withDecisions(this.store, sessionId, full) });
+      const wake = this.store.coordinator.addWake({ sessionId, trigger: 'user_message', dedupeKey, summary: taskId || source !== null ? full : withDecisions(this.store, sessionId, full) });
       if (!wake) return undefined;
       const question = said && !taskId ? this.store.questions.openOf(sessionId) : undefined;
       const verdict = question && said!.order({ subjects: [questionSubject(question.id)], createdAt: question.createdAt });
@@ -1099,9 +1100,11 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const preferences = this.preferenceLayerOf(session, project, threadId, !handOver);
     const memory = this.memoryLayerOf(session, threadId, !handOver);
     const style = this.styleOf(session.sessionId, threadId, !handOver);
-    const question = this.deps.questionContext?.(session.sessionId, wake.messageId);
+    // 外部客户端的话开的这一轮：写明是谁发来的；在等他回答的问题不附（这一句不能算回答）
+    const client = wake.messageId !== null ? (store.messages.get(wake.messageId)?.source ?? null) : null;
+    const question = client === null ? this.deps.questionContext?.(session.sessionId, wake.messageId) : undefined;
     // 开工会作答的唤醒：摘要只有一行，这里按库里的问题展开（AU-13）
-    const summaryText = this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary;
+    const summaryText = client !== null ? clientSaid(client, wake.summary) : (this.deps.kickoff?.()?.wakeDetail(wake.summary) ?? wake.summary);
     // 只记进度的那几条不给交接那一轮带：带过就不再带，主对话会漏掉
     const carried = handOver ? '' : this.carriedInto(session.sessionId, wake.id);
     // 他亲口说话的那一轮，带上交接之后它还没听到的那几句（只有真的开起来了才算带过，见 openHandOvers）
@@ -1110,7 +1113,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     const said = handOverSaid(store, handOvers, randomBytes(6).toString('hex'));
     const prompt = wakePrompt({
       project,
-      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}), ...(wake.trigger === 'user_message' ? { late: lateWake(store, wake) } : {}) },
+      wake: { trigger: wake.trigger, summary: `${carried}${question ? `${summaryText}\n\n${question}` : summaryText}`, ...(handOver ? { handOver } : {}), ...(client !== null ? { outside: true } : {}), ...(wake.trigger === 'user_message' ? { late: lateWake(store, wake) } : {}) },
       board: boardChanged ? board : null,
       ...(said ? { handOverSaid: said } : {}),
       ...(threadId ? {} : { fresh: this.freshContext(session.sessionId, wake, ownWords, handOvers) }),
@@ -1128,7 +1131,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     // 要你决定的审批（2026-12-02 Willem 签收前核对）：问题卡片（suggest_decision，或 20 秒内没问时宿主自己问）就是给你看的那句话，
     // 这一轮的其余回复（「我会登记这次审批」之类）不再进主对话，同一件事不说两遍
     const quiet = wake.summary.startsWith(PROGRESS_WAKE_MARK) || wake.summary.startsWith(ASK_WAKE_MARK) ? { quiet: true } : {};
-    const why = { wake: wakeText(wake), ...quiet, ...(handOver ? { readOnly: true as const } : {}) };
+    const why = { wake: wakeText(wake, client), ...quiet, ...(handOver ? { readOnly: true as const } : {}) };
     this.deps.supervisor.enqueue(session.subtaskId, threadId ? { prompt, threadId, ...why } : { prompt, instructions, ...why });
   }
 
@@ -1239,9 +1242,9 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
             .search(wake.summary.slice(0, 50), 20)
             .filter((m) => m.sessionId === sessionId && !shownIds.has(m.id))
             .slice(0, this.limits.historySnippets)
-            .map((m) => bodyForModel(this.store, m, ownWords, carried))
+            .map((m) => `${m.role === 'user' && m.source !== null ? `${clientLabel(m.source)}：` : ''}${bodyForModel(this.store, m, ownWords, carried)}`)
         : [];
-    return { summary: coordinator.latestSummary(sessionId)?.body ?? null, messages: shown.map((m) => ({ role: m.role, body: bodyForModel(this.store, m, ownWords, carried) })), history };
+    return { summary: coordinator.latestSummary(sessionId)?.body ?? null, messages: shown.map((m) => ({ role: m.role, body: bodyForModel(this.store, m, ownWords, carried), ...(m.role === 'user' && m.source !== null ? { from: clientLabel(m.source) } : {}) })), history };
   }
 
   /** 代批回合结束了还没决定的那条审批：交回给你（不等超时）。 */

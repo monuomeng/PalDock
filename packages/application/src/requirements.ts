@@ -1,4 +1,5 @@
 import type { StorePort, TaskRecord, TaskRequirementRecord } from '@paldock/contracts';
+import { clientSaid } from './handover.js';
 
 /**
  * 任务要求（AU-00）：验收以你的原话为准。协调助手写的任务目标、节点目标只是执行说明。
@@ -17,14 +18,17 @@ export function recordFormRequirement(store: StorePort, task: TaskRecord): TaskR
 
 /**
  * 计划第一次确认时记下原话：对话里提这个任务计划前后你说的话，加上你确认 / 退回计划时写的意见。
- * 找不到你的消息（计划由任务事件触发）时记一条 none，验收按任务目标，提示里写明。已有要求的不再重记。
+ * 找不到你的消息（计划由任务事件、外部客户端的话触发）时记一条 none，验收按任务目标，提示里写明。已有要求的不再重记。
+ * 外部客户端发来的不是你的原话：放在最后、写明是谁发来的，不当作验收的依据。
  */
 export function recordPlanRequirement(store: StorePort, task: TaskRecord): void {
   if (store.requirements.current(task.id)) return;
-  const messages = store.requirements.planSourceMessages(task.id);
+  const all = store.requirements.planSourceMessages(task.id);
+  const messages = all.filter((m) => m.source === null);
+  const outside = all.flatMap((m) => (m.source === null ? [] : [clientSaid(m.source, m.body)]));
   const notes = store.requirements.planNotes(task.id);
   if (messages.length === 0 && notes.length === 0) {
-    store.requirements.add({ taskId: task.id, kind: 'original', source: 'none', body: clip(task.goal) });
+    store.requirements.add({ taskId: task.id, kind: 'original', source: 'none', body: clip([task.goal, ...outside].join('\n\n')) });
     return;
   }
   const section = (title: string, lines: string[]) => (lines.length > 0 ? [`${title}\n${lines.join('\n\n')}`] : []);
@@ -32,6 +36,7 @@ export function recordPlanRequirement(store: StorePort, task: TaskRecord): void 
     ...section('主要原话（让协调助手提出这个计划的话）：', messages.filter((m) => m.primary).map((m) => m.body)),
     ...section('规划期间的补充（同一对话里，可能有和这个任务无关的话）：', messages.filter((m) => !m.primary).map((m) => m.body)),
     ...section('确认 / 退回计划时的意见：', notes),
+    ...outside,
   ].join('\n\n');
   store.requirements.add({ taskId: task.id, kind: 'original', source: 'message', body: clip(body), sourceMessageIds: messages.map((m) => m.id) });
 }

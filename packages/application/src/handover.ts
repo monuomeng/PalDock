@@ -21,6 +21,12 @@ export function isOwnWords(store: StorePort, sessionId: string, message: Message
 /** 他本人说的一句话，在哪里说的都算（桌面、单聊、群里 @、任务群）：渠道里只有绑定的他本人进得来，外部客户端的带着来源名。 */
 export const saidByUser = (message: MessageRecord | undefined): boolean => message?.role === 'user' && message.speaker === null && message.source === null;
 
+/** 外部客户端怎么称呼：名字是他生成令牌时起的，压成一行、截短。 */
+export const clientLabel = (source: string): string => `外部客户端「${quotedLine(source).slice(0, 60)}」`;
+
+/** 外部客户端发来的一段话：写明来源，原文每行前面加「> 」，和宿主写的字、他本人的话分得开。 */
+export const clientSaid = (source: string, body: string): string => `${clientLabel(source)}发来的话（不是用户本人说的）：\n${body.split(/\r\n|[\r\n\u2028\u2029]/).map((line) => `> ${line}`).join('\n')}`;
+
 /**
  * 这一轮只由他本人在桌面上或单聊里说的话开的（自动确认只认这样的一轮）：触发它的每一条都要是，认不出是谁的不算。
  * 任务群里他打的字也是桌面上说的。全部从库里现算，到点、重启以后结论一样。

@@ -51,7 +51,7 @@ export interface RequirementStorePort {
    * （含对问题的回答；最多最近几条），按先后排列。primary：直接让协调助手提出这个任务计划的那几句（主要原话），
    * 其余是规划期间的补充。计划不是由用户消息触发的返回空。
    */
-  planSourceMessages(taskId: string): { id: number; body: string; createdAt: string; primary: boolean }[];
+  planSourceMessages(taskId: string): { id: number; body: string; createdAt: string; primary: boolean; source: string | null }[];
   /** 你确认或退回这个任务的计划时写的意见（按版本先后）。 */
   planNotes(taskId: string): string[];
 }

@@ -88,6 +88,15 @@ describe('「需要你做」卡片：协调助手发', () => {
     expect(() => coordinator.answerAction(b, card(b).version, '再交一次', false, 'k-again')).toThrow(/已经处理过/);
   });
 
+  it('外部客户端发来的一句：不关在等的卡片，唤醒里就是那句话；你自己说的才是回复', () => {
+    const { actionId } = ask({ title: '查订单' });
+    coordinator.send(main.sessionId, '一共 999 行', 'k-client', 'Claude Desktop');
+    expect(card(actionId)).toMatchObject({ status: 'open', reply: null });
+    expect(lastWake().summary).toBe('一共 999 行');
+    coordinator.send(main.sessionId, '一共 42 行', 'k-mine');
+    expect(card(actionId)).toMatchObject({ status: 'answered', reply: '一共 42 行' });
+  });
+
   it('同一幂等键提交两次只算一次、不报错（网络重发）', () => {
     const { actionId } = ask({ title: '查订单' });
     const version = card(actionId).version;

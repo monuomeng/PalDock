@@ -229,6 +229,24 @@ describe('E1 节点交 needsUser', { timeout: 30_000 }, () => {
     expect(prompts).toHaveLength(2);
   });
 
+  it('外部客户端发来的一句：不交回那一步，卡片照旧等你；你自己说的才交回', async () => {
+    await setup();
+    onWork = askOnFirst();
+    const { taskId, subtask } = await runTask();
+    await until(subtask, (s) => s.status === 'waiting_dependency', '等你');
+    coordinator.send(sessionId, '一共 999 笔', 'k-client', 'Claude Desktop');
+    expect(card()).toMatchObject({ status: 'open', reply: null });
+    expect(subtask()!.status).toBe('waiting_dependency');
+    expect(prompts.some((p) => p.includes('他发回来的'))).toBe(false);
+    coordinator.send(sessionId, '一共 42 笔', 'k-mine');
+    expect(card()).toMatchObject({ status: 'answered', reply: '一共 42 笔' });
+    await until(() => store.tasks.getTask(taskId)?.status, (s) => s === 'succeeded', '任务完成');
+    const resumedStep = prompts.filter((p) => p.includes('他发回来的（原话）：'));
+    expect(resumedStep).toHaveLength(1);
+    expect(resumedStep[0]).toContain('「一共 42 笔」');
+    expect(resumedStep[0]).not.toContain('999');
+  });
+
   it('飞书 / Telegram 里打字：一样交回那一步，消息记上渠道', async () => {
     await setup();
     onWork = askOnFirst();

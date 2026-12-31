@@ -29,7 +29,7 @@ const SQL = {
      WHERE w.session_id = ? AND w.message_id < ? AND p.task_id <> ?`,
   // 走 messages_by_session
   window: `
-    SELECT id, body, created_at AS createdAt FROM messages
+    SELECT id, body, created_at AS createdAt, source FROM messages
      WHERE session_id = ? AND role = 'user' AND id > ? AND id <= ? ORDER BY id DESC LIMIT ?`,
   // 你确认或退回计划时写的意见（自动确认的 decided_via 为空）：走 UNIQUE (task_id, revision)
   planNotes: `
@@ -78,10 +78,10 @@ export class RequirementRepository implements RequirementStorePort {
   }
 
   /**
-   * 原话的来源消息：从这个对话里上一次为别的任务提计划之后，到最后一版计划的触发消息为止，你说的话（最多最近 10 条）。
+   * 原话的来源消息：从这个对话里上一次为别的任务提计划之后，到最后一版计划的触发消息为止，你说的话（最多最近 10 条）；外部客户端发来的也在里面，source 是它的名字。
    * 这样协调助手先追问、你回答、它才提计划的情况，你最早那句要求也在里面。
    */
-  planSourceMessages(taskId: string): { id: number; body: string; createdAt: string; primary: boolean }[] {
+  planSourceMessages(taskId: string): { id: number; body: string; createdAt: string; primary: boolean; source: string | null }[] {
     const triggers = this.db.all<{ sessionId: string; id: number }>(SQL.triggers, taskId);
     const first = triggers[0];
     if (!first) return [];
@@ -89,7 +89,7 @@ export class RequirementRepository implements RequirementStorePort {
     const boundary = this.db.get<{ id: number | null }>(SQL.boundary, first.sessionId, first.id, taskId)?.id ?? 0;
     const primary = new Set(triggers.map((t) => t.id));
     return this.db
-      .all<{ id: number; body: string; createdAt: string }>(SQL.window, first.sessionId, boundary, last.id, MAX_MESSAGES)
+      .all<{ id: number; body: string; createdAt: string; source: string | null }>(SQL.window, first.sessionId, boundary, last.id, MAX_MESSAGES)
       .reverse()
       .map((m) => ({ ...m, primary: primary.has(m.id) }));
   }
