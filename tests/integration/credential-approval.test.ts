@@ -38,7 +38,10 @@ describe('读凭据', () => {
       expect(await h.handling(run, read('conf/server.key'))).toMatch(/^问你/);
       // 递归搜索：先说怎么排除；照着改就放过（不问用户）；原样再来的问用户，不来回挡
       expect(await h.handling(run, command('grep -rn PORT .', cwd))).toBe('拒绝:deny:credential_sweep');
-      expect(run.notes.at(-1)).toContain('--exclude');
+      // 说明里给的写法原样照抄就能过
+      const hint = /没有执行。加上 (.+?)，再搜一次。/.exec(run.notes.at(-1)!)![1]!;
+      expect(hint).toContain('--exclude=');
+      expect(await h.handling(run, command(`grep -rn PORT . ${hint}`, cwd)), hint).toMatch(/^放行/);
       expect(await h.handling(run, command('grep -rn PORT . --exclude=.env --exclude=server.key', cwd))).toMatch(/^放行/);
       expect(await h.handling(run, command('grep -rn PORT .', cwd))).toMatch(/^问你/);
       // 样例和只看名字的不受影响
