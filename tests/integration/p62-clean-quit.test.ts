@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import type { CommandArgsOf, CommandName, CommandResultOf, EphemeralEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
 import { reviewUnfinished } from '@paldock/domain';
 import { LocalService } from '@paldock/local-service';
-import { createIpcPath, createToken, IpcClient } from '@paldock/platform';
+import { createIpcPath, createToken, IpcClient, type ProcessInfo } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
@@ -36,6 +36,12 @@ let dataRoot: string;
 let repo: string;
 let runtime: FakeRuntime;
 let logs: string[];
+/**
+ * 核实上次的执行器退没退时看到的别的进程。这里的执行器是模拟的，没有自己的进程，本来就什么都没留下。
+ * 不看这台机器上真的在跑什么：Windows 上旁边随便哪个程序正好在那会儿起来、父进程又先退了，就会算成来路不明，那两步照规矩不接着做。
+ */
+let nearby: ProcessInfo[];
+const oldRuns = { processes: { list: async () => ({ ok: true as const, processes: nearby }), kill: async () => false, exists: (pid: number) => nearby.some((p) => p.pid === pid) }, windows: true, pollMs: 20 };
 let popups: Extract<EphemeralEvent, { type: 'delivery.interrupt' }>[];
 let service: LocalService | undefined;
 let client: IpcClient | undefined;
@@ -78,7 +84,7 @@ async function start(more: { restoreGuardPath?: string } = {}): Promise<void> {
   popups = [];
   const token = createToken();
   const ipcPath = createIpcPath(dataRoot);
-  service = await LocalService.start({ dataRoot, ipcPath, token, runtime, log: (m) => logs.push(m), ...more });
+  service = await LocalService.start({ dataRoot, ipcPath, token, runtime, log: (m) => logs.push(m), oldRuns, ...more });
   // 和真的一样：桌面先报人在，后连上
   service.setPresence({ locked: false, idle: false });
   client = new IpcClient(() => {}, (event) => void (event.type === 'delivery.interrupt' && popups.push(event)));
@@ -187,6 +193,7 @@ beforeEach(async () => {
   git('add', '-A');
   git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
   logs = [];
+  nearby = [];
   await seed();
 });
 afterEach(async () => {
@@ -380,6 +387,19 @@ describe('正常退出再打开', () => {
     expect(told()).toEqual([]);
   });
 
+  it('崩溃后重启，旁边正好有个来路不明的进程：先都不接着；它一退，不用他点就都接着', async () => {
+    const startedAt = runtime.runs.map((r) => store().runs.getRun(r.request.runId)!.startedAt).sort().at(-1)!;
+    await crash();
+    nearby = [{ pid: 1528, ppid: 1500, name: 'conhost.exe', startedAt }];
+    await start();
+    await until(() => logs.filter((m) => m.includes('unclear, conhost.exe')).length === 2, '两样都说不清');
+    await recovered();
+    await settle();
+    expect(started()).toEqual([]);
+    nearby = [];
+    await bothBack();
+  });
+
   it.each([
     ['系统关机、注销（只来得及关库）', () => service!.closeNow()],
     ['正常退出', () => service!.stop()],
@@ -394,10 +414,11 @@ describe('正常退出再打开', () => {
       // 真记着了，不是一个都没认出来
       expect(timers.count()).toBeGreaterThan(10);
       await close();
+      // 没走到这里的，留给 afterEach 正常收掉：服务还开着，Windows 上删不掉它的目录
+      client = service = undefined;
       expect(timers.left()).toEqual([]);
     } finally {
       timers.done();
-      client = service = undefined;
     }
   });
 
