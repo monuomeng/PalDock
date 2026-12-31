@@ -1,4 +1,4 @@
-import type { Card, PersistentEvent, StorePort, TodoAction, TodoAddArgs, TodoBoard, TodoBoardItem, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, TodoUpdateArgs, WorkspaceRecord } from '@paldock/contracts';
+import type { Card, PersistentEvent, QuietRule, StorePort, TodoAction, TodoAddArgs, TodoBoard, TodoBoardItem, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, TodoUpdateArgs, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError, OPEN_TODO_STATUSES } from '@paldock/contracts';
 import {
   advancePassed,
@@ -26,6 +26,7 @@ import {
   momentText,
   movedReminder,
   reminderHeldAt,
+  quietRuleTextIn,
   type Capture,
   type Ordered,
   type Recurrence,
@@ -181,7 +182,7 @@ export class TodoService {
         ? groupPersonalReceipt(capture, now)
         : '记下了，记在你的个人待办里。不对就直接说。';
     // 群里答不了「照响」，请他到待办页改
-    say(receipt + this.heldNote(todo, now, group ? 'page' : 'reply', group ? null : sessionId));
+    say(receipt + this.heldNote(todo, now, group ? 'page' : 'reply', group ? null : sessionId, sessionId));
     this.store.audit.append('host', 'todo.add', todo.id, 'ok');
     return { handled: true, note: '宿主记下了待办' };
   }
@@ -323,12 +324,17 @@ export class TodoService {
   // ---- 到点时在免打扰里 ----
 
   /** 下次要响的那条提醒，到点时会被压到什么时候；不会压住、他说过照响、群提醒（照样发到群里）为 null。 */
-  private heldNext(todo: TodoRecord, now: Date): { trigger: TodoTriggerRecord; at: Date; hold: ReminderHold } | null {
+  /** inChat：这句写进哪段对话。写进项目对话的，规则里点名的别的项目不写叫什么；个人空间和待办页（null）照原样写。 */
+  private heldNext(todo: TodoRecord, now: Date, inChat: string | null): { trigger: TodoTriggerRecord; at: Date; hold: ReminderHold } | null {
     const trigger = this.nextTrigger(todo.id);
     if (!trigger || todo.notify === 'group' || this.rings(trigger.id)) return null;
     // 已经到点、正要投的按此刻算
     const at = new Date(Math.max(Date.parse(trigger.nextFireAt!), now.getTime()));
-    const hold = reminderHeldAt(at, this.store.focus.current(), this.store.preferences.active(), todo.workspaceId);
+    const workspaceId = inChat === null ? undefined : this.store.coordinator.getMainSession(inChat)?.workspaceId;
+    const project = workspaceId !== undefined && workspaceId !== personalSpaceOf(this.store)?.id ? workspaceId : null;
+    const active = this.store.preferences.active();
+    const rules = project ? active.map((p) => ({ ...p, text: (p.topic === 'notify.quiet' && quietRuleTextIn(p.rule as QuietRule, project)) || p.text })) : active;
+    const hold = reminderHeldAt(at, this.store.focus.current(), rules, todo.workspaceId);
     return hold && { trigger, at, hold };
   }
 
@@ -347,8 +353,8 @@ export class TodoService {
    * 设好、改好提醒以后的一句：到点时会被免打扰压住就说压到几点，问要不要照响；标了重要的也一样。
    * how：reply 在对话里答（记下在哪个对话问的），page 到待办页改。
    */
-  private heldNote(todo: TodoRecord, now: Date, how: 'reply' | 'page', sessionId: string | null): string {
-    const next = this.heldNext(todo, now);
+  private heldNote(todo: TodoRecord, now: Date, how: 'reply' | 'page', sessionId: string | null, inChat = sessionId): string {
+    const next = this.heldNext(todo, now, inChat);
     if (!next) return '';
     if (how === 'reply' && sessionId) this.store.focus.track({ matterKey: `${RING_KEY}${next.trigger.id}`, class: 'result', workspaceId: todo.workspaceId, taskId: null, sessionId, title: '到点照响' });
     const ask = how === 'reply' ? '要到点照响吗？要就回「照响」。' : '要到点照响，在待办页这一条的「更多」里点「到点照响」。';
@@ -358,12 +364,12 @@ export class TodoService {
   private heldOnBoard(todo: TodoRecord, now: Date): Pick<TodoBoardItem, 'heldText' | 'ringing'> {
     const trigger = this.nextTrigger(todo.id);
     if (trigger && this.rings(trigger.id)) return { ringing: true };
-    const next = this.heldNext(todo, now);
+    const next = this.heldNext(todo, now, null);
     return next ? { heldText: this.heldText(next.hold, now) } : {};
   }
 
   /** 这条提醒到点照响（ring）或改回免打扰里先压住；免打扰的规则不动。 */
-  private setRing(todo: TodoRecord, trigger: TodoTriggerRecord, ring: boolean, now: Date): string {
+  private setRing(todo: TodoRecord, trigger: TodoTriggerRecord, ring: boolean, now: Date, inChat: string | null): string {
     const key = `${RING_KEY}${trigger.id}`;
     const { focus } = this.store;
     if (ring) focus.track({ matterKey: key, class: 'result', workspaceId: todo.workspaceId, taskId: null, sessionId: null, title: '到点照响' }), focus.acknowledge(key);
@@ -371,7 +377,7 @@ export class TodoService {
     const at = whenText(new Date(trigger.nextFireAt!), now);
     const every = trigger.kind === 'recurring' ? '，以后每次都这样' : '';
     if (ring) return `好，「${todo.title}」${at} 照响，免打扰里也响${every}。免打扰本身没改。`;
-    const next = this.heldNext(todo, now);
+    const next = this.heldNext(todo, now, inChat);
     return `好，「${todo.title}」${next ? this.heldText(next.hold, now) : `${at} 提醒；那时要是在免打扰里就先压住`}。`;
   }
 
@@ -402,7 +408,7 @@ export class TodoService {
     const trigger = todo && this.nextTrigger(todo.id);
     if (!todo || !trigger) return null;
     this.store.audit.append('host', no ? 'todo.no_ring' : 'todo.ring', todo.id, 'ok');
-    return this.setRing(todo, trigger, !no, now);
+    return this.setRing(todo, trigger, !no, now, sessionId);
   }
 
   /** 「今天先做 X」：对上恰好一条待办或进行中的，排到今天的次序第一（原来手动排过的顺延），截止和重要不动。 */
@@ -999,7 +1005,7 @@ export class TodoService {
       case 'no_ring': {
         const trigger = this.nextTrigger(todo.id);
         if (!trigger) throw new CodedError('bad_request', `「${todo.title}」没有还会响的提醒`);
-        return this.setRing(todo, trigger, action === 'ring', now);
+        return this.setRing(todo, trigger, action === 'ring', now, null);
       }
       case 'pin': {
         const pinned = this.update(todo, { pinnedRank: todo.pinnedRank ?? this.nextPin() });

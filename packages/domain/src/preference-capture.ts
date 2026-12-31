@@ -286,6 +286,13 @@ export function quietRuleText(rule: QuietRule): string {
   return `${ruleSpan(rule)}${rule.tier === 'silent' ? '完全静音' : '按安静工作处理'}${rule.except ? `，${exceptionNames(exceptOf(rule))}除外` : ''}`;
 }
 
+/** 写进某个项目对话里的那一句：点名的例外里有别的项目时只写有几个，不写叫什么；没有别的项目的返回 null（照原来的写）。 */
+export function quietRuleTextIn(rule: QuietRule, projectId: string): string | null {
+  const { except, ...plain } = rule;
+  if (!except || except.every((e) => e.id === projectId)) return null;
+  return `${quietRuleText(plain)}，点名的 ${except.length} 个项目除外`;
+}
+
 const exceptOf = (rule: QuietRule) => (rule.except ?? []).map((e) => ({ kind: 'workspace' as const, label: e.label }));
 
 /** 安静工作那一档谁卡住了（或盯着的事要叫你）照样叫你：没点名的所有项目，点名的只有那几个（P5 第四片包 3；盯着的事见监督审一日验收排练）。 */

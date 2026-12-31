@@ -555,6 +555,45 @@ describe('5 项目对话里的待办', () => {
     expect(store.todos.get(todo.id)).toMatchObject({ note: '他在待办页写的', status: 'todo', plannedOn: null, version: todo.version + 1 });
   });
 
+  it('提醒到点时在管所有项目的安静时段里：写进项目对话的那句，点名的别的项目只写有几个；只点了这个项目的写它的名字；个人空间那句照旧写全', async () => {
+    const except = (...list: [string, string][]) => list.map(([id, name]) => ({ id, label: `项目「${name}」` }));
+    const quiet = (list: [string, string][]) => {
+      for (const p of store.preferences.active()) store.preferences.remove(p.id);
+      const text = `以后晚上十点以后别打扰，${list.map(([, name]) => name).join('、')}除外`;
+      store.preferences.create({ scope: 'long', workspaceId: null, kind: 'notify', topic: 'notify.quiet', rule: { v: 1, from: '22:00', to: '07:00', days: 'every', tier: 'quiet', except: except(...list) }, text, status: 'active', source: 'own_words' });
+      return text;
+    };
+    const held = (by: string) => `到点时在免打扰里（你说的「${by}」），先不响，压到 12 月 18 日（周五）07:00 再告诉你。`;
+    const masked = (n: number) => held(`每天 22:00 到第二天 07:00 按安静工作处理，点名的 ${n} 个项目除外`);
+    const host = (text: string, chat: string, by = 'desktop') => (todos.intercept(chat, text, null, by, null, null as never), store.db.get<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 1`, chat)!.body);
+    const chat = sessionId;
+    const own = (coordinator.sessions(personal) as MainSessionRecord[])[0]!.sessionId;
+
+    let text = quiet([[mini, '小程序']]);
+    const run = await say('晚上十一点提醒我看日志');
+    // 助手记的、助手改的、宿主先认的，和回「不用」以后的那句
+    const added = run.call('todo_add', { title: '看日志', remindAt: '2026-12-17 23:00' });
+    expect(added.receipt).toContain(masked(1));
+    expect(run.call('todo_update', { id: added.id, version: added.version, remindAt: '2026-12-17 23:30' }).receipt).toContain(masked(1));
+    expect(run.call('todo_update', { id: added.id, version: added.version, repeat: { every: 'day', at: '23:00' } }).receipt).toContain(masked(1));
+    expect(host('今晚十一点提醒我关服务', chat)).toContain(masked(1));
+    expect(host('不用', chat)).toContain(masked(1).slice(0, -1));
+    // 个人空间一字不变
+    expect(host('今晚十一点提醒我关煤气', own)).toContain(held(text));
+    expect(todos.board().upcoming.concat(todos.board().today).find((t) => t.title === '关煤气')!.heldText).toContain(text);
+
+    quiet([[mini, '小程序'], [shop, '商城后台']]);
+    expect(host('今晚十一点提醒我备份', chat)).toContain(masked(2));
+    text = quiet([[shop, '商城后台']]);
+    expect(host('今晚十一点提醒我发版', chat)).toContain(held(text));
+    // 接着群的：群里说的那句也一样
+    quiet([[mini, '小程序']]);
+    const group = store.channels.upsertConversation({ provider: 'feishu', account: 'app', tenant: '', chatId: 'g-held', threadKey: '', kind: 'group' }, null, '项目群');
+    store.channels.setMainSession(group.id, chat);
+    expect(host('今晚十一点提醒我交周报', chat, 'feishu')).toContain(masked(1));
+    expect(store.db.all(`SELECT id FROM messages WHERE session_id = ? AND body LIKE '%小程序%'`, chat)).toEqual([]);
+  });
+
   it('同名的只问这个项目里的：别处有同名的，不问也不说出来', async () => {
     const rule = { kind: 'recurring' as const, fireAt: null, rule: { every: 'day' as const, at: '21:00' }, nextFireAt: at(17, 21).toISOString() };
     const here = store.todos.create({ workspaceId: shop, title: '看日志', source: 'desk' }, rule).record;

@@ -1,6 +1,6 @@
 import type { FocusView, MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, QuietToolArgs, HoldRule, StorePort, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { dayText, localDate, passedText, withLate, asksToForget, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, whenText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { dayText, localDate, passedText, withLate, asksToForget, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, quietRuleTextIn, whenText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
 import type { MemoryService } from './memory-service.js';
 import { clearPersonalData, exportPersonalData } from './personal-data.js';
 import { personalSpaceOf } from './personal-space.js';
@@ -614,9 +614,7 @@ export class PreferenceService {
   /** 时段那一句。项目对话里，管所有项目的那几条点名的例外只写有几个，不写别的项目叫什么。 */
   private quietText(p: PreferenceRecord, project: WorkspaceRecord | null): string {
     const rule = withCurrentNames(p.rule as QuietRule, new Map(this.store.tasks.listWorkspaces().map((w) => [w.id, w.name]))) as QuietRule;
-    if (!project || !rule.except || rule.except.every((e) => e.id === project.id)) return quietRuleText(rule);
-    const { except, ...plain } = rule;
-    return `${quietRuleText(plain)}，点名的 ${except.length} 个项目除外`;
+    return (project && quietRuleTextIn(rule, project.id)) ?? quietRuleText(rule);
   }
 
   /** 一条在哪一层发给助手（选「全部」时算「没发给助手」用）：长期和私事按个人空间，项目级按那个项目，会话级按那个对话。 */

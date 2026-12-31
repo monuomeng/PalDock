@@ -290,7 +290,14 @@ describe('对外 MCP 接口（试验）', () => {
       const text = tools(['todo_add', { title: '塞进来的' }], ['todo_list', {}], ['todo_update', { ...mine, status: 'cancelled' }], ['todo_update', { ...mine, note: '改了' }], ['quiet_hours', { action: 'list' }], ['quiet_hours', { action: 'set', from: '00:00', to: '23:59', scope: 'all' }]);
       await mcp.tool('send_message', { sessionId: session!.sessionId, text, waitSeconds: 20 });
       expect(rows()).toBe(before);
+      // 他设了管所有项目、点名了别的项目的安静时段，再在这段对话里设提醒：宿主那句回执里没有那个项目的名字
+      const clock = (hours: number) => new Date(Date.now() + hours * 3_600_000).toTimeString().slice(0, 5);
+      const { preferences } = (service as unknown as { store: { preferences: { create(input: object): unknown } } }).store;
+      preferences.create({ scope: 'long', workspaceId: null, kind: 'notify', topic: 'notify.quiet', rule: { v: 1, from: clock(-1), to: clock(12), days: 'every', tier: 'quiet', except: [{ id: far.id, label: '项目「two」' }] }, text: '以后都别打扰，two 除外', status: 'active', source: 'own_words' });
+      await call('chat.send', { sessionId: session!.sessionId, text: '10 分钟后提醒我看日志', idempotencyKey: 'remind-me-1' });
       const read = JSON.stringify((await mcp.tool('read_messages', { sessionId: session!.sessionId })).value);
+      expect(read).toContain('点名的 1 个项目除外');
+      expect(read).not.toContain('two');
       // 助手那一轮确实调了、被拒了，拒的话里也没有标题
       expect(read).toContain('要改这个项目的待办吗？是哪一条、改成什么？');
       expect(read).toContain('不列他的安静时段');
