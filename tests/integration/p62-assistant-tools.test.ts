@@ -407,13 +407,19 @@ describe('4 盯着项目', () => {
     expect([kinds(shop), kinds(mini)]).toEqual([[], ['local_check']]);
   });
 
-  it('不是本人直接说的不建也不撤，返回问句；群里那一轮没有这个工具；列随时可以', async () => {
+  it('不是本人直接说的不建也不撤，返回问句；外部客户端在个人空间排着的那一轮什么都不说；群里那一轮没有这个工具', async () => {
     const watched = store.inspection.addRule({ workspaceId: mini, kind: 'local_check', label: null, source: 'page', sourceMessageId: null }).rule.id;
-    let grouped = 0;
+    let [grouped, refused] = [0, 0];
     await notHisWords((run) => {
       if (!names(run).includes('project_watch')) {
         grouped++;
         expect(() => run.call('project_watch', add)).toThrow('project_watch 只在和你的对话里能用');
+        return;
+      }
+      // 头两轮：外部客户端说的，和它说过话之后的任务事件
+      if (refused < 2) {
+        refused++;
+        for (const args of [add, { action: 'remove', project: '小程序' }, { action: 'list' }]) expect(() => run.call('project_watch', args)).toThrow('这一轮不是用户本人说的，不说他盯着哪些项目');
         return;
       }
       expect(run.call('project_watch', add)).toMatchObject({ applied: false, ask: '要盯着「商城后台」，本地检查再失败就叫你吗？' });
@@ -423,6 +429,39 @@ describe('4 盯着项目', () => {
     expect(grouped).toBe(1);
     expect(kinds(shop)).toEqual([]);
     expect(store.inspection.rule(watched)).toBeDefined();
+  });
+
+  it('外部客户端在项目对话里开的那一轮、它说过话之后的任务事件：只碰得到这个项目，别的项目叫什么、盯着什么都不说', async () => {
+    store.inspection.addRule({ workspaceId: mini, kind: 'local_check', label: null, source: 'page', sourceMessageId: null });
+    store.inspection.addRule({ workspaceId: shop, kind: 'local_check', label: null, source: 'page', sourceMessageId: null });
+    sessionId = coordinator.newSession(shop).sessionId;
+    const said = (run: FakeRun, args: object) => {
+      try {
+        return JSON.stringify(run.call('project_watch', args));
+      } catch (e) {
+        return `${(e as { code: string }).code}:${(e as Error).message}`;
+      }
+    };
+    const here = JSON.stringify({ applied: true, rules: [{ project: '商城后台', rule: '替我盯着：本地检查再失败就叫你', paused: false }] });
+    const event = () =>
+      round(() => {
+        store.db.run(`UPDATE wakes SET started_at = '2020-01-01T00:00:00.000Z' WHERE trigger = 'task_event'`);
+        store.coordinator.addWake({ sessionId, trigger: 'task_event', dedupeKey: `evt:${runs.length}:task:x`, summary: '任务事件' });
+        coordinator.poke(sessionId);
+      });
+    for (const open of [() => say('列一下盯着哪些', '某个客户端'), event]) {
+      const run = await open();
+      const about = (name: string) => [{ action: 'list' }, { action: 'add', kind: 'local_check' }, { action: 'remove' }].map((a) => said(run, { ...a, project: name }));
+      // 有这个项目、没有这个项目，说的一字不差
+      expect(new Set([...about('小程序'), ...about('没有这个')])).toEqual(new Set(['unauthorized:这一轮不是用户本人说的，只能看这个对话所在的项目，也不说别的项目的情况；要看或要改，请他自己在对话里说']));
+      expect([said(run, { action: 'list' }), said(run, { action: 'list', project: '商城后台' })]).toEqual([here, here]);
+      expect(said(run, { action: 'add', kind: 'new_issue' })).toContain('要盯着「商城后台」');
+      expect(said(run, { action: 'remove' })).toContain('要不盯「商城后台」了吗');
+    }
+    expect([kinds(shop), kinds(mini)]).toEqual([['local_check'], ['local_check']]);
+    // 他说过话之后的任务事件照旧看得到别的项目
+    await say('你好');
+    expect(said(await event(), { action: 'list', project: '小程序' })).toContain('"applied":true');
   });
 
   it('一句话几件事：盯着、设免打扰、停提醒接着办，都还算本人那一轮；返回里没有 GitHub 来的字', async () => {

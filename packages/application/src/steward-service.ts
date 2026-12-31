@@ -625,10 +625,14 @@ export class StewardService {
   /**
    * project_watch（协调助手的工具）：建、撤只认你本人那一轮（ownWords 是那句话，不是本人那一轮为空），办成了宿主在对话里发回执；
    * 没办成的返回 applied: false，带要问你的 ask 或原因 reason。项目名一字不差且唯一才算，相近的不替你挑。
+   * hereOnly：不是你本人的话、也不是任务事件开的那一轮，只碰得到这个对话所在的项目；点了别的名字一律按同一句拒，不说有没有这个项目。
    */
-  toolWatch({ action, project, kind, label }: WatchToolArgs, { sessionId, workspaceId, ownWords }: { sessionId: string; workspaceId: string; ownWords: MessageRecord | undefined }): WatchToolResult {
+  toolWatch({ action, project, kind, label }: WatchToolArgs, { sessionId, workspaceId, ownWords, hereOnly }: { sessionId: string; workspaceId: string; ownWords: MessageRecord | undefined; hereOnly: boolean }): WatchToolResult {
     const here = this.projectOf(workspaceId);
-    const target = project === undefined ? here : this.namedProject(project);
+    if (hereOnly && (!here || (project !== undefined && project !== here.name))) {
+      throw new CodedError('unauthorized', `这一轮不是用户本人说的，${here ? '只能看这个对话所在的项目，也不说别的项目的情况' : '不说他盯着哪些项目'}；要看或要改，请他自己在对话里说`);
+    }
+    const target = hereOnly || project === undefined ? here : this.namedProject(project);
     if (action === 'list') {
       if (project !== undefined && !target) return { applied: false, reason: this.unknownProject(project) };
       const of = project === undefined && !here ? this.projects() : [target!];

@@ -286,7 +286,7 @@ export class McpGateway {
       if (!round) return deny('unauthorized', 'watch_only', `${tool} 只在和你的对话里能用`);
       const args = WATCH_TOOLS[tool].args.safeParse(rawArgs ?? {});
       if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
-      return this.guarded(caller, actor, tool, () => this.runWatch(args.data, round));
+      return this.guarded(caller, actor, tool, () => this.runWatch(caller, args.data, round));
     }
     if (isMemoryTool(tool)) {
       const round = this.preferenceRound(caller, before);
@@ -387,10 +387,10 @@ export class McpGateway {
     };
   }
 
-  private runWatch(args: WatchToolArgs, round: PreferenceRound): unknown {
+  private runWatch(caller: McpCaller, args: WatchToolArgs, round: PreferenceRound): unknown {
     const steward = this.deps.steward?.();
     if (!steward) throw new CodedError('unavailable', '关注规则没启动');
-    return steward.toolWatch(args, { sessionId: round.sessionId, workspaceId: round.workspaceId, ownWords: round.onlyPaldockTools ? round.ownWords : undefined });
+    return steward.toolWatch(args, { sessionId: round.sessionId, workspaceId: round.workspaceId, ownWords: round.onlyPaldockTools ? round.ownWords : undefined, hereOnly: !this.userOrTaskRound(caller) });
   }
 
   private runMemory<N extends MemoryToolName>(tool: N, args: MemoryToolArgs<N>, workspaceId: string, round: PreferenceRound | undefined): unknown {
