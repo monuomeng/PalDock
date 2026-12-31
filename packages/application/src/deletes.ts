@@ -71,8 +71,8 @@ const DELETERS = /^(?:rm|rmdir|rd|del|erase|remove-item|ri|rimraf|del-cli|trash|
 /** 现在所在的目录，几种写法。 */
 const HERE = /\$\(\s*pwd\s*\)|`pwd`|\$\{PWD\}|\$PWD(?:\.Path)?\b|\(\s*(?:Get-Location|gl|pwd)\s*\)(?:\.Path)?|%CD%/gi;
 const FIND_DELETES = /(?:^|\s)-(?:delete|(?:exec|execdir|ok|okdir)\s+(?:\S*\/)?(?:rm|rmdir|unlink|shred))(?=\s|$)/;
-/** 内联代码里删目录的调用，目标是写死的字符串或当前目录。 */
-const CODE_DELETES = /\b(?:rm|rmSync|rmdir|rmdirSync|rmtree|rm_rf|rm_r|remove_dir|remove|removeSync|unlink|unlinkSync|emptyDir|emptyDirSync|rimraf|rimrafSync|sync)\s*\(\s*(?:(["'`])(.*?)\1|process\.cwd\(\)|os\.getcwd\(\)|Dir\.pwd)/g;
+/** 内联代码里删目录的调用，目标是写死的字符串或当前目录。光一个 sync 不算：glob.sync 是找文件，rimraf.sync、del.sync 才是删。 */
+const CODE_DELETES = /\b(?:rm|rmSync|rmdir|rmdirSync|rmtree|rm_rf|rm_r|remove_dir|remove|removeSync|unlink|unlinkSync|emptyDir|emptyDirSync|rimraf|rimrafSync|(?:rimraf|del)(?:["'`]\s*\))?\s*\.\s*sync|deleteSync|deleteAsync)\s*\(\s*\[?\s*(?:(["'`])(.*?)\1|process\.cwd\(\)|os\.getcwd\(\)|Dir\.pwd)/g;
 const codeDeletes = (code: string, covers: (word: string) => boolean): boolean => [...code.matchAll(CODE_DELETES)].some((m) => covers(m[2] ?? '.'));
 const DOTNET_DELETES = /\bDirectory\]::Delete\(\s*(["'])(.*?)\1/gi;
 
