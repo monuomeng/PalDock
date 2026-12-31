@@ -547,6 +547,14 @@ describe('5 项目对话里的待办', () => {
     expect(store.todos.get(todo.id)!.linkedTaskId).toBe(live.id);
   });
 
+  it('列出来以后别处改过的：拿旧版本来改报冲突，不盖掉那次的改动', async () => {
+    const todo = todoIn(shop, '写文档');
+    const run = await say('那条改到周五');
+    store.todos.update(todo.id, todo.version, { note: '他在待办页写的' });
+    for (const change of [{ note: '助手写的' }, { status: 'cancelled' }, { plannedOn: '2026-12-18' }]) expect(() => run.call('todo_update', { id: todo.id, version: todo.version, ...change })).toThrow('刚被改过');
+    expect(store.todos.get(todo.id)).toMatchObject({ note: '他在待办页写的', status: 'todo', plannedOn: null, version: todo.version + 1 });
+  });
+
   it('同名的只问这个项目里的：别处有同名的，不问也不说出来', async () => {
     const rule = { kind: 'recurring' as const, fireAt: null, rule: { every: 'day' as const, at: '21:00' }, nextFireAt: at(17, 21).toISOString() };
     const here = store.todos.create({ workspaceId: shop, title: '看日志', source: 'desk' }, rule).record;

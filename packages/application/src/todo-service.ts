@@ -698,8 +698,9 @@ export class TodoService {
     }
     if (settling && !mayConfirm) return { applied: false, ask: SETTLE_ASK[settling](todo.title), note: ASK_OWNER };
     if (!mayEdit) return { applied: false, ask: `要改待办「${todo.title}」吗？`, note: ASK_OWNER };
+    if (todo.version !== args.version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
     const now = this.now();
-    const { id, version, remindAt, todayOrder, pinned, dueAt, taskId, ...fields } = args;
+    const { id, version: _version, remindAt, todayOrder, pinned, dueAt, taskId, ...fields } = args;
     const patch: TodoPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
     if (dueAt !== undefined) patch.dueAt = dueAt === null ? null : this.minute(dueAt).toISOString();
     const task = project && taskId ? this.linkable(taskId, project) : null;
@@ -716,7 +717,6 @@ export class TodoService {
       reminder = this.reopen(todo, patch, now);
       record = this.store.todos.get(todo.id)!;
     } else if (Object.keys(patch).length) record = this.update(todo, patch);
-    else if (todo.version !== version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
     if (again) this.deps.publish(this.store.todos.remindAgain(id, again.toISOString()).events);
     // 改了计划日、没另给提醒时间：提醒跟着走（和「推到后天」一样）
     const moved = !again && !settling && record.plannedOn && record.plannedOn !== todo.plannedOn && (args.status === 'postponed' || todo.plannedOn !== null);
