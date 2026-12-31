@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /** Windows 与 macOS 默认文件系统都不区分大小写，路径比较统一转小写；Linux 区分。 */
@@ -39,6 +39,26 @@ export function realOrNearest(path: string): string {
       cur = parent;
     }
   }
+}
+
+/** 一个短文件名现在的真名；不存在、本身是链接（真名是指到的地方的）返回 undefined。 */
+const nameOnDisk = (path: string): string | undefined => {
+  try {
+    return lstatSync(path).isSymbolicLink() ? undefined : basename(realpathSync.native(path));
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Windows 的短文件名（C:\Users\RUNNER~1、ENV~1）换成真名，别的一个字不动：只换写着 ~数字、现在存在的那几段，不跟随链接。
+ * 相对路径从 base 算。别的系统上没有短文件名，原样返回。
+ */
+export function longPath(path: string, base = '', nameOf: ((path: string) => string | undefined) | null = process.platform === 'win32' ? nameOnDisk : null): string {
+  if (!nameOf || !/~\d/.test(path)) return path;
+  let done = '';
+  for (const part of path.split(/([\\/]+)/)) done += /~\d+(?:\.|$)/.test(part) ? (nameOf(resolve(base, done + part)) ?? part) : part;
+  return done;
 }
 
 /** 同一个文件只有一个键：跟随链接，不区分大小写的系统上大小写不同也算同一个。 */

@@ -5,8 +5,6 @@
 export interface PowershellPlace {
   /** 运行目录所在的盘（C）；不在 Windows 上为空。 */
   drive?: string | undefined;
-  /** 把分隔符 \\ 换成 /：宿主不在 Windows 上时，\\ 不会被当成分隔符。 */
-  slashes: boolean;
 }
 
 const TOKEN = /'[^']*'|"(?:[^"`]|`[\s\S])*"|[^\s;|&<>(),='"]+/g;
@@ -21,7 +19,8 @@ export function plainPowershell(command: string, place: PowershellPlace): string
     const text = word.replace(/^["']|["']$/g, '');
     const path = PATH.test(text) && !/:[\\/]{2}/.test(text);
     const one = path ? word.replace(/(?<=[^\\/"'])[\\/]{2,}/g, (m) => m[0]!) : word;
-    return place.slashes && (path || /^\\[A-Za-z][\w.-]+/.test(word)) ? one.replace(/\\/g, '/') : one;
+    // 分隔符一律写成 /：哪个系统上都按同一份判
+    return path || /^\\[A-Za-z][\w.-]+/.test(word) ? one.replace(/\\/g, '/') : one;
   });
 }
 

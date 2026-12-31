@@ -34,7 +34,7 @@ describe('只能由用户批的几类', () => {
 });
 
 it('PowerShell 的写法换成能按路径判的', () => {
-  const plain = (c: string, drive?: string, slashes = true) => plainPowershell(c, { drive, slashes });
+  const plain = (c: string, drive?: string) => plainPowershell(c, { drive });
   expect(plain('gc .\\a\\b.md, "docs\\c d.md"')).toBe('gc ./a/b.md, "docs/c d.md"');
   expect(plain("sls -Pattern '\\d+\\.\\w' a")).toBe("Select-String -Pattern '\\d+\\.\\w' a");
   for (const [from, to] of [
@@ -42,7 +42,7 @@ it('PowerShell 的写法换成能按路径判的', () => {
     ['gc -Path:.env', 'gc -Path .env'], ['gc -Path:"a b.txt"', 'gc -Path "a b.txt"'], ['gci -Recurse:$true -Force:$false a', 'gci -Recurse  a'], ['gci -Include:.env,b', 'gci -Include .env,b'], ["echo '-Path:a'", "echo '-Path:a'"],
     ['gc C:a.md', 'gc C:/a.md'], ['gc "C:a.md"', 'gc "C:/a.md"'], ['gci C:', 'gci C:/'], ['D:; gc a', 'cd D:/; gc a'], ["sls 'a:b' c", "Select-String 'a:b' c"], ['gci a | sls b', 'gci a | Select-String b'], ['echo sls', 'echo sls'], ['curl https://a.com/b//c', 'curl https://a.com/b//c'], ['git show HEAD:a.md', 'git show HEAD:a.md'],
   ] as const) expect(plain(from), from).toBe(to);
-  expect(plain('gc C:a.md; gc D:a\\\\b.md; gci C:', 'c', false)).toBe('gc a.md; gc D:\\a\\b.md; gci .');
+  expect(plain('gc C:a.md; gc D:a\\\\b.md; gci C:', 'c')).toBe('gc a.md; gc D:/a/b.md; gci .');
   expect(environmentCalls('[System.Environment]::GetEnvironmentVariable("A_KEY", [EnvironmentVariableTarget]::User)')).toBe('$env:A_KEY');
   expect(withoutBackticks("gc .e`nv 'a`b'")).toBe("gc .env 'a`b'");
   expect(withoutBackticks('gc a')).toBeNull();

@@ -76,6 +76,7 @@ import {
   environmentCalls,
   isNetworkPath,
   networkNote,
+  plainPatterns,
   plainPowershell,
   userOnly,
   withoutBackticks,
@@ -104,7 +105,7 @@ import {
   type ReceiptActivity,
   type WorkProgress,
 } from '@paldock/domain';
-import { fileKey, describe, isInsideReal, realOrNearest, relativeReal } from '@paldock/platform';
+import { describe, fileKey, isInsideReal, longPath, realOrNearest, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
 import type { GitOpsService } from './git-ops.js';
 import type { OldRuns, StillThere } from './old-runs.js';
@@ -165,6 +166,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { repeatedChange, unclearChangesNote } from './repeated-changes.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
+import { windowsWords } from './windows-words.js';
 import { expandGlobs, expandLooks, followsLinks, globsHit, strayOperand, strayTargets } from './glob-words.js';
 
 /**
@@ -310,6 +312,17 @@ function nextShellDir(command: string, { dir, lost }: ShellAt, own: string): She
     } else if (CD_WORD.test(text)) [at, lost] = [own, true];
   }
   return { dir: statOf(at)?.isDirectory() ? at : own, lost };
+}
+
+/** 命令里的相对路径可能从哪几个目录算：现在的目录、项目根，和写明 cd 去的。 */
+function dirsFrom(command: string, at: string, own: string): string[] {
+  const dirs = [at, own];
+  for (const { text } of segments(command) ?? []) {
+    const to = cdTarget(text);
+    if (to !== null) dirs.push(...dirs.map((d) => resolve(d, to)));
+    if (dirs.length > 16) break;
+  }
+  return [...new Set(dirs)];
 }
 
 /** 一段里不是选项、数字、通配符的词，都是 dir 下现在就有的东西（通配符另外按现在匹配到的展开）。 */
@@ -504,6 +517,8 @@ interface LiveRun {
   /** 执行器开了这一轮（离开 starting）的时间：回执的「已用多久」从这里算，不含启动（AU-15）。 */
   runningAtMs?: number;
   worktree: string | undefined;
+  /** 同一个目录，写成短文件名（C:\Users\RUNNER~1）的换成了真名：审批里的路径都按这一种写法比。 */
+  ownDir?: string;
   handle: RuntimeRun | undefined;
   /** 拿到 handle 之前就要回复的审批（事件可能先于 start() 的返回值送达），拿到后补发。 */
   pendingReplies: [string, RuntimeApprovalDecision, string?][];
@@ -578,7 +593,7 @@ const envValue = (name: string): string | undefined => process.env[name] ?? proc
 
 /** 比较路径用的键：按 cwd 解析成绝对路径；Windows 不分大小写。 */
 const pathKey = (cwd: string, path: string): string => {
-  const full = resolve(cwd, path);
+  const full = longPath(resolve(cwd, path));
   return process.platform === 'win32' ? full.toLowerCase() : full;
 };
 
@@ -1208,7 +1223,7 @@ export class RunSupervisor {
     live.writeRequests.delete(nativeId);
     const command = live.shellAsks.get(nativeId);
     live.shellAsks.delete(nativeId);
-    if (command && decision === 'allow_once' && live.worktree) ({ dir: live.shellDir, lost: live.shellLost } = nextShellDir(command, { dir: live.shellDir ?? live.worktree, lost: live.shellLost }, live.worktree));
+    if (command && decision === 'allow_once' && live.ownDir) ({ dir: live.shellDir, lost: live.shellLost } = nextShellDir(command, { dir: live.shellDir ?? live.ownDir, lost: live.shellLost }, live.ownDir));
     if (writes && decision === 'allow_once') this.recordWrites(live, writes);
     // 没批的命令不会跑：Claude 先报工具调用开始、再来要权限，拒绝后不一定报结束，不能一直算「有命令在跑」（4.7 第 2 条）
     if (decision !== 'allow_once') live.command = undefined;
@@ -1381,6 +1396,7 @@ export class RunSupervisor {
     try {
       const runtime = await this.readyRuntime(executor);
       live.worktree = await this.ensureWorktree(live);
+      live.ownDir = longPath(live.worktree);
       await this.watchReadonly(live);
       // 启动中叫停（P4-12 三个停止时点之一）：执行器还没起就不起了，免得起来再杀
       if (live.cancelRequested) return this.finishCancelled(live);
@@ -1612,6 +1628,7 @@ export class RunSupervisor {
       reply: run.purpose === 'reply',
       spoke: false,
       worktree: subtask.worktreePath ?? undefined,
+      ...(subtask.worktreePath ? { ownDir: longPath(subtask.worktreePath) } : {}),
       handle: undefined,
       pendingReplies: [],
       credentialHints: new Map(),
@@ -1978,7 +1995,7 @@ export class RunSupervisor {
         }));
       case 'approval_result':
         // 命令走到项目外，Claude Code 自己把 Shell 退回了项目目录。这句话取自命令的输出，命令自己也打得出来：只在宿主记着 Shell 在项目外时才认
-        if (event.shellReset && live.worktree && live.shellDir && !live.shellLost && !this.projectDirs(live).some((root) => isInsideReal(root, live.shellDir!)) && isInsideReal(live.worktree, event.shellReset) && isInsideReal(event.shellReset, live.worktree)) live.shellDir = live.worktree;
+        if (event.shellReset && live.ownDir && live.shellDir && !live.shellLost && !this.projectDirs(live).some((root) => isInsideReal(root, live.shellDir!)) && isInsideReal(live.ownDir, event.shellReset) && isInsideReal(event.shellReset, live.ownDir)) live.shellDir = live.ownDir;
         return this.publish(this.settleResult(live, event.nativeRequestId, event.ok, event.detail));
       case 'user_question':
         return this.onUserQuestion(live, event.nativeRequestId, event.questions);
@@ -2019,17 +2036,24 @@ export class RunSupervisor {
     // 连网络路径、读剪贴板、提权只能他批。网络路径要在碰文件系统之前认出来：去看一眼它在不在，本身就连过去了
     const network = [request.cwd, ...(request.readPaths ?? [])].find((p) => p !== undefined && isNetworkPath(p) && (process.platform === 'win32' || p.startsWith('\\\\')));
     // 项目自己就在网络路径上：只有这一类不问，剪贴板和提权照旧
-    const onNetwork = !!live.worktree && isNetworkPath(live.worktree);
+    const onNetwork = !!live.ownDir && isNetworkPath(live.ownDir);
     const windows = process.platform === 'win32';
     const raw = request.command ?? '';
-    if (request.kind === 'command' && request.command && request.shell === 'powershell') request = judgedAs(request, plainPowershell(request.command, { drive: windows ? /^([A-Za-z]):/.exec(request.cwd ?? live.shellDir ?? live.worktree ?? '')?.[1] : undefined, slashes: !windows }));
-    const his = network !== undefined && !onNetwork ? networkNote(network) : request.kind === 'command' ? (userOnly(raw, request.shell, windows, !onNetwork) ?? userOnly(request.command ?? '', request.shell, windows, !onNetwork)) : null;
+    if (request.kind === 'command' && request.command && request.shell === 'powershell') request = judgedAs(request, plainPowershell(request.command, { drive: windows ? /^([A-Za-z]):/.exec(request.cwd ?? live.shellDir ?? live.ownDir ?? '')?.[1] : undefined }));
+    if (request.kind === 'command' && request.command) request = judgedAs(request, plainPatterns(request.command, request.shell));
+    const his = network !== undefined && !onNetwork ? networkNote(network) : request.kind === 'command' ? (userOnly(plainPatterns(raw, request.shell), request.shell, windows, !onNetwork) ?? userOnly(request.command ?? '', request.shell, windows, !onNetwork)) : null;
     if (his) request = { ...request, userOnly: his };
+    // Windows 上一个文件有好几种写法（短文件名、/c/x）：都换成真名再判
+    if (windows && his?.kind !== 'network_path' && live.ownDir) {
+      const long = (p: string) => (isNetworkPath(p) ? p : longPath(p, request.cwd ?? live.ownDir));
+      request = { ...request, ...(request.cwd ? { cwd: long(request.cwd) } : {}), ...(request.readPaths ? { readPaths: request.readPaths.map(long) } : {}), ...(request.paths ? { paths: request.paths.map(long) } : {}) };
+      if (request.kind === 'command' && request.command) request = judgedAs(request, windowsWords(request.command, request.shell, dirsFrom(request.command, request.cwd ?? live.shellDir ?? live.ownDir, live.ownDir)));
+    }
     if (request.kind === 'command' && request.command && request.shell !== 'posix') request = judgedAs(request, environmentCalls(request.command));
     // echo $HOME 这类只打印几个无害变量的，按打印普通文字判
     if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command, envValue));
     if (live.run.runtime === 'claude' && request.kind === 'command' && request.command && request.cwd === undefined) live.shellAsks.set(request.nativeRequestId, request.command);
-    if (live.worktree && request.kind === 'command' && request.command) request = judgedAs(request, inPackageDirs(request.command, live.worktree, request.cwd ?? live.shellDir ?? live.worktree, request.cwd === undefined && !!live.shellLost));
+    if (live.ownDir && request.kind === 'command' && request.command) request = judgedAs(request, inPackageDirs(request.command, live.ownDir, request.cwd ?? live.shellDir ?? live.ownDir, request.cwd === undefined && !!live.shellLost));
     // 宿主直接放行（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：worktree 内的文件改动，
     // 以及 Claude 在 worktree 内跑的普通命令。Codex 的 workspace-write 沙箱本来就不会为这些来要审批，它来审批的命令
     // 都是要越过沙箱的，照旧审批；不认识的执行器同样按越过沙箱对待。规则见 domain 的 classifyCommand / isAutoApproved。
@@ -2061,11 +2085,11 @@ export class RunSupervisor {
     }
     if (this.branchMoved(live)) return this.reply(live, request.nativeRequestId, 'deny');
     if (request.userOnly?.kind === 'network_path') return this.askApproval(live, request, undefined);
-    if (live.worktree) {
-      let operation = operationOf(request, live.worktree);
+    if (live.ownDir) {
+      let operation = operationOf(request, live.ownDir);
       const actor = `run:${live.run.id}`;
       // 宿主禁止写路径（P4-17，2026-12-01 Willem 定）：同仓库其他工作树、git 管理目录不许直接写，命中的直接拒绝、不转给你
-      const own = live.worktree;
+      const own = live.ownDir;
       const same = (a: string, b: string) => isInsideReal(a, b) && isInsideReal(b, a);
       const hit = protectedWriteHit(request, {
         cwd: request.cwd ?? own,
@@ -2219,7 +2243,7 @@ export class RunSupervisor {
   /** 脚本正文里有远程变更、认不得的 git、直接打出凭据的：和直接跑那条命令一样问你。 */
   private asksScripts(live: LiveRun, request: RuntimeApprovalRequest, scripts: ScriptLook): boolean {
     const { remote, git } = scripts.verdict;
-    const reads = scripts.prints.some((p) => credentialRead(p.text, { cwd: p.dir, root: live.worktree!, sensitive: (path) => this.sensitive(path) })?.kind === 'read');
+    const reads = scripts.prints.some((p) => credentialRead(p.text, { cwd: p.dir, root: live.ownDir!, sensitive: (path) => this.sensitive(path) })?.kind === 'read');
     if (!remote && !git && !reads) return false;
     this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), remote ? `ask:remote_change:${remote.kind}` : git ? `ask:git:${git.kind}` : 'ask:script_credentials');
     this.askApproval(live, request, reads && !remote && !git ? 'sensitive' : undefined, undefined, scripts);
@@ -2262,7 +2286,7 @@ export class RunSupervisor {
    * - 递归搜索会扫到的：第一次告诉它怎么排除，原样再来的问你。
    */
   private guardsCredentials(live: LiveRun, request: Judged): boolean {
-    const root = live.worktree!;
+    const root = live.ownDir!;
     // 打印名字像凭据的变量：给不出「只有名字」的版本，直接问
     if (request.printsCredentials) {
       this.askApproval(live, request, 'sensitive');
@@ -2294,7 +2318,7 @@ export class RunSupervisor {
    * 代批席位、开工会这些什么都不能批的轮次也放行它。
    */
   private justLooks(live: LiveRun, request: Judged): boolean {
-    const root = live.worktree;
+    const root = live.ownDir;
     if (!root || request.beyondCommand || request.userOnly) return false;
     const sensitive = (p: string) => this.sensitive(p);
     const ctx = { cwd: request.cwd, hint: live.shellDir, root, shell: request.shell, sensitive };
@@ -2316,7 +2340,7 @@ export class RunSupervisor {
    */
   private delegationState(live: LiveRun, request: RuntimeApprovalRequest): string {
     const { store } = this.deps;
-    const own = live.worktree ?? '';
+    const own = live.ownDir ?? '';
     return JSON.stringify([
       store.grants.project(live.task.workspaceId).version,
       store.tasks.getTask(live.task.id)?.title ?? null,
@@ -2365,10 +2389,10 @@ export class RunSupervisor {
     // 认不全的再换成能逐段核对的样子看一遍（delegableForm）；席位看到的始终是原文
     const steps = delegableShape(request.command);
     const form = steps ? { steps, text: request.command } : request.command.length <= READONLY_DELEGATE_MAX ? delegableForm(request.command) : null;
-    const from = request.cwd ? [request.cwd] : [live.shellDir ?? live.worktree!, live.worktree!];
-    if (!form || !from.some((dir) => shapeInOwnDir(form.steps, live.worktree!, dir))) return null;
+    const from = request.cwd ? [request.cwd] : [live.shellDir ?? live.ownDir!, live.ownDir!];
+    if (!form || !from.some((dir) => shapeInOwnDir(form.steps, live.ownDir!, dir))) return null;
     // 第二层：整条命令再过 readonlyDelegateBlock 和敏感路径
-    const block = readonlyDelegateBlock(form.text, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, form.steps);
+    const block = readonlyDelegateBlock(form.text, { worktree: live.ownDir!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, form.steps);
     if (block || this.touchesSensitive(live, request)) return null;
     return ask;
   }
@@ -2377,13 +2401,13 @@ export class RunSupervisor {
   private readsRepository(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     const command = request.command ?? '';
     const parts = segments(command)?.map((p) => ({ ...p, text: withoutTail(p.text) }));
-    const from = request.cwd ?? live.shellDir ?? live.worktree!;
+    const from = request.cwd ?? live.shellDir ?? live.ownDir!;
     const looks = (text: string, piped: boolean) => {
       const step = lookStepOf(text, piped);
       return !!step && step.kind !== 'cd' && step.kind !== 'test' && (step.kind !== 'text' || step.files.every((f) => existsSync(resolve(from, f))));
     };
     if (!parts?.some(({ text }) => readsWithGit(text)) || !parts.every(({ text, piped }) => readsWithGit(text) || looks(text, piped)) || !this.staysInProject(live, request)) return false;
-    return commandWords(command, from, homedir(), resolve).every((p) => p === '/dev/null' || isInsideReal(live.worktree!, p));
+    return commandWords(command, from, homedir(), resolve).every((p) => p === '/dev/null' || isInsideReal(live.ownDir!, p));
   }
 
   /** 每一段都认得：看东西、跑测试，或者构建、代码检查。 */
@@ -2411,7 +2435,7 @@ export class RunSupervisor {
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）要跑的命令，按 coordinatorReadOnly 判断能不能直接放行。 */
   private coordinatorReadsProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     if (request.kind !== 'command' || !request.command || !this.readsOnlyRound(live)) return false;
-    const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
+    const root = longPath(this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath ?? '');
     if (!root || !this.staysInProject(live, request)) return false;
     const cwd = request.cwd ?? root;
     const command = !request.cwd && live.shellDir && live.shellDir !== root && globsHit(request.command, live.shellDir) ? null : expandGlobs(request.command, cwd, { dots: request.shell !== 'posix' });
@@ -2438,10 +2462,10 @@ export class RunSupervisor {
     if (op === 'inventory_worktrees' && this.touchesSensitive(live, request)) op = 'read_sensitive';
     // 给人看的、记指纹的都用原文，不用去掉排除项、换过写法的那一份
     const command = originalOf(request) || request.summary;
-    const target = op === 'launch_outside_sandbox' ? launchScope(request.script ?? command, live.worktree!, request.cwd ?? live.shellDir ?? live.worktree!) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
+    const target = op === 'launch_outside_sandbox' ? launchScope(request.script ?? command, live.ownDir!, request.cwd ?? live.shellDir ?? live.ownDir!) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
     const upload = request.kind === 'command' && hasUpload(command);
     // 对话没有「任务结束」：不按「本任务内同范围」记住，每次都重新判
-    const fingerprint = live.task.kind === 'conversation' ? null : scopeFingerprint({ target, artifactSha256: [this.artifactHash(request.cwd ?? live.worktree!, target), request.kind === 'command' ? usedScripts(request.script ?? command, live.worktree!, request.cwd ?? live.shellDir) : null].filter(Boolean).join(':') || null, dirs: scope.writeDirs, network: scope.network, upload, ...(request.kind === 'command' && target === (request.script ?? command) ? { exact: target } : {}), grantVersion: project.version, configSha256: scripts?.sha256 ?? configSha256(request.cwd ?? live.worktree!, live.worktree!) });
+    const fingerprint = live.task.kind === 'conversation' ? null : scopeFingerprint({ target, artifactSha256: [this.artifactHash(request.cwd ?? live.ownDir!, target), request.kind === 'command' ? usedScripts(request.script ?? command, live.ownDir!, request.cwd ?? live.shellDir) : null].filter(Boolean).join(':') || null, dirs: scope.writeDirs, network: scope.network, upload, ...(request.kind === 'command' && target === (request.script ?? command) ? { exact: target } : {}), grantVersion: project.version, configSha256: scripts?.sha256 ?? configSha256(request.cwd ?? live.ownDir!, live.ownDir!) });
     const exceptions = store.grants.exceptions(live.task.id).filter((e) => e.op === op);
     const reused = scope.tiers[op] !== 'allowed';
     // 升级前把某个角色设成「每条都审批」的项目，按 2026-11-27 的决定已经升级成「我来批」（项目授权）：可以代批的问你，
@@ -2494,7 +2518,7 @@ export class RunSupervisor {
     const steps = delegableShape(rest);
     const form = steps ? { steps, text: rest } : rest.length <= READONLY_DELEGATE_MAX ? delegableForm(rest) : null;
     if ((live.policy.isolation === 'readonly' || this.readsOnlyRound(live)) && WRITES_COPY.test(rest)) return false;
-    const block = readonlyDelegateBlock(form?.text ?? rest, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, form?.steps);
+    const block = readonlyDelegateBlock(form?.text ?? rest, { worktree: live.ownDir!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, form?.steps);
     if (block === null || block === 'indirect') return true;
     if (live.policy.isolation === 'readonly') return false;
     return !['hidden', 'remote', 'env', 'message', 'outside'].includes(block) && (project.network !== 'off' || (block !== 'network' && block !== 'install'));
@@ -2503,7 +2527,7 @@ export class RunSupervisor {
   /** 这个项目自己的目录：这一轮的工作目录和项目目录（独立工作目录里共用的 node_modules 指到那里）。 */
   private projectDirs(live: LiveRun): string[] {
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
-    return [live.worktree!, ...(root ? [root] : [])];
+    return [live.ownDir!, ...(root ? [longPath(root)] : [])];
   }
 
   /** 项目授权现在是不是「只读」。每次都读最新的：干活途中改成只读，下一个请求就按只读判。 */
@@ -2577,13 +2601,13 @@ export class RunSupervisor {
   private staysInProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     const command = request.command ?? '';
     const to = cdTarget(segments(command)?.[0]?.text ?? '');
-    const from = to !== null && isAbsolute(to) && statOf(to)?.isDirectory() ? to : (request.cwd ?? live.shellDir ?? live.worktree!);
+    const from = to !== null && isAbsolute(to) && statOf(to)?.isDirectory() ? to : (request.cwd ?? live.shellDir ?? live.ownDir!);
     return !followsLinks(command) && this.projectDirs(live).some((root) => isInsideReal(root, from));
   }
 
   /** 写着项目里、真实位置在项目外的有哪些（操作数、要读的文件、运行目录），给席位和用户看的一句话。 */
   private realPlaces(live: LiveRun, request: RuntimeApprovalRequest): string | undefined {
-    const own = live.worktree;
+    const own = live.ownDir;
     if (!own) return undefined;
     const roots = this.projectDirs(live);
     const inside = (p: string) => roots.some((root) => isInsideReal(root, p));
@@ -2598,26 +2622,26 @@ export class RunSupervisor {
 
   private looks(live: LiveRun, request: RuntimeApprovalRequest): SafeSteps | null {
     if (!this.staysInProject(live, request)) return null;
-    const from = (hint?: string) => safeSteps(request.command ?? '', live.worktree!, request.cwd, request.shell, (p) => this.sensitive(p), hint);
+    const from = (hint?: string) => safeSteps(request.command ?? '', live.ownDir!, request.cwd, request.shell, (p) => this.sensitive(p), hint);
     // 记的目录可能不准（子助手有自己的 Shell）：从那里说不准就再按项目根目录看一遍。带通配符、在那里匹配得到东西的不再看：根目录下没事不等于那里没事
     const here = from(live.shellDir);
-    return here?.sure || !live.shellDir || live.shellDir === live.worktree || globsHit(request.command ?? '', live.shellDir) ? here : ((root) => (root?.sure ? root : (here ?? root)))(from());
+    return here?.sure || !live.shellDir || live.shellDir === live.ownDir || globsHit(request.command ?? '', live.shellDir) ? here : ((root) => (root?.sure ? root : (here ?? root)))(from());
   }
 
   /** 每一段都认得是查看，只是有的看到项目外去了：看的东西都在、都不敏感，搜的目录里没有凭据。 */
   private looksOutside(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     if (request.kind !== 'command') return false;
     const command = request.command ?? '';
-    const anywhere = [...new Set([live.worktree!, homedir(), tmpdir()].map((p) => parse(resolve(p)).root))];
-    const sensitive = (p: string) => this.sensitive(p) || (SEARCHES_TEXT.test(command) && !!statOf(p)?.isDirectory() && !isInsideReal(live.worktree!, p) && holdsCredentials(p, (f) => this.sensitive(f)));
-    if (sensitive(request.cwd ?? live.shellDir ?? live.worktree!)) return false;
-    const looks = safeSteps(command, live.worktree!, request.cwd, request.shell, sensitive, live.shellDir, anywhere);
+    const anywhere = [...new Set([live.ownDir!, homedir(), tmpdir()].map((p) => parse(resolve(p)).root))];
+    const sensitive = (p: string) => this.sensitive(p) || (SEARCHES_TEXT.test(command) && !!statOf(p)?.isDirectory() && !isInsideReal(live.ownDir!, p) && holdsCredentials(p, (f) => this.sensitive(f)));
+    if (sensitive(request.cwd ?? live.shellDir ?? live.ownDir!)) return false;
+    const looks = safeSteps(command, live.ownDir!, request.cwd, request.shell, sensitive, live.shellDir, anywhere);
     return !!looks && !looks.tests;
   }
 
   private runsTests(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     const command = request.command ?? '';
-    const own = live.worktree!;
+    const own = live.ownDir!;
     if (!this.staysInProject(live, request)) return false;
     return runsTestsIn(command, own, request.cwd ?? own) || ((looks) => !!looks?.tests && looks.sure)(this.looks(live, request));
   }
@@ -2634,7 +2658,7 @@ export class RunSupervisor {
     // git 认不得的也一样（独立审查第 4 条）；读敏感路径的照旧按敏感问
     const git = request.kind === 'command' && !remote && !read ? (scripts?.verdict.git ?? gitAskOf(request.command ?? '')) : null;
     if (remote || git) grant = undefined;
-    const riskLevel = remote || git || request.userOnly ? 'high' : read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
+    const riskLevel = remote || git || request.userOnly ? 'high' : read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.ownDir ?? '');
     // 外部渠道据此不露路径：读敏感路径（含按授权判成的），改文件、命令碰到敏感路径的也算；敏感的只能你批，不交协调助手
     const sensitive = !!request.userOnly || read === 'sensitive' || grant?.op === 'read_sensitive' || this.touchesSensitive(live, request);
     const toCoordinator = !remote && !sensitive && (read === 'coordinator' || !!grant?.toCoordinator);
@@ -2682,7 +2706,7 @@ export class RunSupervisor {
     live.approvals.set(change.record.id, request.nativeRequestId);
     (live.askedBy ??= new Map()).set(request.nativeRequestId, change.record.id);
     if (request.kind === 'file_change' && request.paths?.length) {
-      const cwd = request.cwd ?? live.worktree ?? '';
+      const cwd = request.cwd ?? live.ownDir ?? '';
       (live.fileApprovals ??= new Map()).set(change.record.id, { keys: request.paths.map((p) => pathKey(cwd, p)), paths: request.paths });
     }
     if (toCoordinator) {
@@ -2699,7 +2723,7 @@ export class RunSupervisor {
    * 命令按词判（commandWords：带不带斜杠都算，~ 和 $HOME 换成主目录）。
    */
   private touchesSensitive(live: LiveRun, request: RuntimeApprovalRequest): boolean {
-    const cwd = request.cwd ?? live.worktree ?? '';
+    const cwd = request.cwd ?? live.ownDir ?? '';
     const paths =
       request.kind === 'command'
         ? commandWords(request.command ?? '', cwd, homedir(), resolve)
@@ -2712,7 +2736,7 @@ export class RunSupervisor {
     const paths = request.readPaths?.length ? request.readPaths : request.kind === 'command' ? readOnlyPaths(request.command ?? '', request.shell) : null;
     if (!paths?.length) return false;
     const logs = this.deps.store.processes.ofSubtask(live.subtask.id).flatMap((p) => (p.kind === 'job' && p.logPath ? [p.logPath] : []));
-    const cwd = request.cwd ?? live.worktree ?? '';
+    const cwd = request.cwd ?? live.ownDir ?? '';
     return paths.every((p) => logs.some((log) => isInsideReal(log, resolve(cwd, p))));
   }
 
@@ -2728,7 +2752,7 @@ export class RunSupervisor {
   private readRoute(live: LiveRun, request: RuntimeApprovalRequest, paths: readonly string[]): ReadRoute {
     const real = (p: string) => {
       try {
-        return realpathSync(p);
+        return realpathSync.native(p);
       } catch {
         return p;
       }
@@ -2736,7 +2760,7 @@ export class RunSupervisor {
     const startMs = Date.parse(live.run.startedAt);
     return routeRead({
       paths,
-      inside: (p) => isInsideReal(live.worktree!, p),
+      inside: (p) => isInsideReal(live.ownDir!, p),
       sensitive: (p) => this.sensitive(p),
       createdThisRun: (p) => {
         try {
@@ -2839,7 +2863,7 @@ export class RunSupervisor {
     const asked = live.fileApprovals;
     if (!asked?.size) return [];
     const seen = (live.written ??= new Set());
-    for (const p of written) seen.add(pathKey(live.worktree ?? '', p));
+    for (const p of written) seen.add(pathKey(live.ownDir ?? '', p));
     const { runs } = this.deps.store;
     return runs.awaitingOutcome(live.run.id).flatMap((a) => {
       const want = asked.get(a.id);
