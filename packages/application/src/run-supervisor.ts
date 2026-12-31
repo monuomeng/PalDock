@@ -104,7 +104,7 @@ import {
   type ReceiptActivity,
   type WorkProgress,
 } from '@paldock/domain';
-import { describe, isInsideReal, realOrNearest, relativeReal } from '@paldock/platform';
+import { fileKey, describe, isInsideReal, realOrNearest, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
 import type { GitOpsService } from './git-ops.js';
 import type { OldRuns, StillThere } from './old-runs.js';
@@ -2272,7 +2272,7 @@ export class RunSupervisor {
     const plain = request.kind === 'command' && request.shell !== 'posix' ? withoutBackticks(request.command ?? '') : null;
     const found = request.kind === 'command' ? (credentialRead(request.command ?? '', ctx) ?? (plain !== null ? credentialRead(plain, ctx) : null)) : request.readPaths?.length ? toolRead(request, ctx) : null;
     if (!found) return false;
-    const key = found.kind === 'sweep' ? `sweep:${request.command ?? request.detail}` : found.files.map((f) => resolve(f)).sort().join('\n');
+    const key = found.kind === 'sweep' ? `sweep:${request.command ?? request.detail}` : [...new Set(found.files.map(fileKey))].sort().join('\n');
     const times = (live.credentialHints.get(key) ?? 0) + 1;
     live.credentialHints.set(key, times);
     const name = (file: string) => (isInsideReal(root, file) ? relative(root, file).replace(/\\/g, '/') : basename(file));

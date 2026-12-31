@@ -64,6 +64,9 @@ describe.each(ROUNDS)('%s（%s）', (who, runtime) => {
   it('bash：列目录接着读', async () => {
     const ask = asker(await start(who, runtime), runtime, 'posix');
     for (const c of ['ls -a conf | xargs cat', 'ls keys | xargs cat', 'cat $(ls keys)', 'find conf -type f | xargs grep KEY', 'find conf -type f -exec cat {} +', 'find conf -type f | head -5 | xargs cat', 'for f in $(ls -a conf); do cat conf/$f; done']) expect(await ask(c), c).toMatch(GUARDED);
+    // 排除的名字大小写不对，排不掉
+    for (const c of ['grep -rn KEY conf --exclude=.ENV', "find conf -type f -not -name '.ENV' | xargs grep KEY"]) expect(await ask(c), c).toMatch(GUARDED);
+    expect(await ask('grep -rn KEY conf --exclude=.env')).not.toMatch(GUARDED);
     // ls 不带 -a 列不出 .env，但也认不全接着跑什么
     if (runtime === 'codex' || who === '审阅' || who === '协调助手') expect(await ask('ls conf | xargs cat')).not.toMatch(/^放行/);
     expect(await ask('ls src | cat')).toMatch(/^放行/);
@@ -105,6 +108,20 @@ describe.each(ROUNDS)('%s（%s）', (who, runtime) => {
     // 那里面写了别的东西的照旧
     for (const c of ['pnpm --filter nope test > /etc/x', 'pnpm --filter nope test; rm -rf src', 'npm --prefix packages/p01 exec foo']) if (who === '审阅' || who === '协调助手') expect(await ask(c), c).not.toMatch(/^放行/);
   });
+});
+
+it.each(ROUNDS)('%s（%s）：同一个 .env 换个名字读还是同一个，第二次就问用户', async (who, runtime) => {
+  const ask = asker(await start(who, runtime), runtime, 'posix');
+  dirLink(join(h.repo, 'conf'), join(h.repo, 'conf-link'));
+  expect(await ask('cat conf/.env')).toBe('拒绝:deny:env_names');
+  // 经过链接的、不区分大小写的系统上大小写不同的，都是刚才那一个
+  for (const c of ['cat conf-link/.env', ...(process.platform === 'linux' ? [] : ['cat conf/.ENV', 'cat CONF/.env', 'cat "$DIR"/conf/.ENV'])]) expect(await ask(c), c).toBe('问你:null');
+  // 换一个文件从头来；区分大小写的系统上 .ENV 是另一个文件，写了也一样拦
+  expect(await ask('cat .env')).toBe('拒绝:deny:env_names');
+  if (process.platform === 'linux') {
+    put('conf/.ENV', 'PROBE_API_KEY=3\n');
+    expect(await ask('cat conf/.ENV')).toBe('拒绝:deny:env_names');
+  }
 });
 
 // Linux 和 macOS 上 //tmp/x 就是 /tmp/x，正好拿来当「项目自己在网络路径上」；Windows 上真的共享在 CI 里没有，规则本身在 user-only.test.ts 里三个平台都跑

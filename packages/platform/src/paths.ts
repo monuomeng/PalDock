@@ -41,6 +41,9 @@ export function realOrNearest(path: string): string {
   }
 }
 
+/** 同一个文件只有一个键：跟随链接，不区分大小写的系统上大小写不同也算同一个。 */
+export const fileKey = (path: string): string => normalize(realOrNearest(path));
+
 /** 同 isInside，但两边都按真实路径比较（软链的项目、macOS 的临时目录、Windows 盘符大小写不同时也判断正确）。 */
 export function isInsideReal(root: string, path: string): boolean {
   return !foreignPath(path) && isInside(realOrNearest(root), realOrNearest(resolve(root, path)));

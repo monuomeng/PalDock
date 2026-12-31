@@ -150,6 +150,12 @@ function readable(text: string): string {
   return words.filter((w, i) => i !== at && !/^["']?:(?:[!^]|\(exclude\))/.test(w) && !/^(?:--(?:include|exclude|exclude-dir|glob|regexp)=|\/c:)/i.test(w) && !/^(?:-g|--glob|--include|--exclude|--exclude-dir|-Include|-Exclude|-Filter)$/i.test(words[i - 1] ?? '')).join(' ');
 }
 
+/** path 的结尾是不是 tail 这几段；不区分大小写的系统上大小写不同也算。 */
+const endsWith = (path: string, tail: string): boolean => {
+  const same = (p: string) => (process.platform === 'linux' ? p : p.toLowerCase()).replace(/\\/g, '/');
+  return same(path).endsWith(`/${same(tail)}`);
+};
+
 /** 一段里写明的、现在存在的敏感文件。 */
 function namedFiles(text: string, dir: string, known: boolean, ctx: CredentialContext, all: () => Found): string[] {
   const out: string[] = [];
@@ -160,7 +166,7 @@ function namedFiles(text: string, dir: string, known: boolean, ctx: CredentialCo
     // git show HEAD:.env 读的是历史里的，现在在不在都算
     if (at?.isFile() || git) out.push(path);
     // 不知道现在在哪个目录：项目里有同样结尾的文件就算
-    else if (!known) out.push(...all().files.filter((f) => f.replace(/\\/g, '/').endsWith(`/${relative(dir, path).replace(/\\/g, '/')}`)));
+    else if (!known) out.push(...all().files.filter((f) => endsWith(f, relative(dir, path))));
   }
   out.push(...hiddenNames(text, ctx, all));
   for (const word of wordsOf(text)) if (globbed(word, ctx.shell)) out.push(...globFiles(unquote(word), dir, ctx.shell).filter(ctx.sensitive));
@@ -183,7 +189,7 @@ function hiddenNames(text: string, ctx: CredentialContext, all: () => Found): st
       const name = globRe(basename(slashed(written)).replace(/\[[^\]]*\]/g, '?'));
       return all().files.filter((f) => name.test(basename(f)));
     }
-    const here = home ? [] : all().files.filter((f) => slashed(f).endsWith(`/${slashed(tail)}`));
+    const here = home ? [] : all().files.filter((f) => endsWith(f, tail));
     return here.length > 0 ? here : [join(base, tail)];
   });
 }
@@ -214,9 +220,9 @@ const list = (dir: string): string[] => {
     return [];
   }
 };
-/** 文件名的通配（带 {a,b}）；不分大小写。 */
-const globRe = (glob: string): RegExp =>
-  new RegExp(`^${glob.replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.').replace(/\{([^}]*)\}/g, (_, a: string) => `(?:${a.split(',').join('|')})`)}$`, 'is');
+/** 文件名的通配（带 {a,b}）；不分大小写，除非 exact。 */
+const globRe = (glob: string, exact = false): RegExp =>
+  new RegExp(`^${glob.replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.').replace(/\{([^}]*)\}/g, (_, a: string) => `(?:${a.split(',').join('|')})`)}$`, exact ? 's' : 'is');
 
 /** grep、rg、git grep 命令里点名排除的文件和目录；值只认普通的名字和通配，别的写法不动。 */
 const EXCLUDES = /(?<=\s)(?:--exclude(?:-dir)?(?:=|\s+)(["']?)[\w.*@+,{}-]+\1|(?:-g|--glob)(?:=|\s+)(["']?)![\w.*@+,{}/-]+\2|(["']):(?:[!^]|\(exclude\))[\w.*@+,{}/-]+\3)(?=[\s;|&)]|$)/g;
@@ -285,7 +291,9 @@ function filtersOf(text: string, tool: Tool): Filters {
   const include: RegExp[] = [];
   const exclude: RegExp[] = [];
   const globs: Filters['globs'] = [];
-  const add = (to: RegExp[], raw: string) => to.push(...unquote(raw).split(/,(?![^{]*\})/).map((g) => globRe(g.replace(/^(?:\*\*?|\.)[\\/]/, '').replace(/[\\/]\*{0,2}$/, '').replace(/\[[^\]]*\]/g, to === include ? '?' : '$&'))));
+  // bash 的工具排除名字时分大小写：--exclude=.ENV 排不掉 .env
+  const exact = tool !== 'powershell' && tool !== 'findstr';
+  const add = (to: RegExp[], raw: string) => to.push(...unquote(raw).split(/,(?![^{]*\})/).map((g) => globRe(g.replace(/^(?:\*\*?|\.)[\\/]/, '').replace(/[\\/]\*{0,2}$/, '').replace(/\[[^\]]*\]/g, to === include ? '?' : '$&'), to === exclude && exact)));
   const value = String.raw`("[^"]*"|'[^']*'|\S+)`;
   if (tool === 'rg') for (const m of text.matchAll(new RegExp(String.raw`\s(?:--(i?)glob(?:=|\s+)|-g\s*)${value}`, 'g'))) globs.push(...rgGlob(unquote(m[2]!), !!m[1]));
   else for (const m of text.matchAll(new RegExp(String.raw`\s(--include|--exclude-dir|--exclude|-Include|-Filter|-Exclude)(?:=|\s+)${value}`, 'gi'))) add(/exclude/i.test(m[1]!) ? exclude : include, m[2]!);
