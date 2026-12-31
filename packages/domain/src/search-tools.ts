@@ -39,7 +39,8 @@ const TOOLS = new Map<string, Tool>([
   ['tree', { flags: /^-[adfhsDFi]+$/, valued: /^-[LIP]$/ }],
   ['du', { flags: /^-[shacmk]+$/, valued: /^(?:-d|--max-depth)$/ }],
   ['diff', { flags: /^(?:-[uqwbBiNyp]+|--brief|--side-by-side|--ignore-all-space)$/, valued: /^-U$/ }],
-  ['file', { flags: /^-[bi]+$/, valued: /^-m$/ }],
+  // 不许 -m（拿任意文件当规则读，报错带出内容）、-f（每一行当文件名）
+  ['file', { flags: /^-[bi]+$/, valued: /(?!)/ }],
 ]);
 const VERSION = /^(?:node|npm|pnpm|yarn|git|tsc|python3?|go|cargo|rustc|java|dotnet)\s+(?:-v|-V|--version)$/;
 

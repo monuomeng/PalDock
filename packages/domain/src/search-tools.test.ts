@@ -29,7 +29,7 @@ describe('在项目里搜索的命令', () => {
   it('会跑别的程序、写文件、从文件读模式、展开不确定的都不认', () => {
     const list = [
       'rg --pre ./x.sh foo', 'rg --pre=./x foo', 'rg -f list.txt', 'rg -L foo', 'rg -z foo', 'rg --hostname-bin=./x foo', 'grep -f list.txt a', 'grep -R x .', 'grep --file=x a', 'git grep -O foo', 'git grep --open-files-in-pager=sh foo', 'git -c core.pager=x grep foo',
-      'find . -exec rm {} +', 'find . -delete', 'find . -fprint out', 'find . -fls out', 'find . -ok x', 'find -L . -name x', 'tree -o out', 'diff --output=x a b', 'file -f list',
+      'find . -exec rm {} +', 'find . -delete', 'find . -fprint out', 'find . -fls out', 'find . -ok x', 'find -L . -name x', 'tree -o out', 'diff --output=x a b', 'file -f list', 'file -m /etc/hosts a', 'file -bm x a', 'file -C -m a', 'file -z a', 'du -L .', 'du -X list .', 'tree -l', 'tree -R -H x', 'diff --from-file=x a', 'date -f list', 'rg --ignore-file x foo', 'rg --config x foo',
       'grep "$(rm x)" a', 'grep "`x`" a', 'grep "$HOME" a', 'grep x $HOME', 'grep x *', 'grep x a > b', 'grep x a; rm b', 'grep x a & rm b', "grep x 'a", 'grep -e', 'find . -name *.ts', 'grep', 'node -v x', 'node -e 1', 'sort a', 'xargs grep x', 'constructor x', 'grep x -- -a',
       'grep x a\nrm b',
     ];

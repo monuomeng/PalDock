@@ -33,6 +33,8 @@ export function scriptCallOf(segment: string): ScriptCall | 'unknown' | null {
   if (!manager) return null;
   const words = text.split(/\s+/).slice(1);
   if (words.length === 1 && /^(?:-v|--version)$/.test(words[0]!)) return null;
+  // yarn workspace web test、yarn workspaces run test：换了包
+  if (manager === 'yarn' && /^workspaces?$/.test(words[0] ?? '') && words.length > 2) return 'unknown';
   let explicit = false;
   let i = 0;
   for (; i < words.length; i++) {
