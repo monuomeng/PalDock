@@ -292,3 +292,38 @@ describe('2 停提醒', () => {
     expect(rulesOf(pills.id)).toHaveLength(1);
   });
 });
+
+describe('3 免打扰带例外项目', () => {
+  const taskTitle = '改登录页（标题是助手拟的）';
+  beforeEach(() => {
+    for (const name of ['商城后台', '小程序']) store.tasks.ensureWorkspace(name, join(root, name));
+  });
+
+  it('宿主没认出项目名的那句，助手用 set_focus 照样办成：三小时，例外是商城后台；名字不对就报出现有项目，改对再调', async () => {
+    const run = await say('接下来三小时别打扰我，商城后台那边出问题除外');
+    expect(() => run.call('set_focus', { minutes: 180, exceptProjects: ['商城后台那边'] })).toThrow('没有叫「商城后台那边」的项目；现有项目：');
+    expect(run.call('set_focus', { minutes: 180, exceptProjects: ['商城后台'] })).toMatchObject({ active: true, until: at(17, 11, 50).toISOString() });
+    expect(lastSystem()).toContain('只有「商城后台」卡住了');
+  });
+
+  it('一句话两件事：设完免打扰接着停提醒，还算本人那一轮', async () => {
+    const pills = daily('吃药', '21:00');
+    const run = await say('三小时别打扰我，商城后台除外；吃药也不用再提醒了');
+    run.call('set_focus', { minutes: 180, exceptProjects: ['商城后台'] });
+    expect(run.call('todo_update', { id: pills.id, version: pills.version, stopRemind: true })).toMatchObject({ applied: true });
+  });
+
+  it('set_focus 带回别人写的字之后就不算了：点名了任务（返回带标题）、结束时拿回了摘要', async () => {
+    const pills = daily('吃药', '21:00');
+    const workspace = store.tasks.listWorkspaces().find((w) => w.name === '商城后台')!;
+    const { task } = store.tasks.createTask({ workspaceId: workspace.id, title: taskTitle, goal: 'x', role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: 'k-focus' }).record;
+    const stop = (run: FakeRun) => run.call('todo_update', { id: pills.id, version: pills.version, stopRemind: true });
+    const named = await say('一小时别打扰我，登录页那个任务除外；吃药不用提醒了');
+    expect(JSON.stringify(named.call('set_focus', { minutes: 60, exceptTasks: [`#${task.id.replace(/^task_/, '').slice(0, 6)}`] }))).toContain(taskTitle);
+    expect(stop(named)).toMatchObject({ applied: false });
+    const ended = await say('可以打扰了；吃药不用提醒了');
+    expect(ended.call('set_focus', { minutes: 0 }).summary).toBeTruthy();
+    expect(stop(ended)).toMatchObject({ applied: false });
+    expect(rulesOf(pills.id)).toHaveLength(1);
+  });
+});

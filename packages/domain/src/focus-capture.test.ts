@@ -38,6 +38,10 @@ describe('说一句话改免打扰（P5 第四片包 3）', () => {
     const now = at(10);
     expect(captureFocus('到下午三点别打扰，商城后台出事除外', now)).toMatchObject({ kind: 'set', exceptName: '商城后台' });
     expect(captureFocus('接下来两小时别打扰，除了商城后台以外', now)).toMatchObject({ exceptName: '商城后台' });
+    expect(captureFocus('接下来三小时别打扰我，商城后台出问题除外', now)).toMatchObject({ kind: 'set', minutes: 180, exceptName: '商城后台' });
+    for (const tail of ['除了商城后台出问题以外', '除了商城后台出问题', '除了商城后台上线出问题之外', '除了商城后台卡住了以外']) expect(captureFocus(`接下来三小时别打扰我，${tail}`, now), tail).toMatchObject({ exceptName: '商城后台' });
+    // 名字里别的字不动，照原样去对项目（对不上的交协调助手）
+    expect(captureFocus('接下来三小时别打扰我，商城后台那边出问题除外', now)).toMatchObject({ exceptName: '商城后台那边' });
     // README 一日验收的原话（监督 12-23）
     expect(captureFocus('两小时别打扰我，R 上线出问题除外', now)).toMatchObject({ kind: 'set', minutes: 120, exceptName: 'R' });
     expect(captureFocus('两小时别打扰我，商城后台上线出问题除外', now)).toMatchObject({ exceptName: '商城后台' });

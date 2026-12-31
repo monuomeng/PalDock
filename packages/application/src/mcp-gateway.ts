@@ -136,6 +136,8 @@ export class McpGateway {
   private readonly called = new Map<string, Set<string>>();
   /** 这一轮里调过 set_focus(0) 并且拿回了摘要（摘要里有压住的事的标题、成员写的原因）：之后同一轮再设免打扰照旧拒（监督审 047d0d2 N1）。 */
   private readonly focusSummaryRead = new Set<string>();
+  /** 这一轮里 set_focus 的返回带了任务标题（点名了任务当例外）：标题可能是助手拟的，之后不再算「只有宿主和他自己写的字」。 */
+  private readonly focusTaskNamed = new Set<string>();
   private readonly now: () => number;
 
   constructor(private readonly deps: McpGatewayDeps) {
@@ -177,6 +179,7 @@ export class McpGateway {
     this.byRun.delete(runId);
     this.called.delete(runId);
     this.focusSummaryRead.delete(runId);
+    this.focusTaskNamed.delete(runId);
   }
 
   /** 握手：令牌无效或过期时返回 undefined，并写审计。 */
@@ -401,10 +404,12 @@ export class McpGateway {
 
   /**
    * 等你确认的改完成、要你验收的改成不要：只认这一轮是你本人直接说的一句话唤醒的，
-   * 且到这次调用为止只调过待办工具、没用过执行器自己的任何工具（读网页、读文件、跑命令都算）。判不了就不算。
+   * 且到这次调用为止只调过下面点名的工具、没用过执行器自己的任何工具（读网页、读文件、跑命令都算；查工具定义不算）。判不了就不算。
+   * 点名的：待办工具；set_focus（返回只有宿主写的字和他起的项目名，拿回过摘要、点名过任务的除外）。
    */
   private ownWordsOnly(caller: McpCaller, before: ReadonlySet<string>): boolean {
-    if (![...before].every(isPersonalTool)) return false;
+    const focusClean = !this.focusSummaryRead.has(caller.runId) && !this.focusTaskNamed.has(caller.runId);
+    if (![...before].every((t) => isPersonalTool(t) || (t === 'set_focus' && focusClean))) return false;
     if (!(this.deps.onlyPaldockTools?.(caller.runId) ?? false)) return false;
     return this.deps.coordinator?.()?.ownWordsRound(caller.runId) ?? false;
   }
@@ -699,6 +704,7 @@ export class McpGateway {
       }),
     ];
     const view = delivery.set({ minutes, mode: silent ? 'silent' : 'exceptions', exceptions });
+    if (view.exceptions.some((e) => e.kind === 'task')) this.focusTaskNamed.add(caller.runId);
     // 「设」的返回不带上一次免打扰结束的摘要（里面有成员写的字）：设的结果全是宿主写的，同一轮接着设才放得行（监督审 43dc567 N3）
     const { lastSummary: _summary, ...shown } = view;
     const focusIntent = this.deps.focusIntent?.();
