@@ -251,11 +251,13 @@ function parseTr(tokens: Token[]): Parsed | null {
   return { files: [], literals: sets.flatMap(raw) };
 }
 
+const LINES = /^\d+(?:,\d+)?p$/;
 function parseSed(tokens: Token[]): Parsed | null {
   let i = 1;
   while (i < tokens.length && !tokens[i]!.quoted && /^-[nEr]+$/.test(tokens[i]!.value)) i++;
   const script = tokens[i];
-  if (!script || !body(script) || !sedScriptAllowed(script.value)) return null;
+  // 打印第几行到第几行（sed -n 1,20p）：不加引号、加双引号都一样
+  if (!script || !(LINES.test(script.value) || (body(script) && sedScriptAllowed(script.value)))) return null;
   return filesFrom(tokens, i + 1, { files: [], literals: [script.raw] });
 }
 

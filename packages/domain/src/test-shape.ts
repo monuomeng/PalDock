@@ -1,5 +1,6 @@
 import { isTestEntry } from './command-policy.js';
 import { cdAlwaysRuns, cdTarget, segments } from './delegable-shape.js';
+import { searchStepOf } from './search-tools.js';
 import { hasConfusableChars } from './shell-words.js';
 import { readOnlyCheck } from './task-grant.js';
 import { textStepOf } from './text-tools.js';
@@ -8,7 +9,7 @@ import { textStepOf } from './text-tools.js';
  * 跑测试的组合命令按段认（2026-12-31 基线第 6、7 格：npm test 2>&1 | tail -50 问了 Willem）。每一段只能是：
  * - cd 一个写明的目录（一定会执行的，见 cdAlwaysRuns；不许进 .git），后面各段从它算；
  * - 跑测试的命令（isTestEntry 的白名单），前面可以有 CI、FORCE_COLOR、NO_COLOR、NODE_ENV 的赋值和 timeout 秒数；
- * - 只读的一段，或文本工具认得的写法；管道右边只许这两种。$ 只认 $?。
+ * - 只读的一段、文本工具认得的写法、在项目里搜索（searchStepOf）；管道右边只许这几种。$ 只认 $?。
  * 段尾可以接 2>&1、空设备。单独的赋值、别的重定向、子 shell、替换、后台、引号外的换行都不认；不认的返回 null，由调用方走代批。
  * 目录、文件操作数、只读段碰到的路径是不是在项目里、敏不敏感，由调用方按真实路径核对。
  */
@@ -16,7 +17,9 @@ export type TestStep =
   | { kind: 'cd'; dir: string }
   | { kind: 'test'; text: string }
   | { kind: 'readonly'; text: string }
-  | { kind: 'text'; files: string[] };
+  | { kind: 'text'; files: string[] }
+  /** 在这些位置里找东西、看概况（searchStepOf）；空的是当前目录或管道。 */
+  | { kind: 'search'; paths: string[] };
 
 const ENV = String.raw`(?:(?:CI|FORCE_COLOR|NO_COLOR)=(?:0|1|true|false)|NODE_ENV=(?:test|development))`;
 const PREFIX = new RegExp(String.raw`^(?:${ENV}[ \t]+)*(?:timeout[ \t]+\d+[sm]?[ \t]+)?`);
@@ -61,6 +64,8 @@ function stepOf(text: string, piped: boolean): TestStep | null {
   if (!piped && isTestEntry(withoutPrefix(text))) return { kind: 'test', text: withoutPrefix(text) };
   const tool = textStepOf(text, piped);
   if (tool) return { kind: 'text', files: tool.files };
+  const paths = searchStepOf(text);
+  if (paths) return { kind: 'search', paths };
   if (STATEFUL.test(text) || /[$<]/.test(text.replace(/'[^']*'/g, '').replace(/\$\?/g, ''))) return null;
   // 接在管道后面、没有参数的 cat 只是把上一段原样输出
   if (piped && text === 'cat') return { kind: 'text', files: [] };
