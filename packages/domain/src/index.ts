@@ -3,6 +3,7 @@ export * from './state-machine.js';
 export * from './approval-policy.js';
 export * from './command-policy.js';
 export * from './delegable-shape.js';
+export * from './dependency-lists.js';
 export * from './delegable-form.js';
 export * from './user-only.js';
 export * from './powershell-plain.js';

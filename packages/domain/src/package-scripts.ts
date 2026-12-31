@@ -21,7 +21,7 @@ const NAME = /^[\w@][\w:./-]*$/;
 /** 不写 run 也是跑脚本的名字。 */
 const LIFECYCLE = new Set(['test', 'start', 'stop', 'restart']);
 const NPM_ALIAS: Readonly<Record<string, string>> = { t: 'test', tst: 'test' };
-/** pnpm、yarn 自己的子命令：不是脚本。 */
+/** pnpm、yarn 自己的子命令：不是脚本。yarn list 例外：新版 yarn 没有它，package.json 里有同名脚本时跑的是脚本。 */
 const BUILTIN = new Set(
   'add audit bin cache config create dedupe deploy dlx env exec fetch help import info init install link list ls outdated pack patch prune publish rebuild remove rm root store unlink up update upgrade version versions view why workspace workspaces'.split(' '),
 );
@@ -49,7 +49,7 @@ export function scriptCallOf(segment: string): ScriptCall | 'unknown' | null {
   const word = words[i];
   if (word === undefined) return explicit ? 'unknown' : null;
   const name = (manager === 'npm' && !explicit && NPM_ALIAS[word]) || word;
-  if (!explicit && !LIFECYCLE.has(name) && (manager === 'npm' || BUILTIN.has(name))) return null;
+  if (!explicit && !LIFECYCLE.has(name) && (manager === 'npm' || (BUILTIN.has(name) && !(manager === 'yarn' && name === 'list')))) return null;
   if (!NAME.test(name)) return 'unknown';
   // npm 自己的选项写在名字后面也算数，-- 之后的才传给脚本
   const rest = words.slice(i + 1);

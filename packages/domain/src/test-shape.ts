@@ -1,5 +1,6 @@
 import { isTestEntry } from './command-policy.js';
 import { cdAlwaysRuns, cdTarget, segments } from './delegable-shape.js';
+import { listsDependencies } from './dependency-lists.js';
 import { searchStepOf } from './search-tools.js';
 import { hasConfusableChars } from './shell-words.js';
 import { readOnlyCheck } from './task-grant.js';
@@ -75,6 +76,7 @@ export function lookStepOf(text: string, piped: boolean, anywhere = false): Test
   const dir = cdTarget(text);
   if (dir !== null) return dir.split(/[\\/]/).some((p) => p.toLowerCase() === '.git') ? null : { kind: 'cd', dir };
   if (!piped && isTestEntry(withoutPrefix(text))) return { kind: 'test', text: withoutPrefix(text) };
+  if (!piped && listsDependencies(text)) return { kind: 'text', files: [] };
   const tool = textStepOf(text, piped, anywhere);
   if (tool) return { kind: 'text', files: tool.files };
   const paths = searchStepOf(text);

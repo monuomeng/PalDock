@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { cdTarget, commandWords, gitAskOf, packageSwitch, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
+import { cdTarget, commandWords, gitAskOf, listsDependencies, packageSwitch, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 
 /**
@@ -199,7 +199,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       if (to !== null) at = resolve(at, to);
       if (to !== null || runTasks(text, at, false)) continue;
       const call = scriptCallOf(text);
-      if (call === null) continue;
+      if (call === null || (call === 'unknown' && listsDependencies(text))) continue;
       if (call === 'unknown') {
         const words = wordsIn(text);
         runEverywhere(words, packageNamed(words), at);
@@ -225,7 +225,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     }
     if (runTasks(text, dir, lost)) continue;
     const call = scriptCallOf(text);
-    if (call === null) continue;
+    if (call === null || (call === 'unknown' && listsDependencies(text))) continue;
     if (call === 'unknown') {
       unclear = '看不出跑的是哪个包的脚本';
       // 脚本名混在选项和它们的值里认不准：每个词都当脚本名找一遍

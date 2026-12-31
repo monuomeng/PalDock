@@ -10,10 +10,11 @@ import { cdForms, dirLink, fileLink, NO_FILE_LINKS } from '../links.js';
 
 let h: Harness;
 afterEach(() => h.close());
-type Who = '单人' | '开发' | '审阅';
+type Who = '单人' | '开发' | '审阅' | '协调助手';
 async function start(who: Who): Promise<FakeRun> {
   h = await harness('current', { solo: who === '单人', scripts: { test: 'node --test' } });
   h.coordinator();
+  if (who === '协调助手') return h.coordinatorTurn('claude');
   return who === '审阅' ? h.roundOf('review', 'reviewer', 'claude') : who === '开发' ? h.roundOf('work', 'developer', 'claude') : h.coordinatorTurn('claude');
 }
 const put = (path: string, text = 'x\n') => (mkdirSync(dirname(join(h.repo, path)), { recursive: true }), writeFileSync(join(h.repo, path), text));
@@ -180,6 +181,15 @@ describe('换一份 package.json 跑脚本', () => {
     const run = await workspace(who);
     for (const c of ['npm run rel:all', 'npm run rel:turbo', 'npm run rel:m', 'npm run rel:one', 'npm run rel:pa', 'npm run rel:prefix', 'npm run rel:cd', 'npx run-s test rel:all', 'npx npm-run-all "rel:*"', 'npx concurrently "npm:rel:all"', 'npx concurrently "npm run rel:all"']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
     for (const c of ['npm run test:all', 'npm run test:turbo']) expect.soft(await ask(run, c), c).toMatch(who === '审阅' ? /^交协调助手:run_commands$/ : /^放行/);
+  });
+
+  it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：只列依赖的是在看；要连网的照旧；yarn list 有同名脚本时按脚本判', async (who) => {
+    const run = await workspace(who);
+    for (const c of ['npm ls', 'npm ls react --depth=0 | head -20', 'npm explain react', 'pnpm ls', 'pnpm -r ls --json', 'pnpm m ls', 'pnpm --filter pa why react', 'pnpm --filter pa... ls', 'pnpm --filter "p*" ls', 'yarn why react', 'yarn list', 'cd packages/pa && pnpm ls']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+    if (who === '审阅' || who === '协调助手') for (const c of ['npm view react', 'npm audit', 'pnpm outdated', 'npm ls -g']) expect.soft(await ask(run, c), c).not.toMatch(/^放行/);
+    expect.soft(await ask(run, 'npm ls; cat packages/pb/.env')).toMatch(/^(?:问你|拒绝)/);
+    put('package.json', JSON.stringify({ scripts: { list: 'npm publish' } }));
+    expect.soft(await h.handling(run, command('yarn list', h.repo))).toMatch(/^问你/);
   });
 
   it('认不出去了哪里的 cd 之后：不当成项目根目录', async () => {
