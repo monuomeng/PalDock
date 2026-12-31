@@ -236,8 +236,8 @@ function commandsOf(text: string, escapes: boolean): string[][] {
 }
 
 const SUBSTITUTES = /^(?:\$\((?!\()|`)/;
-/** $(cat <<EOF … EOF)：只是一段文字（提交说明常这样写）；定界词没加引号的，里面的替换照样会跑。 */
-const HEREDOC_TEXT = /^\$\(\s*cat\s+<<-?\s*(\\|["']?)(\w+)\1?[^\n]*\n([\s\S]*?)\n\s*\2\s*\)/;
+/** $(cat <<EOF … EOF)：只是一段文字（提交说明常这样写）；定界词没加引号的，里面的替换照样会跑。定界词后面还有别的（| sh、; npm publish）就不只是文字。 */
+const HEREDOC_TEXT = /^\$\(\s*cat\s+<<-?\s*(\\|["']?)(\w+)\1?[ \t]*\r?\n([\s\S]*?)\n\s*\2\s*\)/;
 
 /** 双引号里从 at 开始的一处替换（$(…)、`…`）：里面会跑的命令，和它在哪结束。 */
 function substitution(text: string, at: number): { scripts: string[]; end: number } {
