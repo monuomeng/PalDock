@@ -116,6 +116,8 @@ async function seedReadOnly(purpose: 'work' | 'kickoff' = 'work'): Promise<strin
   const [subtaskId, sessionId] = purpose === 'work' ? [ids.main.subtaskId, ids.main.sessionId] : [ids.other, s.tasks.getSessionOfSubtask(ids.other)!.id];
   const run = s.runs.createRun({ subtaskId, sessionId, runtime: 'claude', purpose }).record;
   s.runs.transitionRun(run.id, run.version, 'running');
+  // 和大活同时跑着：下面的进程都按大活开始的时刻算。慢机器上建这一条能晚几秒，那时「运行期间起来的」会变成它开始以前就有的
+  s.db.run(`UPDATE runs SET started_at = (SELECT started_at FROM runs WHERE id = ?) WHERE id = ?`, ids.run, run.id);
   s.runs.setPid(run.id, TALK);
   s.runs.setRootStartedAt(run.id, rootStart);
   s.launches.record({ runId: run.id, segments: [{ kind: 'sent', body: '看看进度' }], requirementVersion: null, runtime: 'claude', modelConfigured: null, cwd: repo, branch: 'main', head: null });
