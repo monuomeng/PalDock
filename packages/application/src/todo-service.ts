@@ -1,4 +1,4 @@
-import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoAction, TodoBoard, TodoBoardItem, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
+import type { Card, PersistentEvent, StorePort, TodoAction, TodoAddArgs, TodoBoard, TodoBoardItem, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, TodoUpdateArgs, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError, OPEN_TODO_STATUSES } from '@paldock/contracts';
 import {
   advancePassed,
@@ -33,10 +33,11 @@ import {
   type TodoCommand,
   attentionWaits,
   projectWaits,
+  taskRef,
 } from '@paldock/domain';
 import type { DeliveryService } from './delivery.js';
 import { personalSpaceOf } from './personal-space.js';
-import { HOST_SOURCE } from './stop-service.js';
+import { HOST_SOURCE, taskInProject } from './stop-service.js';
 import { BoardView, TODO_STATUS_TEXT } from './todo-board.js';
 
 /**
@@ -185,7 +186,7 @@ export class TodoService {
     return { handled: true, note: '宿主记下了待办' };
   }
 
-  private create(c: Capture, workspaceId: string, source: TodoSource, messageId: number | null, conversationId: string | null, note: string | null = null): TodoRecord {
+  private create(c: Capture, workspaceId: string, source: TodoSource, messageId: number | null, conversationId: string | null, note: string | null = null, linkedTaskId: string | null = null): TodoRecord {
     const trigger =
       c.kind === 'note'
         ? null
@@ -204,6 +205,7 @@ export class TodoService {
         source,
         sourceMessageId: messageId,
         originConversationId: conversationId,
+        linkedTaskId,
       },
       trigger,
     );
@@ -646,13 +648,14 @@ export class TodoService {
     this.deps.publish(this.store.todos.markFires(fires, 'summarized'));
   }
 
-  // ---- 个人空间那一轮协调助手的工具 ----
+  // ---- 协调助手的待办工具：个人空间那一轮（project 为 null）管全部，项目主对话那一轮只管那个项目的 ----
 
-  /** todo_add：记在个人空间，来源记成协调助手；结果带宿主写好的回执。 */
-  toolAdd(args: PersonalToolArgs<'todo_add'>, mayAdd: boolean, sessionId: string | null = null): { id: string; version: number; receipt: string } | { applied: false; ask: string; note: string } {
+  /** todo_add：记在个人空间（或这个项目名下），来源记成协调助手；结果带宿主写好的回执。 */
+  toolAdd(args: TodoAddArgs, mayAdd: boolean, sessionId: string | null = null, project: string | null = null): { id: string; version: number; receipt: string } | { applied: false; ask: string; note: string } {
     if (!mayAdd) return { applied: false, ask: `要记一条待办「${args.title}」吗？`, note: ASK_OWNER };
-    const personal = personalSpaceOf(this.store);
-    if (!personal) throw new CodedError('unavailable', '个人空间还没建好');
+    const home = project ? this.store.tasks.getWorkspace(project) : personalSpaceOf(this.store);
+    if (!home) throw new CodedError('unavailable', project ? '这个项目已经不在了' : '个人空间还没建好');
+    const task = project && args.taskId ? this.linkable(args.taskId, project) : null;
     const now = this.now();
     if (args.remindAt && args.repeat) throw new CodedError('bad_request', 'remindAt 和 repeat 只给一个');
     const rule = args.repeat ? ruleOf(args.repeat) : null;
@@ -662,18 +665,27 @@ export class TodoService {
     const dueAt = args.dueAt ? this.minute(args.dueAt) : null;
     const base = { title: args.title, plannedOn: args.plannedOn ?? null, dueAt, importance: (args.importance ?? 2) as 2 | 3 };
     const capture: Capture = at || rule ? { kind: 'remind', ...base, at, rule, notify: 'me' } : { kind: 'note', ...base };
-    const todo = this.create(capture, personal.id, 'assistant', null, null, args.note ?? null);
-    return { id: todo.id, version: todo.version, receipt: captureReceipt(capture, placeOf(personal), now) + this.heldNote(todo, now, 'reply', sessionId) };
+    const todo = this.create(capture, home.id, 'assistant', null, null, args.note ?? null, task);
+    const tail = project ? `${task ? linkedText(todo) : ''}要记成个人的，说一声。` : undefined;
+    return { id: todo.id, version: todo.version, receipt: captureReceipt(capture, placeOf(home), now, tail) + this.heldNote(todo, now, 'reply', sessionId) };
+  }
+
+  /** 能挂待办的任务：在这个项目里、还没结束。别的项目的和不存在的回同一句。 */
+  private linkable(ref: string, project: string): string {
+    const task = taskInProject(this.store, ref, project);
+    if (!task || task.kind === 'conversation') throw new CodedError('not_found', `这个项目里没有任务 ${ref}`);
+    if (TASK_ENDED.has(task.status)) throw new CodedError('bad_request', `任务 #${taskRef(task.id)} 已经结束了，挂不上去`);
+    return task.id;
   }
 
   /**
    * todo_update。mayEdit：这一轮是他本人的话或任务事件开的（宿主判），不是就什么都不改、问他。mayConfirm：这一轮是你本人直接说的、到这时只用过待办工具（宿主判）。
    * 完成、取消、要你验收改成不要都会了结或放过验收：不是你本人那一轮就不改，返回给你看的一句问话；改成了宿主在对话里点名说一句。
    */
-  toolUpdate(args: PersonalToolArgs<'todo_update'>, { mayEdit, mayConfirm }: { mayEdit: boolean; mayConfirm: boolean }, sessionId: string | null, runId: string | null = null): ToolUpdateResult {
+  toolUpdate(args: TodoUpdateArgs, { mayEdit, mayConfirm }: { mayEdit: boolean; mayConfirm: boolean }, sessionId: string | null, runId: string | null = null, project: string | null = null): ToolUpdateResult {
     const todo = this.store.todos.get(args.id);
-    if (!todo || !this.visibleToPersonal(todo)) throw new CodedError('not_found', '没有这条待办');
-    if (args.repeat || args.stopRemind) return this.toolReminder(todo, args, mayConfirm, sessionId, runId);
+    if (!todo || !this.visibleFrom(todo, project)) throw new CodedError('not_found', '没有这条待办');
+    if (args.repeat || args.stopRemind) return this.toolReminder(todo, args, mayConfirm, sessionId, runId, project);
     const settling = settlingOf(args, todo);
     // 带周期提醒的改完成：说不清是今天这次还是以后都不用（监督复审 3d3b85e 第 A 条），不改、问他
     const recurring = settling === 'done' ? this.liveRecurring(todo.id) : undefined;
@@ -687,9 +699,11 @@ export class TodoService {
     if (settling && !mayConfirm) return { applied: false, ask: SETTLE_ASK[settling](todo.title), note: ASK_OWNER };
     if (!mayEdit) return { applied: false, ask: `要改待办「${todo.title}」吗？`, note: ASK_OWNER };
     const now = this.now();
-    const { id, version, remindAt, todayOrder, pinned, dueAt, ...fields } = args;
+    const { id, version, remindAt, todayOrder, pinned, dueAt, taskId, ...fields } = args;
     const patch: TodoPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
     if (dueAt !== undefined) patch.dueAt = dueAt === null ? null : this.minute(dueAt).toISOString();
+    const task = project && taskId ? this.linkable(taskId, project) : null;
+    if (task) patch.linkedTaskId = task;
     if (pinned !== undefined) patch.pinnedRank = pinned ? (todo.pinnedRank ?? this.nextPin()) : null;
     // 工具延期也记下原来的计划日
     if (args.status === 'postponed' && args.plannedOn !== undefined && args.plannedOn !== todo.plannedOn) patch.postponedFrom = todo.plannedOn ?? todo.postponedFrom;
@@ -714,14 +728,14 @@ export class TodoService {
       // 了结只认你本人那一轮（群里的话不算）：对话接着群时这一轮是你在桌面上说的，回执同样只留桌面
       if (sessionId) this.reply(sessionId, SETTLE_DONE[settling](todo.title, reminder), this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group');
     }
-    return { applied: true, id, version: record.version, receipt: this.stateText(record, now) + held };
+    return { applied: true, id, version: record.version, receipt: this.stateText(record, now) + (task ? linkedText(record) : '') + held };
   }
 
   /**
    * todo_update 的 repeat（换掉周期提醒的时间）和 stopRemind（不用再提醒了）：只认你本人那一轮，改成了宿主在对话里点名说一句。
    * 停提醒：周期的整条取消（待办页能重新打开），一次性的只停提醒、待办留着。
    */
-  private toolReminder(todo: TodoRecord, { id: _id, version, repeat, stopRemind, ...rest }: PersonalToolArgs<'todo_update'>, mayConfirm: boolean, sessionId: string | null, runId: string | null): ToolUpdateResult {
+  private toolReminder(todo: TodoRecord, { id: _id, version, repeat, stopRemind, ...rest }: TodoUpdateArgs, mayConfirm: boolean, sessionId: string | null, runId: string | null, project: string | null): ToolUpdateResult {
     if (Object.values(rest).some((v) => v !== undefined) || (repeat && stopRemind)) throw new CodedError('bad_request', 'repeat、stopRemind 一次只给一个，也不和别的改动一起给');
     if (!OPEN_TODO_STATUSES.includes(todo.status)) throw new CodedError('conflict', `「${todo.title}」已经了结了，要改提醒先重新打开`);
     const rule = repeat ? ruleOf(repeat) : null;
@@ -733,7 +747,7 @@ export class TodoService {
     const recurring = this.liveRecurring(todo.id);
     const once = this.store.todos.triggersOf(todo.id).find((t) => t.kind === 'once' && t.nextFireAt !== null);
     if (stopRemind && !recurring && !once) return ask(`「${todo.title}」现在没有要响的提醒，什么都没改。是要把这条待办取消吗？`, ASK_OWNER);
-    const same = this.sameTitle(todo, sessionId, runId, now);
+    const same = this.sameTitle(todo, sessionId, runId, now, project);
     if (same) return ask(same, '说的是哪一条要他挑：把 ask 原样问他，不要自己选；他挑了，在那一轮再改。');
     if (todo.version !== version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
     const held = this.heldFires(todo.id);
@@ -761,10 +775,10 @@ export class TodoService {
 
   /**
    * 标题一模一样、都在提醒的不止一条：助手可能挑错，先问他要哪一条。问过一次，他答了的那一轮（不是同一轮）就照挑的办。
-   * 没有别的同名的返回 null。
+   * 没有别的同名的返回 null。项目对话里只看这个项目的：别处有同名的也不说出来。
    */
-  private sameTitle(todo: TodoRecord, sessionId: string | null, runId: string | null, now: Date): string | null {
-    const same = this.store.todos.allOpen().filter((t) => t.title === todo.title && this.nextTrigger(t.id) && this.visibleToPersonal(t));
+  private sameTitle(todo: TodoRecord, sessionId: string | null, runId: string | null, now: Date, project: string | null): string | null {
+    const same = this.openFrom(project).filter((t) => t.title === todo.title && this.nextTrigger(t.id) && this.visibleFrom(t, project));
     if (same.length < 2) return null;
     const key = `${sessionId}:${todo.title}`;
     const asked = this.askedWhich.get(key);
@@ -783,13 +797,13 @@ export class TodoService {
     });
   }
 
-  /** todo_list：没了结的待办（个人空间看全部，时刻是本机时间）和宿主排好的今天的次序（全的）。 */
-  toolList(): { today: string; todos: ToolTodo[] } {
-    const open = this.store.todos.allOpen();
+  /** todo_list：没了结的待办（个人空间看全部，项目里只看这个项目的，时刻是本机时间）和宿主按这些排好的今天的次序（全的）。 */
+  toolList(project: string | null = null): { today: string; todos: ToolTodo[] } {
+    const open = this.openFrom(project);
     const local = (iso: string | null) => (iso ? localMinute(new Date(iso)) : null);
     return {
       today: this.todayText(open, this.now()),
-      todos: open.map(({ id, version, title, status, plannedOn, dueAt, importance, needsConfirm, waitingOn, pinnedRank }) => ({
+      todos: open.map(({ id, version, title, status, plannedOn, dueAt, importance, needsConfirm, waitingOn, pinnedRank, linkedTaskId }) => ({
         id,
         version,
         title,
@@ -802,6 +816,7 @@ export class TodoService {
         pinned: pinnedRank !== null,
         nextRemind: local(this.nextRemind(id)?.toISOString() ?? null),
         repeat: this.repeatText(id),
+        ...(project && linkedTaskId ? { taskId: linkedTaskId } : {}),
       })),
     };
   }
@@ -837,9 +852,13 @@ export class TodoService {
     return `改好了：「${todo.title}」，${parts.join('，')}。`;
   }
 
-  /** 个人空间看得到全部待办。 */
-  private visibleToPersonal(todo: TodoRecord): boolean {
-    return this.store.tasks.getWorkspace(todo.workspaceId) !== undefined;
+  /** 个人空间看得到全部待办，项目对话里只看得到那个项目名下的。 */
+  private visibleFrom(todo: TodoRecord, project: string | null): boolean {
+    return project ? todo.workspaceId === project : this.store.tasks.getWorkspace(todo.workspaceId) !== undefined;
+  }
+
+  private openFrom(project: string | null): TodoRecord[] {
+    return project ? this.store.todos.openOf(project) : this.store.todos.allOpen();
   }
 
   // ---- 待办页（你本人在桌面点的） ----
@@ -1076,17 +1095,19 @@ export function matchOne(todos: TodoRecord[], query: string): TodoRecord | undef
   return found.length === 1 ? found[0] : undefined;
 }
 
+/** 挂到任务上以后回执里那一句（只写编号，任务标题可能是助手拟的）。 */
+const linkedText = (todo: TodoRecord) => `挂在任务 #${taskRef(todo.linkedTaskId!)} 上，它做成后这条${todo.needsConfirm ? '变成「等你确认」' : '跟着完成'}。`;
 const placeOf = (w: WorkspaceRecord) => (w.kind === 'personal' ? '个人待办' : `项目「${w.name}」的待办里`);
 
 /** 工具交来的周期（可选字段带 undefined）→ 领域层的规则。 */
-function ruleOf({ every, at, weekday, monthday }: NonNullable<PersonalToolArgs<'todo_add'>['repeat']>): Recurrence {
+function ruleOf({ every, at, weekday, monthday }: NonNullable<TodoAddArgs['repeat']>): Recurrence {
   return { every, at, ...(weekday === undefined ? {} : { weekday }), ...(monthday === undefined ? {} : { monthday }) };
 }
 
 type Settling = 'done' | 'cancelled' | 'no_confirm' | 'reopen';
 
 /** 会了结这条、或放过验收的改法（只认你本人那一轮）：完成、取消、要验收改成不要。 */
-function settlingOf(args: PersonalToolArgs<'todo_update'>, todo: TodoRecord): Settling | null {
+function settlingOf(args: TodoUpdateArgs, todo: TodoRecord): Settling | null {
   if (args.status === 'done' && todo.status !== 'done') return 'done';
   if (args.status === 'cancelled' && todo.status !== 'cancelled') return 'cancelled';
   if (args.needsConfirm === false && todo.needsConfirm) return 'no_confirm';
@@ -1114,7 +1135,7 @@ const SETTLE_DONE: Record<Settling, (title: string, reminder: string) => string>
 
 type ToolUpdateResult = { applied: true; id: string; version: number; receipt: string } | { applied: false; ask: string; note: string };
 
-type ToolTodo = Pick<TodoRecord, 'id' | 'version' | 'title' | 'status' | 'plannedOn' | 'dueAt' | 'importance' | 'needsConfirm' | 'waitingOn'> & { pinned: boolean; nextRemind: string | null; repeat: string | null };
+type ToolTodo = Pick<TodoRecord, 'id' | 'version' | 'title' | 'status' | 'plannedOn' | 'dueAt' | 'importance' | 'needsConfirm' | 'waitingOn'> & { pinned: boolean; nextRemind: string | null; repeat: string | null; taskId?: string };
 
 /** 「今天先 X」对哪一条：X 原样对，对不上且以「做」开头就去掉「做」再对（「今天先做文档」对上「写文档」）。 */
 function matchFirst(open: TodoRecord[], query: string): TodoRecord[] {

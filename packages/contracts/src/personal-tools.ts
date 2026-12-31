@@ -5,7 +5,7 @@ import { TODO_STATUSES } from './todos.js';
 /**
  * 个人空间那一轮协调助手才有的工具（P5 第一片）：单独一张表，不进 MCP_TOOLS 的角色表，
  * 所以六个角色按角色的工具表照旧对 92c7aef 逐字节相同；网关只在个人空间那一轮列出、放行。
- * 待办都记在个人空间。改「等你确认」为完成、把「要你验收」改成不要，只认你本人直接说的那一轮（宿主判，见 TodoService）。
+ * 个人空间里待办都记在个人空间；项目主对话那一轮用同名的另一张表（PROJECT_TODO_TOOLS），只管这个项目的。改「等你确认」为完成、把「要你验收」改成不要，只认你本人直接说的那一轮（宿主判，见 TodoService）。
  */
 const LocalDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期写成 YYYY-MM-DD（本机日期）');
 /** 时刻一律写本机时间，不带时区（宿主按本机时区换算，夏令时照 todo-time 的规矩）；监督 12-18 复审第 5 条。 */
@@ -70,9 +70,40 @@ export const PERSONAL_TOOLS = {
 export type PersonalToolName = keyof typeof PERSONAL_TOOLS;
 export type PersonalToolArgs<N extends PersonalToolName> = z.infer<(typeof PERSONAL_TOOLS)[N]['args']>;
 
+const LinkTask = z.string().trim().min(1).max(64).optional().describe('挂到这个项目的哪个任务上（任务编号，要还没结束）；任务做成后这条变成「等你确认」');
+
+/**
+ * 项目主对话那一轮的待办工具：同样三个名字，范围由宿主按对话所在的项目定，助手填不了也改不了。
+ * 比个人空间的多 taskId（关联本项目的任务），少置顶和今天的次序（那两样跨项目排，在个人空间改）。
+ */
+export const PROJECT_TODO_TOOLS = {
+  todo_add: {
+    description:
+      '给这个项目记一条待办，他说「记一下」「给这个任务挂一条待办」「改完提醒我验收」时用。像他个人的事（家里、身体、钱、和这个项目无关的），或者分不清记到哪，先问一次，不要记进项目。时刻写成本机时间 YYYY-MM-DD HH:MM（唤醒里有「现在」）；他说得含糊先问清楚，不要猜。有 receipt 就照它回他；applied 为 false 就是没记，把 ask 原样问他。',
+    args: PERSONAL_TOOLS.todo_add.args.extend({ taskId: LinkTask }).strict(),
+  },
+  todo_update: {
+    description:
+      '改这个项目的一条待办：字段、状态、稍后提醒（remindAt，只另提醒一次、不改截止）、周期提醒换时间（repeat）、不用再提醒（stopRemind）、挂到任务上（taskId）。先用 todo_list 拿到编号和版本。只有他这一轮亲口说了才改，说了就直接改、不要反问；没改时 applied 为 false，把 ask 原样问他。改成了的照 receipt 回他。置顶、排今天的次序、个人的和别的项目的待办这里改不了，请他到个人空间说。',
+    args: PERSONAL_TOOLS.todo_update.args.omit({ pinned: true, todayOrder: true }).extend({ taskId: LinkTask }).strict(),
+  },
+  todo_list: {
+    description: '列出这个项目没了结的待办（编号、版本、状态、日期，时刻是本机时间，挂着的任务编号），和宿主只按这个项目排的今天的次序与依据。个人的和别的项目的看不到，他要看请他到个人空间说。',
+    args: z.object({}).strict(),
+  },
+} as const satisfies Record<PersonalToolName, { description: string; args: z.ZodType }>;
+
+/** 项目里、个人空间里都收得下的参数：taskId 只在项目里有，置顶和今天的次序只在个人空间有。 */
+export type TodoAddArgs = z.infer<(typeof PROJECT_TODO_TOOLS)['todo_add']['args']>;
+export type TodoUpdateArgs = PersonalToolArgs<'todo_update'> & Pick<z.infer<(typeof PROJECT_TODO_TOOLS)['todo_update']['args']>, 'taskId'>;
+
 export const isPersonalTool = (name: string): name is PersonalToolName => Object.hasOwn(PERSONAL_TOOLS, name);
 
+const definitions = (tools: Record<string, { description: string; args: z.ZodType }>): McpToolDefinition[] =>
+  Object.entries(tools).map(([name, tool]) => ({ name, description: tool.description, inputSchema: z.toJSONSchema(tool.args, { io: 'input' }) as Record<string, unknown> }));
+
 /** 个人空间那一轮多出来的工具定义（MCP tools/list 末尾）。 */
-export function personalToolDefinitions(): McpToolDefinition[] {
-  return Object.entries(PERSONAL_TOOLS).map(([name, tool]) => ({ name, description: tool.description, inputSchema: z.toJSONSchema(tool.args, { io: 'input' }) as Record<string, unknown> }));
-}
+export const personalToolDefinitions = (): McpToolDefinition[] => definitions(PERSONAL_TOOLS);
+
+/** 项目主对话那一轮的待办工具定义。 */
+export const projectTodoToolDefinitions = (): McpToolDefinition[] => definitions(PROJECT_TODO_TOOLS);

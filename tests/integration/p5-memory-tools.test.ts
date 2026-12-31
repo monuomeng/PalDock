@@ -186,12 +186,12 @@ function project(name = '商城后台') {
 }
 
 describe('记忆工具给谁', () => {
-  it('项目主对话那一轮 = 原来的那些 + pref_save + 正好这四个；个人空间那一轮一个都没有', async () => {
+  it('项目主对话那一轮 = 原来的那些 + 待办三个 + pref_save + 正好这四个；个人空间那一轮一个都没有', async () => {
     await boot();
     const { session } = project();
     coordinator.send(session.sessionId, '记个事', 'say-1');
     const run = await roundOf(0);
-    expect(gateway.list(callerOf(run)).map((t) => t.name)).toEqual([...mcpToolsFor('coordinator', false).map((t) => t.name), 'pref_save', ...MEMORY]);
+    expect(gateway.list(callerOf(run)).map((t) => t.name)).toEqual([...mcpToolsFor('coordinator', false).map((t) => t.name), 'todo_add', 'todo_update', 'todo_list', 'pref_save', ...MEMORY]);
     run.reply('好');
     await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '这一轮结束');
 

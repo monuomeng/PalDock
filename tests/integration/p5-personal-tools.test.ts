@@ -160,7 +160,7 @@ const confirmAudit = () => store.db.all<{ target: string }>(`SELECT target FROM 
 const deniedOf = (tool: string) => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = ? ORDER BY id`, `mcp.${tool}`).map((r) => r.result);
 
 describe('个人空间的待办工具', () => {
-  it('只在个人空间那一轮列出来；项目里的协调助手看不到，调了也拒绝', async () => {
+  it('个人空间那一轮列出来；项目主对话那一轮的只管那个项目（见 p62-assistant-tools），个人的一条都没有', async () => {
     await boot();
     const { session } = personalSession();
     coordinator.send(session.sessionId, '我还有什么没做', 'say-1');
@@ -179,10 +179,10 @@ describe('个人空间的待办工具', () => {
     coordinator.send(project.sessionId, '记个事', 'say-2');
     const other = await roundOf(1);
     const projectCaller = gateway.authenticate(other.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
-    // 项目主对话那一轮 = 协调助手原来的那些 + 恰好 pref_save（P5-04 取代「项目里那一轮在没有待办 / 偏好时不变」那句，只为它开口）
-    expect(gateway.list(projectCaller).map((t) => t.name)).toEqual([...mcpToolsFor('coordinator', false).map((t) => t.name), 'pref_save']);
-    expect(() => other.call('todo_add', { title: 'x' })).toThrow('todo_add 只在个人空间的对话里能用');
-    expect(deniedOf('todo_add')).toEqual(['ok', 'denied:personal_only']);
+    // 项目主对话那一轮 = 协调助手原来的那些 + 待办三个（只管这个项目的）+ 恰好 pref_save（P5-04）
+    expect(gateway.list(projectCaller).map((t) => t.name)).toEqual([...mcpToolsFor('coordinator', false).map((t) => t.name), 'todo_add', 'todo_update', 'todo_list', 'pref_save']);
+    expect(other.call('todo_list')).toEqual({ today: '今天没有要做的待办。', todos: [] });
+    expect(() => other.call('todo_update', { id: added.id, version: 1, note: 'x' })).toThrow('没有这条待办');
     other.reply('好');
   });
 

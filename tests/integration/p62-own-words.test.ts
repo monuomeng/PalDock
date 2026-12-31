@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpGateway } from '@paldock/application';
-import { memoryToolDefinitions, mcpToolsFor, personalToolDefinitions, preferenceToolDefinitions, watchToolDefinitions, type AgentRole, type CommandArgsOf, type CommandName, type CommandResultOf } from '@paldock/contracts';
+import { memoryToolDefinitions, mcpToolsFor, personalToolDefinitions, preferenceToolDefinitions, projectTodoToolDefinitions, watchToolDefinitions, type AgentRole, type CommandArgsOf, type CommandName, type CommandResultOf } from '@paldock/contracts';
 import { LocalService } from '@paldock/local-service';
 import { createIpcPath, createToken, IpcClient } from '@paldock/platform';
 import { ClaudeAdapter, MOCK_CLAUDE_PATH } from '@paldock/runtime-claude';
@@ -27,7 +27,7 @@ const last = () => store().db.get<{ body: string }>(`SELECT body FROM messages W
 async function say(tools: [string, object][], extra = ''): Promise<string[]> {
   const ended = () => store().db.get<{ n: number }>(`SELECT count(*) AS n FROM runs WHERE session_id = ? AND ended_at IS NOT NULL`, sessionId)!.n;
   const before = ended();
-  await call('chat.send', { sessionId, text: `报销单不用做了 ${extra}[mock:tools ${JSON.stringify(tools)}]`, idempotencyKey: `own-words-${before}` });
+  await call('chat.send', { sessionId, text: `报销单不用做了 ${extra}[mock:tools ${JSON.stringify(tools)}]`, idempotencyKey: `own-words-${sessionId}-${before}` });
   for (const end = Date.now() + 20_000; ended() === before; await new Promise((r) => setTimeout(r, 20))) if (Date.now() > end) throw new Error('没等到回复');
   // 头尾两行是模拟 CLI 自己的「正在处理。」「完成。」
   return last().split('\n').slice(1, -1);
@@ -84,14 +84,21 @@ it('设免打扰也一样：先查定义不挡，读过网页就拒', async () =
  * PalDock 不替执行器转接第三方的工具；哪天转接了，这里会红：第三方的工具挂在 paldock 名下，适配器分不出来，要重看 outside-words.ts。
  */
 it('网关给执行器列的工具，名字、说明、参数全来自宿主自己的几张表，没有第三方写的', async () => {
-  const host = new Set([...(['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const).flatMap((r) => [false, true].flatMap((on) => mcpToolsFor(r, on))), ...personalToolDefinitions(), ...preferenceToolDefinitions(), ...memoryToolDefinitions(), ...watchToolDefinitions()].map((t) => JSON.stringify(t)));
+  const host = new Set([...(['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const).flatMap((r) => [false, true].flatMap((on) => mcpToolsFor(r, on))), ...personalToolDefinitions(), ...projectTodoToolDefinitions(), ...preferenceToolDefinitions(), ...memoryToolDefinitions(), ...watchToolDefinitions()].map((t) => JSON.stringify(t)));
   const gateway = (service as unknown as { mcp: McpGateway }).mcp;
   // 连着一个外部客户端也一样：它有自己的六个工具，不进执行器这边
-  await call('external.create', { name: '别的客户端', workspaceIds: [store().tasks.ensureWorkspace('repo', join(root, 'repo')).id] });
+  mkdirSync(join(root, 'repo'));
+  const project = store().tasks.ensureWorkspace('repo', join(root, 'repo')).id;
+  await call('external.create', { name: '别的客户端', workspaceIds: [project] });
   todo();
-  await say([['todo_list', {}]]);
-  const runId = store().db.get<{ id: string }>(`SELECT id FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1`, sessionId)!.id;
-  for (const role of ['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as AgentRole[]) {
+  // 个人空间一轮、项目对话一轮
+  const rounds = [];
+  for (const chat of [sessionId, store().coordinator.createMainSession(project, '项目').record.sessionId]) {
+    sessionId = chat;
+    await say([['todo_list', {}]]);
+    rounds.push(store().db.get<{ id: string }>(`SELECT id FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1`, sessionId)!.id);
+  }
+  for (const runId of rounds) for (const role of ['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as AgentRole[]) {
     const listed = gateway.list({ runId, role });
     expect(listed.length).toBeGreaterThan(0);
     for (const tool of listed) expect(host.has(JSON.stringify(tool)), tool.name).toBe(true);

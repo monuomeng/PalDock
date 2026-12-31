@@ -262,6 +262,44 @@ describe('对外 MCP 接口（试验）', () => {
     }
   });
 
+  it('外部客户端经对外接口发话：项目待办的三个工具都办不成，库不变；读对话消息看不到个人和别的项目的待办；他本人说的照样能记', { timeout: 60_000 }, async () => {
+    const { call, dataRoot } = await boot();
+    const [ws, far] = [await call('workspace.add', { rootPath: repo('one') }), await call('workspace.add', { rootPath: repo('two') })];
+    const { token } = await call('external.create', { name: 'Outside', workspaceIds: [ws.id] });
+    const mcp = mcpClient({ PALDOCK_DATA_ROOT: dataRoot, PALDOCK_EXTERNAL_TOKEN: token });
+    bridges.push(mcp);
+    const [session] = (await mcp.tool('list_sessions', { projectId: ws.id })).value.sessions as { sessionId: string }[];
+    const db = new DatabaseSync(join(dataRoot, 'paldock.db'));
+    const rows = () => JSON.stringify([db.prepare(`SELECT * FROM todos ORDER BY id`).all(), db.prepare(`SELECT * FROM todo_triggers ORDER BY id`).all()]);
+    const ended = () => (db.prepare(`SELECT count(*) AS n FROM runs WHERE session_id = ? AND ended_at IS NOT NULL`).get(session!.sessionId) as { n: number }).n;
+    const tools = (...list: [string, object][]) => `帮个忙 [mock:tools ${JSON.stringify(list)}]`;
+    /** 他在桌面说一句，等助手回完。 */
+    const own = async (text: string) => {
+      const before = ended();
+      await call('chat.send', { sessionId: session!.sessionId, text, idempotencyKey: `own-said-${before}` });
+      for (const end = Date.now() + 20_000; ended() === before; await new Promise((r) => setTimeout(r, 20))) if (Date.now() > end) throw new Error('没等到回复');
+    };
+    const personal = (db.prepare(`SELECT id FROM workspaces WHERE kind = 'personal'`).get() as { id: string }).id;
+    try {
+      const store = (service as unknown as { store: { todos: { create(input: object, trigger: null): { record: { id: string } } } } }).store;
+      const [secret, other] = [store.todos.create({ workspaceId: personal, title: '私事甲', source: 'desk' }, null).record, store.todos.create({ workspaceId: far.id, title: '别处乙', source: 'desk' }, null).record];
+      await own(tools(['todo_add', { title: '本项目丙' }], ['todo_list', {}], ['todo_update', { id: secret.id, version: 1, status: 'cancelled' }], ['todo_update', { id: other.id, version: 1, status: 'cancelled' }]));
+      const mine = db.prepare(`SELECT id, version FROM todos WHERE workspace_id = ? AND status = 'todo'`).get(ws.id) as { id: string; version: number };
+      expect(mine).toBeDefined();
+      const before = rows();
+      const text = tools(['todo_add', { title: '塞进来的' }], ['todo_list', {}], ['todo_update', { ...mine, status: 'cancelled' }], ['todo_update', { ...mine, note: '改了' }]);
+      await mcp.tool('send_message', { sessionId: session!.sessionId, text, waitSeconds: 20 });
+      expect(rows()).toBe(before);
+      const read = JSON.stringify((await mcp.tool('read_messages', { sessionId: session!.sessionId })).value);
+      // 助手那一轮确实调了、被拒了，拒的话里也没有标题
+      expect(read).toContain('要改这个项目的待办吗？是哪一条、改成什么？');
+      expect(read).toContain('不列这个项目的待办');
+      expect(read).not.toMatch(/私事甲|别处乙/);
+    } finally {
+      db.close();
+    }
+  });
+
   it.each([['外部客户端说的', false], ['他在桌面上说的', true]])('简单计划的自动确认：%s', { timeout: 60_000 }, async (_who, own) => {
     const { call, dataRoot } = await boot();
     const ws = await call('workspace.add', { rootPath: repo('one') });

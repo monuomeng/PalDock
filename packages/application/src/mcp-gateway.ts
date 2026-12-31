@@ -19,11 +19,14 @@ import {
   type PreferenceToolArgs,
   type PreferenceToolName,
   personalToolDefinitions,
+  PROJECT_TODO_TOOLS,
+  projectTodoToolDefinitions,
   WATCH_TOOLS,
   watchToolDefinitions,
   type WatchToolArgs,
-  type PersonalToolArgs,
   type PersonalToolName,
+  type TodoAddArgs,
+  type TodoUpdateArgs,
   MCP_TOOLS,
   mcpToolArgs,
   mcpToolEnabled,
@@ -54,7 +57,7 @@ import type { MentionService } from './mentions.js';
 import type { RequirementReviewService } from './requirement-review.js';
 import type { UserActionService } from './user-actions.js';
 import type { StewardService } from './steward-service.js';
-import type { TodoService } from './todo-service.js';
+import { ASK_OWNER, type TodoService } from './todo-service.js';
 import { handoffOf, nodeOf, upstreamOf } from './task-graph-scheduler.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { isPersonalSpace, personalRefusal, PERSONAL_BLOCKED_TOOLS } from './personal-space.js';
@@ -104,7 +107,7 @@ export interface McpGatewayDeps {
   mentions?: () => MentionService | undefined;
   /** 更正后已完成步骤的复核（决定 86）：review_requirement_change。 */
   requirementReview?: () => RequirementReviewService | undefined;
-  /** 个人待办（P5 第一片）：个人空间那一轮协调助手的 todo_add / todo_update / todo_list。 */
+  /** 待办：个人空间那一轮协调助手的 todo_add / todo_update / todo_list 管全部，项目主对话那一轮的只管那个项目的。 */
   todos?: () => TodoService | undefined;
   /** 关注规则：主对话那一轮协调助手的 project_watch；缺省时没有这个工具。 */
   steward?: () => StewardService | undefined;
@@ -221,7 +224,9 @@ export class McpGateway {
     const round = this.preferenceRound(caller);
     const prefs = round ? preferenceToolDefinitions(round.personal ? undefined : PROJECT_PREFERENCE_TOOLS) : [];
     const watch = round && this.deps.steward?.() ? watchToolDefinitions() : [];
-    if (!this.inPersonalSpace(caller)) return [...tools, ...prefs, ...watch, ...this.memoryTools(caller, round)];
+    // 项目主对话里待办三个也列（只管这个项目的）；按对话列、不按轮列，表一变续用的会话就丢缓存，不该用的那一轮调了再拒
+    const todos = round && !round.personal && this.deps.todos?.() ? projectTodoToolDefinitions() : [];
+    if (!this.inPersonalSpace(caller)) return [...tools, ...todos, ...prefs, ...watch, ...this.memoryTools(caller, round)];
     // 个人空间（AU-16）：派工、计划、进程这些工具不列出来；协调助手多出待办工具（P5）
     const kept = tools.filter((t) => !PERSONAL_BLOCKED_TOOLS.has(t.name));
     return caller.role === 'coordinator' ? [...kept, ...personalToolDefinitions(), ...prefs, ...watch] : kept;
@@ -297,10 +302,13 @@ export class McpGateway {
       return this.guarded(caller, actor, tool, () => this.runMemory(tool, args.data as never, access.workspaceId, round));
     }
     if (isPersonalTool(tool)) {
-      if (caller.role !== 'coordinator' || !this.inPersonalSpace(caller)) return deny('unauthorized', 'personal_only', `${tool} 只在个人空间的对话里能用`);
-      const args = PERSONAL_TOOLS[tool].args.safeParse(rawArgs ?? {});
+      const personal = caller.role === 'coordinator' && this.inPersonalSpace(caller);
+      // 项目里：主对话那一轮（群里、代批席位、成员都没有），范围是对话所在的项目
+      const project = personal ? undefined : this.preferenceRound(caller, before);
+      if (!personal && !project) return deny('unauthorized', 'personal_only', `${tool} 只在和你的对话里能用`);
+      const args = (personal ? PERSONAL_TOOLS : PROJECT_TODO_TOOLS)[tool].args.safeParse(rawArgs ?? {});
       if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
-      return this.guarded(caller, actor, tool, () => this.runPersonal(caller, tool, args.data as never, before));
+      return this.guarded(caller, actor, tool, () => (project ? this.runProjectTodo(caller, tool, args.data, before, project) : this.runPersonal(caller, tool, args.data, before)));
     }
     const evalOn = coordinatorEvalOn();
     if (!isMcpTool(tool) || !mcpToolEnabled(tool, evalOn)) return deny('bad_request', 'unknown_tool', `没有工具 ${tool}`);
@@ -349,21 +357,42 @@ export class McpGateway {
     return before;
   }
 
-  private runPersonal<N extends PersonalToolName>(caller: McpCaller, tool: N, args: PersonalToolArgs<N>, before: ReadonlySet<string>): unknown {
+  private todos(): TodoService {
     const todos = this.deps.todos?.();
     if (!todos) throw new CodedError('unavailable', '待办功能没启动');
+    return todos;
+  }
+
+  private runPersonal(caller: McpCaller, tool: PersonalToolName, args: unknown, before: ReadonlySet<string>): unknown {
+    const todos = this.todos();
+    const sessionId = this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null;
     switch (tool) {
       case 'todo_add':
-        return todos.toolAdd(args as PersonalToolArgs<'todo_add'>, this.userOrTaskRound(caller), this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null);
+        return todos.toolAdd(args as TodoAddArgs, this.userOrTaskRound(caller), sessionId);
       case 'todo_list':
         // 外部客户端的话开的那一轮不列：待办是他的私事
         this.requireUserOrTask(caller, '不列他的待办；他要看，请他自己在对话里说或看待办页');
         return todos.toolList();
       case 'todo_update':
         // 改成了的那句点名回执写进这一轮所在的对话
-        return todos.toolUpdate(args as PersonalToolArgs<'todo_update'>, { mayEdit: this.userOrTaskRound(caller), mayConfirm: this.ownWordsOnly(caller, before) }, this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null, caller.runId);
-      default:
-        throw new CodedError('bad_request', `没有工具 ${tool}`);
+        return todos.toolUpdate(args as TodoUpdateArgs, { mayEdit: this.userOrTaskRound(caller), mayConfirm: this.ownWordsOnly(caller, before) }, sessionId, caller.runId);
+    }
+  }
+
+  /** 项目主对话里的待办（只管这个项目的）：记和改只认他本人那一轮，任务事件那一轮也只能看；了结类和个人空间一样还要没读过外部内容。 */
+  private runProjectTodo(caller: McpCaller, tool: PersonalToolName, args: unknown, before: ReadonlySet<string>, { workspaceId, sessionId, ownWords }: PreferenceRound): unknown {
+    const todos = this.todos();
+    const mine = ownWords !== undefined;
+    switch (tool) {
+      case 'todo_add':
+        return todos.toolAdd(args as TodoAddArgs, mine, sessionId, workspaceId);
+      case 'todo_list':
+        this.requireUserOrTask(caller, '不列这个项目的待办；他要看，请他自己在对话里说或看待办页');
+        return todos.toolList(workspaceId);
+      case 'todo_update':
+        // 看不了待办的那一轮：问句里不带标题，也不说有没有这一条
+        if (!this.userOrTaskRound(caller)) return { applied: false, ask: '要改这个项目的待办吗？是哪一条、改成什么？', note: ASK_OWNER };
+        return todos.toolUpdate(args as TodoUpdateArgs, { mayEdit: mine, mayConfirm: mine && this.ownWordsOnly(caller, before) }, sessionId, caller.runId, workspaceId);
     }
   }
 

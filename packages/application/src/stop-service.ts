@@ -21,6 +21,15 @@ export interface StopDeps {
 /** 宿主写进对话的消息的来源标记：桌面显示为 PalDock，外部渠道照常转发。 */
 export const HOST_SOURCE = 'paldock';
 
+/** 按编号（整个的，或者 #a1b2c3 这样的短编号）找这个项目里的任务；别的项目的、对不上唯一一个的都当没有。 */
+export function taskInProject(store: StorePort, ref: string, workspaceId: string): TaskRecord | undefined {
+  const direct = store.tasks.getTask(ref);
+  if (direct) return direct.workspaceId === workspaceId ? direct : undefined;
+  const prefix = taskIdPrefix(ref.replace(/^#/, '').toLowerCase());
+  const found = prefix ? store.tasks.findTasksByIdPrefix(prefix, 2).filter((t) => t.workspaceId === workspaceId) : [];
+  return found.length === 1 ? found[0] : undefined;
+}
+
 /** 「结束哪个？」的回答只在这段时间内有效。 */
 const CHOICE_TTL_MS = 10 * 60 * 1000;
 
@@ -165,7 +174,7 @@ export class StopService {
     const run = store.runs.getRun(runId);
     const session = run?.sessionId ? store.coordinator.getMainSession(run.sessionId) : undefined;
     if (!session) throw new CodedError('bad_request', '只有主会话里的协调助手能结束任务');
-    const task = this.resolve(ref, session.workspaceId);
+    const task = taskInProject(store, ref, session.workspaceId);
     if (!task) throw new CodedError('not_found', `这个项目里没有任务 ${ref}`);
     const wake = store.coordinator.runningWake(session.sessionId);
     const trigger = wake?.messageId ? store.messages.get(wake.messageId) : undefined;
@@ -371,7 +380,7 @@ export class StopService {
     if (!session) return [];
     const mine = (t: TaskRecord) => !ownOnly || this.deps.sessionOfTask(t.id) === sessionId;
     const refs = [...text.matchAll(REF)]
-      .map((m) => this.resolve(m[1]!, session.workspaceId))
+      .map((m) => taskInProject(store, m[1]!, session.workspaceId))
       .filter((t): t is TaskRecord => !!t && !taskMachine.isTerminal(t.status) && mine(t));
     if (refs.length > 0) return refs;
     const open = store.tasks
@@ -382,16 +391,6 @@ export class StopService {
     const pool = own.length > 0 || ownOnly ? own : open;
     const busy = pool.filter((t) => t.status === 'draft' || store.tasks.listSubtasks(t.id).some((s) => this.deps.supervisor.isActive(s.id)));
     return busy.length > 0 ? busy : pool;
-  }
-
-  private resolve(ref: string, workspaceId: string): TaskRecord | undefined {
-    const { store } = this.deps;
-    const key = ref.replace(/^#/, '').toLowerCase();
-    const direct = store.tasks.getTask(ref);
-    if (direct) return direct.workspaceId === workspaceId ? direct : undefined;
-    const prefix = taskIdPrefix(key);
-    const found = prefix ? store.tasks.findTasksByIdPrefix(prefix, 2).filter((t) => t.workspaceId === workspaceId) : [];
-    return found.length === 1 ? found[0] : undefined;
   }
 
   private pick(taskIds: string[], text: string): string[] | 'nevermind' | undefined {

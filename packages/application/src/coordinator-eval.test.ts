@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mcpToolsFor, personalToolDefinitions, watchToolDefinitions } from '@paldock/contracts';
+import { mcpToolsFor, personalToolDefinitions, projectTodoToolDefinitions, watchToolDefinitions } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setCoordinatorEval } from './coordinator-eval.js';
 import { coordinatorInstructions, mainInstructions, personalSpaceInstructions } from './prompts.js';
@@ -29,8 +29,9 @@ describe('评估开关（research-task-analysis.md 2.5）', () => {
     expect(mcpToolsFor('coordinator').map((t) => t.name)).not.toContain('save_output');
   });
 
-  it('待办工具（P5 第一片）：单独一张表钉住；只在个人空间的说明里提到，项目里的协调助手和单人助手的说明、六个角色的工具表都没有', () => {
+  it('待办工具（P5 第一片）：个人空间的和项目主对话的各一张表钉住；只在个人空间的说明里提到，项目里的协调助手和单人助手的说明、六个角色的工具表都没有', () => {
     expect(sha(JSON.stringify(personalToolDefinitions()))).toBe('4509b6899b46299e984fd9b6e15d8afecbbe4ace0e63508e5731868bc75660d0');
+    expect(sha(JSON.stringify(projectTodoToolDefinitions()))).toBe('1f877ce1617afd8ed708af770f48df0db51fb64ac09845e985854bc25a965eed');
     const { personal, ...others } = texts();
     expect(personal).toContain('todo_add');
     for (const text of Object.values(others)) expect(text).not.toContain('todo_');

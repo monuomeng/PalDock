@@ -330,7 +330,7 @@ async function runTurn(text, cwd) {
         }
         const filled = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, v === '@id' ? first?.id : v === '@version' ? first?.version : v]));
         const out = (await call(tool, filled))?.content?.[0]?.text ?? '';
-        if (tool === 'todo_list') first = JSON.parse(out).todos[0];
+        if (tool === 'todo_list' && out.startsWith('{')) first = JSON.parse(out).todos[0];
         else lines.push(/^[{[]/.test(out) ? JSON.stringify(JSON.parse(out)) : out);
       }
       return lines.join('\n') || '好';

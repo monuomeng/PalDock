@@ -1,5 +1,6 @@
 /**
- * 个人助理的四种说法，助手用工具办成（Willem 2026-12-31「四种都修」）：改周期提醒的时间、停提醒、免打扰带例外项目、盯着项目。
+ * 个人助理的四种说法，助手用工具办成（Willem 2026-12-31「四种都修」）：改周期提醒的时间、停提醒、免打扰带例外项目、盯着项目；
+ * 和后加的两样：项目对话里的待办（只管这个项目的）、每天固定的安静时段。
  * 这里用假执行器照助手会调的样子调工具，证明宿主这边的保证：改的是哪一条、旧的不再响、不是本人那一轮不改、回执。
  * 助手会不会选对工具、会不会反问，要用真实模型另测。
  */
@@ -367,7 +368,6 @@ describe('4 盯着项目', () => {
     coordinator.send(chat, '替我盯着商城后台，测试挂了就叫我', 'say-in-project');
     for (const end = Date.now() + 10_000; !runs[0]; await new Promise((r) => setTimeout(r, 5))) if (Date.now() > end) throw new Error('没开始');
     expect(names(runs[0]!)).toContain('project_watch');
-    expect(names(runs[0]!)).not.toContain('todo_update');
     expect(runs[0]!.call('project_watch', { action: 'add', kind: 'local_check' })).toMatchObject({ applied: true });
     expect(kinds(shop)).toEqual(['local_check']);
     expect(runs[0]!.call('project_watch', { action: 'list' })).toEqual({ applied: true, rules: [{ project: '商城后台', rule: '替我盯着：本地检查再失败就叫你', paused: false }] });
@@ -479,5 +479,124 @@ describe('4 盯着项目', () => {
     expect(JSON.stringify([listed, added])).not.toMatch(/取消掉|紧急标签/);
     expect(run.call('set_focus', { minutes: 180, exceptProjects: ['商城后台'] })).toMatchObject({ active: true });
     expect(run.call('todo_update', { id: pills.id, version: pills.version, stopRemind: true })).toMatchObject({ applied: true });
+  });
+});
+
+describe('5 项目对话里的待办', () => {
+  let shop: string;
+  let mini: string;
+  beforeEach(() => {
+    [shop, mini] = ['商城后台', '小程序'].map((name) => store.tasks.ensureWorkspace(name, join(root, name)).id) as [string, string];
+    // 之后的 say、notHisWords 都在商城后台的对话里
+    sessionId = coordinator.newSession(shop).sessionId;
+  });
+  const names = (run: FakeRun) => gateway.list(gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!).map((t) => t.name);
+  const TODO = ['todo_add', 'todo_update', 'todo_list'];
+  const todoIn = (workspaceId: string, title: string) => store.todos.create({ workspaceId, title, source: 'desk' }, null).record;
+  const task = (workspaceId: string, title: string) => store.tasks.createTask({ workspaceId, title, goal: title, role: 'developer', checkCommand: null, checkConfirmed: false, idempotencyKey: `t-${++said}` }).record.task;
+
+  it('「登录页改完记得让我验收」：记在这个项目名下，挂到任务上；回执写明记在哪；任务做成变「等你确认」', async () => {
+    const login = task(shop, '改登录页');
+    const ref = `#${login.id.replace(/^task_/, '').slice(0, 6)}`;
+    const run = await say('登录页改完记得让我验收');
+    const added = run.call('todo_add', { title: '验收登录页', taskId: ref });
+    expect(added.receipt).toBe(`记下了：验收登录页（记在项目「商城后台」的待办里）。挂在任务 ${ref} 上，它做成后这条变成「等你确认」。要记成个人的，说一声。`);
+    expect(store.todos.get(added.id)).toMatchObject({ workspaceId: shop, linkedTaskId: login.id, source: 'assistant', status: 'todo' });
+    expect(run.call('todo_list').todos).toMatchObject([{ id: added.id, taskId: login.id }]);
+    store.db.run(`UPDATE tasks SET status = 'succeeded' WHERE id = ?`, login.id);
+    todos.onEvents([{ type: 'task.status_changed', aggregateId: login.id, payload: { from: 'running', to: 'succeeded' } } as never]);
+    expect(store.todos.get(added.id)!.status).toBe('waiting_confirm');
+  });
+
+  it('只看得到、改得到这个项目的：别的项目的、个人的和不存在的回同一句，今天的次序也只算这个项目的；置顶、排次序不收', async () => {
+    const [mine, other, own] = [todoIn(shop, '写文档'), todoIn(mini, '发版'), todoIn(personal, '复诊')];
+    for (const t of [mine, other, own]) store.todos.update(t.id, t.version, { importance: 3, plannedOn: '2026-12-17' });
+    const run = await say('这项目还有啥没做');
+    const listed = run.call('todo_list');
+    expect(listed.todos.map((t: { title: string }) => t.title)).toEqual(['写文档']);
+    expect(JSON.stringify(listed)).not.toMatch(/发版|复诊/);
+    const before = store.db.all(`SELECT * FROM todos ORDER BY id`);
+    const error = (id: string) => {
+      try {
+        run.call('todo_update', { id, version: 2, status: 'cancelled' });
+      } catch (e) {
+        return `${(e as { code: string }).code}:${(e as Error).message}`;
+      }
+    };
+    expect([error(other.id), error(own.id), error('todo_没有这一条')]).toEqual(Array(3).fill('not_found:没有这条待办'));
+    expect(() => run.call('todo_update', { id: mine.id, version: 2, pinned: true })).toThrow();
+    expect(() => run.call('todo_update', { id: mine.id, version: 2, todayOrder: [own.id] })).toThrow();
+    expect(store.db.all(`SELECT * FROM todos ORDER BY id`)).toEqual(before);
+    // 改这个项目的照常
+    expect(run.call('todo_update', { id: mine.id, version: 2, status: 'cancelled' })).toMatchObject({ applied: true });
+    expect(lastSystem()).toContain('按你说的，把「写文档」取消了');
+  });
+
+  it('挂任务：别的项目的和不存在的回同一句，已经结束的、对话本身都挂不上；待办不留', async () => {
+    const [far, done] = [task(mini, '别处的'), task(shop, '做完的')];
+    store.db.run(`UPDATE tasks SET status = 'succeeded' WHERE id = ?`, done.id);
+    const chat = store.coordinator.getMainSession(sessionId)!.taskId;
+    const run = await say('给它挂一条待办');
+    for (const id of [far.id, chat, 'task_00000000-0000-4000-8000-000000000000']) expect(() => run.call('todo_add', { title: '看一眼', taskId: id })).toThrow(`这个项目里没有任务 ${id}`);
+    expect(() => run.call('todo_add', { title: '看一眼', taskId: done.id })).toThrow('已经结束了，挂不上去');
+    expect(store.todos.allOpen()).toEqual([]);
+    // 记好的再挂、再改成不用验收
+    const todo = todoIn(shop, '看一眼');
+    const live = task(shop, '还在做');
+    expect(run.call('todo_update', { id: todo.id, version: todo.version, taskId: live.id }).receipt).toContain('它做成后这条变成「等你确认」');
+    expect(store.todos.get(todo.id)!.linkedTaskId).toBe(live.id);
+  });
+
+  it('同名的只问这个项目里的：别处有同名的，不问也不说出来', async () => {
+    const rule = { kind: 'recurring' as const, fireAt: null, rule: { every: 'day' as const, at: '21:00' }, nextFireAt: at(17, 21).toISOString() };
+    const here = store.todos.create({ workspaceId: shop, title: '看日志', source: 'desk' }, rule).record;
+    store.todos.create({ workspaceId: personal, title: '看日志', source: 'desk' }, rule);
+    const run = await say('看日志不用提醒了');
+    expect(run.call('todo_update', { id: here.id, version: here.version, stopRemind: true })).toMatchObject({ applied: true });
+  });
+
+  it('不是他本人的那几轮：工具表不变，记和改都不做、返回问句，外部客户端那一轮问句里没有标题、也列不出来；他说过话之后的事件轮能看不能改；群里没有这三个', async () => {
+    const todo = todoIn(shop, '写文档');
+    const usual = names(await say('你好'));
+    expect(usual).toEqual(expect.arrayContaining(TODO));
+    const before = () => JSON.stringify(store.db.all(`SELECT * FROM todos ORDER BY id`));
+    const was = before();
+    const seen: string[] = [];
+    await notHisWords((run) => {
+      // 头两轮：外部客户端说的，和它说过话之后的任务事件
+      const outside = seen.length < 2;
+      if (!names(run).includes('todo_add')) {
+        seen.push('group');
+        for (const tool of TODO) expect(() => run.call(tool, {})).toThrow(`${tool} 只在和你的对话里能用`);
+        return;
+      }
+      expect(names(run)).toEqual(usual);
+      seen.push('chat');
+      const cancel = run.call('todo_update', { id: todo.id, version: todo.version, status: 'cancelled' });
+      expect(cancel).toMatchObject({ applied: false, ask: outside ? '要改这个项目的待办吗？是哪一条、改成什么？' : '要取消「写文档」吗？' });
+      if (outside) expect(() => run.call('todo_list')).toThrow('这一轮不是用户本人说的');
+      else expect(run.call('todo_list').todos).toHaveLength(1);
+      // 后两轮是他本人的话，只是读过别的，了结类不行、记可以（和个人空间一样）
+      if (seen.length > 2) return;
+      expect(run.call('todo_add', { title: '新的' })).toMatchObject({ applied: false, ask: '要记一条待办「新的」吗？' });
+      expect(run.call('todo_update', { id: todo.id, version: todo.version, note: '改了' })).toMatchObject({ applied: false });
+    });
+    expect(seen).toEqual(['chat', 'chat', 'chat', 'chat', 'group']);
+    expect(before()).toBe(was);
+    // 换一段没接群的对话：他说过话之后任务事件开的那一轮，看得到，记和改照样不行
+    sessionId = coordinator.newSession(shop).sessionId;
+    await runs.at(-1)!.reply('好');
+    await (await say('你好')).reply('好');
+    store.db.run(`UPDATE wakes SET started_at = '2020-01-01T00:00:00.000Z' WHERE trigger = 'task_event'`);
+    const event = await round(() => {
+      store.coordinator.addWake({ sessionId, trigger: 'task_event', dedupeKey: `evt:${++said}:task:x`, summary: '任务事件' });
+      coordinator.poke(sessionId);
+    });
+    expect(names(event)).toEqual(usual);
+    expect(event.call('todo_list').todos).toHaveLength(1);
+    expect(event.call('todo_add', { title: '新的' })).toMatchObject({ applied: false, ask: '要记一条待办「新的」吗？' });
+    expect(event.call('todo_update', { id: todo.id, version: todo.version, note: '改了' })).toMatchObject({ applied: false, ask: '要改待办「写文档」吗？' });
+    expect(event.call('todo_update', { id: todo.id, version: todo.version, status: 'done' })).toMatchObject({ applied: false, ask: '要把「写文档」标成完成吗？' });
+    expect(before()).toBe(was);
   });
 });
