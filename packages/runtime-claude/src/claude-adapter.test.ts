@@ -1,12 +1,12 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun, RuntimeUsage } from '@paldock/contracts';
+import type { RunStartRequest, RuntimeApprovalDecision, RuntimeEvent, RuntimeRun, RuntimeUsage } from '@paldock/contracts';
 import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude-adapter.js';
 import { TESTED_CLAUDE_VERSION } from './discover.js';
-import { isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
+import { hostToolsOnly, isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
 import { MOCK_CLAUDE_PATH } from './mock-path.js';
 
 let home: string;
@@ -28,13 +28,13 @@ const adapter = (extraEnv: Record<string, string> = {}, options: ClaudeAdapterOp
   new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: home, extraEnv, interruptWaitMs: 2_000, requestTimeoutMs: 10_000, ...options });
 
 /** 启动一次 Run，收集事件直到出现终态事件；approve 给出时自动回复每个审批。 */
-async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; sessionUsage?: RuntimeUsage[]; model?: string; disallowedTools?: string[]; approve?: RuntimeApprovalDecision; beforeExit?: (handle: Promise<RuntimeRun>) => Promise<void> } = {}) {
+async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; sessionUsage?: RuntimeUsage[]; model?: string; mcpServer?: RunStartRequest['mcpServer']; disallowedTools?: string[]; approve?: RuntimeApprovalDecision; beforeExit?: (handle: Promise<RuntimeRun>) => Promise<void> } = {}) {
   const events: RuntimeEvent[] = [];
   let done!: () => void;
   const finished = new Promise<void>((resolve) => (done = resolve));
   const terminal = new Set(['completed', 'failed', 'interrupted', 'disconnected']);
   const started = (options.claude ?? adapter()).start(
-    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.sessionUsage ? { sessionUsage: options.sessionUsage } : {}), ...(options.model ? { model: options.model } : {}), ...(options.disallowedTools ? { disallowedTools: options.disallowedTools } : {}), ...(options.beforeExit ? { beforeExit: () => options.beforeExit!(started) } : {}) },
+    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.sessionUsage ? { sessionUsage: options.sessionUsage } : {}), ...(options.model ? { model: options.model } : {}), ...(options.mcpServer ? { mcpServer: options.mcpServer } : {}), ...(options.disallowedTools ? { disallowedTools: options.disallowedTools } : {}), ...(options.beforeExit ? { beforeExit: () => options.beforeExit!(started) } : {}) },
     (event) => {
       events.push(event);
       // 事件可能先于 start() 的返回值送达，所以经 started 回复
@@ -172,6 +172,40 @@ describe('Claude 适配器（模拟 CLI）', () => {
     const coordinator = await runToEnd('[mock:args]', { disallowedTools: ['PowerShell'] });
     await coordinator.finished;
     expect(JSON.parse(ofType(coordinator.events, 'completed')[0]!.finalMessage!)).toEqual([...base, '--disallowedTools', 'PowerShell']);
+  });
+
+  it('ToolSearch 报成工具发现，只认这一个名字；只接着 PalDock 时报 hostToolsOnly，多接一个别人的 MCP 就不报', async () => {
+    expect(['ToolSearch', 'mcp__paldock__todo_update', 'mcp__other__ToolSearch', 'mcp__paldock_ext__ToolSearch', 'toolsearch', 'WebFetch', 'Skill'].map(toolActivityKind)).toEqual(['tool_discovery', 'paldock', 'other', 'other', 'other', 'other', 'other']);
+    const mcpServer = { name: 'paldock', command: 'node', args: ['bridge.js'], env: {} };
+    const discovery = async (prompt: string, server?: typeof mcpServer) => {
+      const { events, finished } = await runToEnd(prompt, server ? { mcpServer: server } : {});
+      await finished;
+      return ofType(events, 'tool_activity').map((e) => (e.kind === 'tool_discovery' ? `${e.phase}:${e.hostToolsOnly}` : e.kind));
+    };
+    expect(await discovery('[mock:search]', mcpServer)).toEqual(['start:true', 'end:true']);
+    expect(await discovery('[mock:search] [mock:extra-mcp]', mcpServer)).toEqual(['start:false', 'end:false']);
+  });
+
+  it('开场消息里只有 PalDock 的才算；缺一样、名字像、工具里混着别人的都不算', () => {
+    const init = (servers: unknown, tools: unknown) => hostToolsOnly({ type: 'system', subtype: 'init', mcp_servers: servers, tools });
+    const paldock = { name: 'paldock', status: 'connected' };
+    expect(init([paldock], ['Bash', 'ToolSearch', 'mcp__paldock__todo_list'])).toBe(true);
+    // 还没连上的、连不上的别人的也算接着
+    for (const other of [{ name: 'extra', status: 'pending' }, { name: 'claude.ai Gmail', status: 'failed' }, { name: 'PalDock' }, null, 'paldock']) expect(init([paldock, other], ['ToolSearch']), JSON.stringify(other)).toBe(false);
+    expect(init([paldock], ['ToolSearch', 'mcp__extra__t1'])).toBe(false);
+    expect(init([paldock], ['ToolSearch', 'mcp__paldock_ext__t1'])).toBe(false);
+    expect([init(undefined, ['ToolSearch']), init([paldock], undefined), init([paldock], [1])]).toEqual([false, false, false]);
+  });
+
+  it('启动参数只给 PalDock 这一个 MCP 服务，不读用户设置', async () => {
+    const { events, finished } = await runToEnd('[mock:args]', { mcpServer: { name: 'paldock', command: 'node', args: ['bridge.js'], env: {} } });
+    await finished;
+    const args = JSON.parse(ofType(events, 'completed')[0]!.finalMessage!) as string[];
+    expect(args.filter((a) => a === '--strict-mcp-config')).toHaveLength(1);
+    expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
+    expect(args.filter((a) => a === '--mcp-config')).toHaveLength(1);
+    expect(Object.keys((JSON.parse(args[args.indexOf('--mcp-config') + 1]!) as { mcpServers: object }).mcpServers)).toEqual(['paldock']);
+    expect(args.filter((a) => /^--(?:plugin-dir|settings|add-dir)/.test(a))).toEqual([]);
   });
 
   it('turn ID 是宿主发出的用户消息 uuid，写进了会话记录', async () => {

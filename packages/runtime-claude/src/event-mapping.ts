@@ -237,12 +237,23 @@ export function toolResults(message: ClaudeMessage): ToolResult[] {
   });
 }
 
-/** 工具名 → 工具调用的类别（4.7 第 2 条）：Shell 是命令，写文件的是改文件，读文件的是看文件，PalDock 自己的 MCP 工具单独一类。 */
+/**
+ * 工具名 → 工具调用的类别（4.7 第 2 条）：Shell 是命令，写文件的是改文件，读文件的是看文件，PalDock 自己的 MCP 工具单独一类。
+ * ToolSearch 是「工具发现」：Claude Code 把 MCP 工具延后加载，助手要先用它取到定义才能调 PalDock 的工具。算不算读过外部内容由宿主定，这里只报类别。
+ */
 export function toolActivityKind(name: string): ToolActivityKind {
+  if (name === 'ToolSearch') return 'tool_discovery';
   if (SHELL_TOOLS.has(name)) return 'command';
   if (FILE_TOOLS[name]) return 'edit';
   if (READ_TOOLS[name]) return 'read';
   return name.startsWith('mcp__paldock__') ? 'paldock' : 'other';
+}
+
+/** 开场消息（system/init）里列的 MCP 服务和工具，除了执行器自带的是不是只有 PalDock 的。缺哪样、认不出都当不是。 */
+export function hostToolsOnly(init: ClaudeMessage): boolean {
+  const { mcp_servers: servers, tools } = init;
+  if (!Array.isArray(servers) || !Array.isArray(tools)) return false;
+  return servers.every((s) => (s as { name?: unknown } | null)?.name === 'paldock') && tools.every((t) => typeof t === 'string' && (!t.startsWith('mcp__') || t.startsWith('mcp__paldock__')));
 }
 
 /** 一条 assistant 消息里的工具调用（tool_use 块）：ID 和类别，子代理的也算（执行器在动）。 */

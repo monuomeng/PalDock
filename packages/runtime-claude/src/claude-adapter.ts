@@ -21,7 +21,7 @@ import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/
 import { aboveTested, type FrameError, MAX_RUNTIME_FRAME_BYTES, killProcessTree, readFrames, runtimeFrameTooLarge, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, TESTED_CLAUDE_VERSION, type ClaudeCommand } from './discover.js';
-import { isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, type ClaudeMessage, type QuotaNews } from './event-mapping.js';
+import { hostToolsOnly, isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, type ClaudeMessage, type QuotaNews } from './event-mapping.js';
 import { addUsage, ClaudeUsageMeter } from './usage-meter.js';
 
 const CLAUDE_MODEL_ALIASES = [
@@ -188,6 +188,8 @@ class ClaudeRun implements RuntimeRun {
   private readonly toolUses = new Map<string, string>();
   /** 已开始、还没结果的工具调用 → 类别（4.7 第 2 条）。 */
   private readonly toolKinds = new Map<string, ToolActivityKind>();
+  /** 这次 Run 看得到的 MCP 工具只有 PalDock 的（开场消息里核的，没核到就当不是）。 */
+  private hostToolsOnly = false;
   private readonly completedWaiters: (() => void)[] = [];
   /** 这次 Run 里交给执行器的插话：投递编号 → 原文和走到哪一步（written 写进了 stdin，read 有回显，handled 回显后开始了新一段回复）。 */
   private readonly steers = new Map<string, { text: string; status: 'written' | 'read' | 'handled' }>();
@@ -303,6 +305,10 @@ class ClaudeRun implements RuntimeRun {
     if (this.child && !this.child.stdin.destroyed) writeFrame(this.child.stdin, frame);
   }
 
+  private emitTool(phase: 'start' | 'end', kind: ToolActivityKind): void {
+    this.emit({ type: 'tool_activity', phase, kind, ...(kind === 'tool_discovery' ? { hostToolsOnly: this.hostToolsOnly } : {}) });
+  }
+
   /** 事件在 onMessage 里同步发出：同一批输出里 init 之后紧跟的流式输出、审批要排在 thread / turn 之后。 */
   private onMessage(message: ClaudeMessage): void {
     if (this.finished) return; // 已上报终态（例如强制结束）后，进程退出前的残余输出一律丢弃
@@ -311,6 +317,7 @@ class ClaudeRun implements RuntimeRun {
     switch (message.type) {
       case 'system':
         if (message.subtype === 'init') {
+          this.hostToolsOnly = hostToolsOnly(message);
           this.onInit(String(message.session_id ?? ''));
           if (typeof message.model === 'string' && message.model) this.emit({ type: 'model', model: message.model });
         } else if (message.subtype === 'api_retry') this.emit(retryEvent(message));
@@ -329,7 +336,7 @@ class ClaudeRun implements RuntimeRun {
         // 工具调用开始（4.7 第 2 条，只用来判断进展）：执行器自己放行的命令、读文件也报
         for (const tool of toolStarts(message)) {
           this.toolKinds.set(tool.id, tool.kind);
-          this.emit({ type: 'tool_activity', phase: 'start', kind: tool.kind });
+          this.emitTool('start', tool.kind);
         }
         return;
       case 'user':
@@ -338,7 +345,7 @@ class ClaudeRun implements RuntimeRun {
           const kind = this.toolKinds.get(r.toolUseId);
           if (kind !== undefined) {
             this.toolKinds.delete(r.toolUseId);
-            this.emit({ type: 'tool_activity', phase: 'end', kind });
+            this.emitTool('end', kind);
           }
           // 批准过的工具执行完了：按 tool_use_id 对回审批，回报成功 / 失败
           const nativeRequestId = this.toolUses.get(r.toolUseId);

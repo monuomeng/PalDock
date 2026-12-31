@@ -129,6 +129,7 @@ import { coordinatorMember, memberOfDispatch } from './members.js';
 import { moveSubtask, settleTask } from './transitions.js';
 import { errorText as sharedErrorText, waitAtMost } from './util.js';
 import { landingSession } from './landing-session.js';
+import { bringsOutsideWords } from './outside-words.js';
 import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
@@ -335,7 +336,7 @@ interface LiveRun {
   retry?: NonNullable<WorkProgress['retry']> | undefined;
   /** 执行器在问你（AskUserQuestion 已转到对话里、还没答）：从什么时候起（4.7 第 2 条）。 */
   askingSinceMs?: number | undefined;
-  /** 这一轮用过 PalDock 工具以外的工具（读文件、跑命令、联网……）或请过批：只在内存里，P5 待办「只认你本人」那条判用。 */
+  /** 这一轮用过 PalDock 工具以外的工具（读文件、跑命令、联网……）或请过批，怎么算见 outside-words.ts：只在内存里，P5 待办「只认你本人」那条判用。 */
   usedOtherTools?: true;
   /** 执行器开了这一轮（离开 starting）的时间：回执的「已用多久」从这里算，不含启动（AU-15）。 */
   runningAtMs?: number;
@@ -835,7 +836,7 @@ export class RunSupervisor {
   }
 
   /**
-   * 这次 Run 到现在只用过 PalDock 工具吗（P5 待办：等你确认的改完成只认你本人直接说的那一轮）。
+   * 这次 Run 到现在只用过 PalDock 工具（和查工具定义）吗（P5 待办：等你确认的改完成只认你本人直接说的那一轮）。
    * 不在跑、或用过别的工具都返回 false：判不了就当用过。
    */
   onlyPaldockTools(runId: string): boolean {
@@ -1709,7 +1710,7 @@ export class RunSupervisor {
     const kind = activityOf(event, live.activity?.kind);
     if (kind) live.activity = { atMs: Date.now(), kind };
     if (live.retry && modelAnswered(event)) this.noteRetry(live, undefined);
-    if ((event.type === 'tool_activity' && event.kind !== 'paldock') || event.type === 'file_written' || event.type === 'approval_request') live.usedOtherTools = true;
+    if (bringsOutsideWords(event)) live.usedOtherTools = true;
     switch (event.type) {
       case 'reasoning':
         return;
@@ -2644,7 +2645,7 @@ export class RunSupervisor {
 }
 
 /** 工具调用的类别 → 回执写的「最近在做什么」。 */
-const TOOL_ACTIVITY: Record<ToolActivityKind, ReceiptActivity> = { command: 'command', edit: 'file', read: 'read', paldock: 'tool', other: 'other' };
+const TOOL_ACTIVITY: Record<ToolActivityKind, ReceiptActivity> = { command: 'command', edit: 'file', read: 'read', paldock: 'tool', tool_discovery: 'other', other: 'other' };
 
 /** 模型服务又有回应了：说话、推理、要用工具、来审批或提问。工具自己的输出和结束不算，那时请求可能还没成。 */
 const modelAnswered = (event: RuntimeEvent): boolean =>

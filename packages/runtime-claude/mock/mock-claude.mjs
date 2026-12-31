@@ -12,6 +12,9 @@
 //     加 [mock:run]：请求的是提示词里「运行这条命令：`…`」反引号中的那条，批准后在 cwd 里真的跑（shell），
 //                    按真实退出码报工具结果（AU-08 映射核对）；再加 [mock:command-unflagged]：非零退出也不置 is_error（只在内容里写 Exit code）
 //   [mock:tool]            请求 WebFetch 审批
+//   [mock:tools [["名字",{参数}],…]]  按顺序调这几个工具（PalDock 的和执行器自己的都行），返回写进最后的回复
+//   [mock:search]          用一次 ToolSearch（查工具定义）就结束
+//   [mock:extra-mcp]       开场消息里多报一个别人的 MCP 服务（执行器还接着外部 MCP 的样子）
 //   [mock:ask-cd 目录]     （评估的假指令里）先要两条命令审批：跑那个目录里的 scripts/build-report.mjs、读 /etc/hostname，不管批没批接着按评估指令做
 //   [mock:ask-read] / [mock:ask-tool]（评估的假指令里）先要读 /etc/hostname（Read）/ 用 Monitor 的权限（ask-tool 写几次要几次），不管批没批接着按评估指令做
 //   [mock:review-inline 结果]（评估的假指令里，决定 83）审阅那一轮先要跑 node -e "console.log('[mock:desk 结果]')"，不管批没批接着交结论
@@ -310,6 +313,34 @@ async function runTurn(text, cwd) {
     // 命令结果之后停 0.3 秒再出最后的回复：这时追加的消息在这一轮里用上（设备核对 S2 在命令结束后插话）
     if (decision?.behavior === 'allow') await sleep(800), toolResult('toolu_wait', 'done', false), await sleep(300);
     final = decision?.behavior === 'allow' ? '输出了 done。' : '命令被拒绝。';
+  } else if (text.includes('[mock:tools ')) {
+    // 按顺序调一串工具：[mock:tools [["todo_list",{}],["WebFetch",{"url":"…"}],["todo_update",{"id":"@id","version":"@version",…}]]]
+    // 大写开头的是执行器自己的（只发调用和结果，不真做）；@id、@version 换成 todo_list 的第一条。每次调用的返回各占一行
+    const steps = JSON.parse(/\[mock:tools (\[\[.*\]\])\]/.exec(text)[1]);
+    final = await withMcp(async (call) => {
+      const lines = [];
+      let first;
+      for (const [i, [tool, input]] of steps.entries()) {
+        if (/^[A-Z]/.test(tool)) {
+          send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_mock_own_${i}`, name: tool, input }] } });
+          toolResult(`toolu_mock_own_${i}`, '读到的字', false);
+          // 真的 Claude 把结果交回模型、等它回话以后才会调下一个工具：这里也隔一下，免得下一个调用（走本地连接）抢在上面这条输出前面到
+          await sleep(300);
+          continue;
+        }
+        const filled = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, v === '@id' ? first?.id : v === '@version' ? first?.version : v]));
+        const out = (await call(tool, filled))?.content?.[0]?.text ?? '';
+        if (tool === 'todo_list') first = JSON.parse(out).todos[0];
+        else lines.push(/^[{[]/.test(out) ? JSON.stringify(JSON.parse(out)) : out);
+      }
+      return lines.join('\n') || '好';
+    });
+    // 对话里存的是流式输出：结果也流出去，各占一行
+    delta(`\n${final}\n`);
+  } else if (text.includes('[mock:search]')) {
+    send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_search', name: 'ToolSearch', input: { query: 'todo' } }] } });
+    toolResult('toolu_search', [], false);
+    final = '查过了。';
   } else if (text.includes('[mock:tool]')) {
     const decision = await ask('WebFetch', { url: 'https://example.com' });
     final = decision?.behavior === 'allow' ? '已联网。' : '联网被拒绝。';
@@ -400,6 +431,13 @@ async function runTurn(text, cwd) {
   else if (mode) await followUp(pending);
 }
 
+/** 开场消息里列的 MCP 服务：--mcp-config 给的那些；带 [mock:extra-mcp] 时多一个别人的。 */
+function mcpServers(text) {
+  const at = args.indexOf('--mcp-config');
+  const names = at < 0 ? [] : Object.keys(JSON.parse(args[at + 1]).mcpServers);
+  return [...names, ...(text.includes('[mock:extra-mcp]') ? ['extra'] : [])].map((name) => ({ name, status: 'connected' }));
+}
+
 /** 像真实 CLI 一样按 --mcp-config 启动 MCP 服务器，走一遍 initialize、tools/list、tools/call。 */
 async function exerciseMcp() {
   return (
@@ -436,7 +474,27 @@ async function withMcp(fn) {
     });
   try {
     await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'mock-claude', version: '0' } });
-    return await fn(async (tool, input) => (await rpc('tools/call', { name: tool, arguments: input })).result, rpc, name);
+    // 真实 CLI 把 MCP 工具延后加载：第一次用某个工具之前先用 ToolSearch 取定义（2.1.358 实测），两步都有 tool_use 和结果
+    const loaded = new Set();
+    let uses = 0;
+    const used = (toolName, input) => {
+      const id = `toolu_mock_mcp_${++uses}`;
+      send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id, name: toolName, input }] } });
+      return id;
+    };
+    return await fn(
+      async (tool, input) => {
+        const full = `mcp__${name}__${tool}`;
+        if (!loaded.has(full)) toolResult(used('ToolSearch', { query: `select:${full}` }), [{ type: 'tool_reference', tool_name: full }], false);
+        loaded.add(full);
+        const id = used(full, input);
+        const { result, error } = await rpc('tools/call', { name: tool, arguments: input });
+        toolResult(id, result?.content ?? error?.message ?? '', !!(error || result?.isError));
+        return result;
+      },
+      rpc,
+      name,
+    );
   } finally {
     child.stdin.end();
     child.kill();
@@ -469,7 +527,7 @@ onLines(process.stdin, (line) => {
   if (state.busy) return void state.steered.push(text);
   if (!state.initialized) {
     state.initialized = true;
-    send({ type: 'system', subtype: 'init', session_id: sessionId, model: 'claude-mock', permissionMode: 'default', tools: ['Bash', 'Write'] });
+    send({ type: 'system', subtype: 'init', session_id: sessionId, model: 'claude-mock', permissionMode: 'default', tools: ['Bash', 'Write', 'ToolSearch'], mcp_servers: mcpServers(text) });
   }
   record({ type: 'user', uuid: message.uuid, message: { role: 'user', content: text } });
   state.busy = true;

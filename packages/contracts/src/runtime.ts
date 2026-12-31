@@ -172,7 +172,13 @@ export type RuntimeEvent =
    * 执行器自己的工具调用开始、有输出、结束（4.7 第 2 条）：执行器自己放行的命令、读写文件、MCP 工具，宿主原来看不到。
    * 只用来判断有没有进展、写「最近在做什么」，不带命令原文、不落库。
    */
-  | { type: 'tool_activity'; phase: 'start' | 'output' | 'end'; kind: ToolActivityKind }
+  | {
+      type: 'tool_activity';
+      phase: 'start' | 'output' | 'end';
+      kind: ToolActivityKind;
+      /** 只有 tool_discovery 带：这次 Run 看得到的工具，除了执行器自带的都是 PalDock 给的。还接着别的 MCP、说不清的为 false；没带当 false。 */
+      hostToolsOnly?: boolean;
+    }
   /** 执行器要问你（Claude 的 AskUserQuestion）：不是审批，转到原对话当作待答问题，答了再交回（2026-11-27 实测）。 */
   | { type: 'user_question'; nativeRequestId: string; questions: RuntimeQuestion[] }
   /**
@@ -181,8 +187,8 @@ export type RuntimeEvent =
    */
   | { type: 'steer_status'; id: string; status: 'read' | 'handled' | 'unknown' };
 
-/** 工具调用的类别：命令、改文件、看文件、PalDock 自己的工具、别的工具（联网搜索、其他 MCP）。 */
-export type ToolActivityKind = 'command' | 'edit' | 'read' | 'paldock' | 'other';
+/** 工具调用的类别：命令、改文件、看文件、PalDock 自己的工具、工具发现（查工具定义，Claude 的 ToolSearch）、别的工具（联网搜索、其他 MCP）。 */
+export type ToolActivityKind = 'command' | 'edit' | 'read' | 'paldock' | 'tool_discovery' | 'other';
 
 export interface RuntimeQuestion {
   question: string;
