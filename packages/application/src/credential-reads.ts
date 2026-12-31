@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, join, parse, relative, resolve } from 'node:path';
 import type { RuntimeApprovalRequest } from '@paldock/contracts';
 import { commandWords, patternOption, segments, type CommandShell } from '@paldock/domain';
+import { withDriveRoot } from './glob-words.js';
 import { statOf } from './script-check.js';
 
 /**
@@ -208,7 +209,7 @@ function globMatches(pattern: string, dir: string, shell: CommandShell | undefin
   let found = [parts[0] === '' ? '/' : dir];
   for (const part of parts[0] === '' ? parts.slice(1) : parts) {
     found = found
-      .flatMap((base) => (/[*?]/.test(part) ? list(base).filter((n) => globRe(part).test(n) && (shell !== 'posix' || part.startsWith('.') || !n.startsWith('.'))).map((n) => join(base, n)) : [resolve(base, part)]))
+      .flatMap((base) => (/[*?]/.test(part) ? list(base).filter((n) => globRe(part).test(n) && (shell !== 'posix' || part.startsWith('.') || !n.startsWith('.'))).map((n) => join(base, n)) : [resolve(base, withDriveRoot(part))]))
       .slice(0, MAX_ENTRIES);
   }
   return found;

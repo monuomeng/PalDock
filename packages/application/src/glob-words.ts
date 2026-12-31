@@ -3,6 +3,9 @@ import { relative, resolve } from 'node:path';
 import { cdTarget, lookStepOf, segments } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 
+/** 路径的第一段是盘符（C:）时要带上斜杠：单写 C: 在 Windows 上指那个盘现在停在的目录，不是盘的根。 */
+export const withDriveRoot = (part: string): string => (/^[A-Za-z]:$/.test(part) ? `${part}/` : part);
+
 /** 一条命令里的通配符最多展开成这么多个文件，再多就不由宿主判。 */
 const MAX_MATCHES = 200;
 const GLOB = /[*?]/;
@@ -128,7 +131,7 @@ function matches(pattern: string, cwd: string, max = MAX_MATCHES): string[] | nu
       const shape = new RegExp(`^${part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, process.platform === 'win32' ? 'is' : 's');
       let names: string[];
       try {
-        names = readdirSync(resolve(cwd, base === '' && i > 0 ? '/' : base || '.'));
+        names = readdirSync(resolve(cwd, base === '' && i > 0 ? '/' : withDriveRoot(base) || '.'));
       } catch {
         continue;
       }

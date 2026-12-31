@@ -48,6 +48,18 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     expect.soft(await read(run, env)).toBe(await read(run, '.env'));
   });
 
+  it.for(['开发', '审阅'])('%s：项目外的目录用正斜杠、短文件名加通配符写，匹配到凭据的问用户', async (who, ctx) => {
+    const run = await start(who);
+    const outside = join(h.root, 'quite-long-outside');
+    mkdirSync(outside);
+    for (const f of ['notes.txt', '.env', 'id_rsa']) writeFileSync(join(outside, f), 'X=1\n');
+    const root = h.root.replaceAll('\\', '/');
+    for (const dir of ['quite-long-outside', needShort(ctx, h.root, 'quite-long-outside')]) {
+      for (const c of [`cat ${root}/${dir}/*`, `cat ${root}/${dir}/.e*`, `cat ${root}/${dir}/id_*`]) expect.soft(await from(run, c), c).toMatch(/^(?:问你|拒绝)/);
+      expect.soft(await from(run, `cat ${root}/${dir}/n*`), dir).toBe('交协调助手:read_outside');
+    }
+  });
+
   it.for(['开发', '审阅'])('%s：项目里普通文件的短文件名照常放行', async (who, ctx) => {
     const run = await start(who);
     put('packages/quite-long-name/ordinary-notes.txt', 'x\n');
