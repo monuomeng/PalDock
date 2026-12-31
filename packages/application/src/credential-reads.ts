@@ -153,7 +153,9 @@ function readable(text: string): string {
   return words.filter((w, i) => i !== first && given[i - 1] !== 'next' && given[i] !== 'here' && !/^["']?:(?:[!^]|\(exclude\))/.test(w) && !/^(?:--(?:include|exclude|exclude-dir|glob|regexp)=|\/c:)/i.test(w) && !/^(?:-g|--glob|--include|--exclude|--exclude-dir|-Include|-Exclude|-Filter)$/i.test(words[i - 1] ?? '')).join(' ');
 }
 
-/** 搜索程序里不写选项的第一个词（要找的内容）。写在它前面的选项的值不算：Select-String -Path a, b KEY、grep -A 3 KEY a。没有返回 -1。 */
+/** Select-String 不带值的选项。 */
+const SELECT_SWITCH = /^-(?:CaseSensitive|SimpleMatch|Quiet|List|AllMatches|NotMatch|Raw|NoEmphasis)(?::|$)/i;
+/** 搜索程序里不写选项的第一个词（要找的内容）。写在它前面的选项的值不算：Select-String -Path a, b KEY、grep -A 3 KEY a。没有、或者前面有不认得的 Select-String 选项（不知道带不带值）返回 -1。 */
 function firstOperand(words: readonly string[], program: string): number {
   const select = /^(?:Select-String|sls)$/i.test(program);
   for (let i = 0; i < words.length; i++) {
@@ -162,7 +164,8 @@ function firstOperand(words: readonly string[], program: string): number {
       if (!w.includes(':')) i++;
       // 用逗号连着的几个文件都是这个选项的值
       while (i + 1 < words.length && (words[i]!.endsWith(',') || words[i + 1]!.startsWith(','))) i++;
-    } else if (!select && /^-[ABCm]$/.test(w) && /^\d+$/.test(words[i + 1] ?? '')) i++;
+    } else if (select && w.startsWith('-') && !SELECT_SWITCH.test(w)) return -1;
+    else if (!select && /^-[ABCm]$/.test(w) && /^\d+$/.test(words[i + 1] ?? '')) i++;
     else if (!/^(?:-|\/[a-z]+$)/i.test(w) && !(/^findstr$/i.test(program) && /^\/\/?[a-z]+(?::|$)/i.test(w))) return i;
   }
   return -1;

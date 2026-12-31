@@ -85,9 +85,9 @@ describe.each(ROUNDS)('%s（%s）', (who, runtime) => {
     for (const c of [
       'Select-String -Path conf\\.env KEY', 'Select-String -Path .env KEY', 'Select-String -Path:conf\\.env KEY', 'Select-String -LiteralPath conf\\.env KEY', 'sls -Path conf\\.env KEY', 'Select-String -Path conf\\.env -SimpleMatch KEY', 'Select-String -CaseSensitive -Path conf\\.env KEY',
       'Select-String -Path conf\\.env, src\\a.ts KEY', 'Select-String -Path src\\a.ts,conf\\.env KEY', 'Select-String -Path src\\a.ts , conf\\.env KEY', 'Select-String -Context 2 -Path conf\\.env KEY', 'Select-String -Path keys\\id_rsa x',
-      'Select-String -Lit conf\\.env KEY', 'findstr /d:keys x id_rsa', 'cmd /c "findstr /d:keys x id_rsa"', 'findstr x /d:keys id_rsa', 'findstr /d:"src;keys" x id_rsa', 'findstr /s /d:conf KEY .env',
+      'Select-String -Lit conf\\.env KEY', 'Select-String -PSP conf\\.env KEY', 'Select-String -CaseSensitive -Unknown conf\\.env KEY', 'findstr /d:keys x id_rsa', 'cmd /c "findstr /d:keys x id_rsa"', 'findstr x /d:keys id_rsa', 'findstr /d:"src;keys" x id_rsa', 'findstr /s /d:conf KEY .env',
     ]) expect.soft(await ask(c), c).toMatch(GUARDED);
-    for (const c of ['Select-String -Path src\\a.ts TODO', 'Select-String -Path src\\a.ts, README.md TODO', 'Select-String -Path:src\\a.ts -SimpleMatch TODO']) expect.soft(await ask(c), c).toMatch(/^放行/);
+    for (const c of ['Select-String -Path src\\a.ts TODO', 'Select-String -Path src\\a.ts, README.md TODO', 'Select-String -Path:src\\a.ts -SimpleMatch TODO', 'Select-String -NotMatch -Raw TODO src\\a.ts', 'Select-String -Unknown TODO src\\a.ts']) expect.soft(await ask(c), c).toMatch(/^放行/);
     // 要找的内容就叫 .env 或 id_rsa：不是在读那个文件
     for (const c of ['Select-String -Path src\\a.ts id_rsa', 'findstr /d:src x a.ts']) expect.soft(await ask(c), c).not.toMatch(GUARDED);
   });
