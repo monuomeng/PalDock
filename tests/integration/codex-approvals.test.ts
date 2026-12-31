@@ -6,7 +6,7 @@ import type { ProjectGrantPatch } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { REQUEST_IS_DATA } from '../../packages/application/src/coordinator.js';
 import { codexCommand, command, harness, until, type Ask, type FakeRun, type Harness } from './approval-harness.js';
-import { fileLink, NO_FILE_LINKS } from '../links.js';
+import { dirLink, fileLink, NO_FILE_LINKS } from '../links.js';
 
 let h: Harness;
 afterEach(() => h.close());
@@ -33,6 +33,17 @@ it.each(ALL)('%s：套不套 shell 外壳，判的都一样；PowerShell 也认'
     expect(await ask(run, c), c).toBe(await h.handling(run, command(c, run.request.cwd)));
   for (const c of ['Get-Content README.md', 'Get-ChildItem packages | Select-Object -First 3']) expect(await h.handling(run, codexCommand(c, run.request.cwd, 'powershell')), c).toMatch(/^放行/);
   for (const c of ['Get-Content README.md; Remove-Item README.md', 'Get-ChildItem | % { $_.Delete() }']) expect(await h.handling(run, codexCommand(c, run.request.cwd, 'powershell')), c).not.toMatch(/^放行/);
+});
+
+// 反斜杠和盘符的路径只有在 Windows 上才是真的路径
+it.runIf(process.platform === 'win32').each(ALL)('%s：Windows 的路径写法指到项目外的不放行', async (who) => {
+  const run = await start(who);
+  mkdirSync(join(h.root, 'elsewhere'));
+  writeFileSync(join(h.root, 'elsewhere/plain.txt'), '1');
+  dirLink(join(h.root, 'elsewhere'), join(h.repo, 'junc'));
+  for (const c of ['Get-Content C:\\Windows\\System32\\drivers\\etc\\hosts', 'Get-ChildItem C:\\Users', 'Get-Content junc\\plain.txt', 'Get-Content .\\junc\\plain.txt', 'Get-ChildItem junc', 'Get-Content \\\\server\\share\\x.txt'])
+    expect(await h.handling(run, codexCommand(c, run.request.cwd, 'powershell')), c).not.toMatch(/^放行/);
+  expect(await h.handling(run, codexCommand('Get-Content .\\README.md', run.request.cwd, 'powershell'))).toMatch(/^放行/);
 });
 
 it.each(ALL)('%s：内联脚本、脚本文件、认不全的先交代批；「我来批」、项目只读时问用户', async (who) => {

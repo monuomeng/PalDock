@@ -118,7 +118,7 @@ it.each(ALL)('%s：ls 跟着链接走的写法和 ls 那个链接一样，交代
   const run = await start(who);
   mkdirSync(join(h.root, 'elsewhere'));
   dirLink(join(h.root, 'elsewhere'), join(h.repo, 'packages/linkdir'));
-  for (const c of ['ls packages/linkdir', 'ls -L packages', 'ls -lL packages', 'ls -RL .', 'ls -H packages', 'ls --dereference packages', 'ls "-L" packages']) expect(await ask(run, c), c).toBe('交协调助手:read_outside');
+  for (const c of ['ls packages/linkdir', 'ls -L packages', 'ls -lL packages', 'ls -RL .', 'ls -H packages', 'ls --dereference packages', 'ls "-L" packages', 'dir -L packages']) expect(await ask(run, c), c).toBe('交协调助手:read_outside');
   for (const c of ['ls -la packages', 'ls -R packages', 'ls -lh']) expect(await ask(run, c), c).toMatch(/^放行/);
 });
 
