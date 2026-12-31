@@ -57,6 +57,8 @@ const WIDE_DELETE = new RegExp(
   [
     String.raw`\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b`,
     String.raw`\b(?:Remove-Item|ri|del|erase|rm|rmdir|rd)\b[^;|&\n]*(?:\s-Recurse\b|\s/[sS]\b|\*)`,
+    // del 一个目录：删掉里面所有的文件
+    String.raw`(?:^|[;&|("'{])\s*(?:del|erase)\s(?:[^;|&\n]*[\s"'])?(?:\.{1,2}|[^\s;|&"']*[\\/])(?=["']?(?:[\s;|&)}]|$))`,
     String.raw`\bgit\b[^;|&\n]*?\sclean\b`,
     String.raw`\brimraf\b`,
   ].join('|'),

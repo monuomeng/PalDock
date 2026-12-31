@@ -18,6 +18,12 @@ const worktree = 'D:\\data\\worktrees\\abc';
 const of = (command: string, cwd?: string) => classifyCommand(command, { worktree, cwd, isInside });
 
 describe('命令分类（纯函数，只看命令文本和工作目录）', () => {
+  it('del 一个目录是删掉里面所有文件，按大范围删除', () => {
+    const of = (command: string) => classifyCommand(command, { worktree: '/repo', cwd: '/repo', isInside: () => true });
+    for (const c of ['del /q ./', 'del .', 'cmd /c "del /q ./"', 'del /q src\\', 'erase /f /q src/ & dir']) expect.soft(of(c), c).toBe('delete_in_worktree');
+    for (const c of ['del a.txt', 'del /q src/a.ts', 'echo del ./', 'npm run del ./']) expect.soft(of(c), c).toBe('run_command_in_worktree');
+  });
+
   it.each<[string, OperationKind]>([
     // 普通命令：worktree 内运行
     ['node --test', 'run_command_in_worktree'],
