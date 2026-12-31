@@ -1177,7 +1177,8 @@ describe('环境位置的写法（2026-12-10 监督线程：${env:X} 和指向�
       await until(total, (n) => n === i + 1, `${cmd} 要出审批`);
     }
     expect(audit('approval.auto').filter((r) => r === 'allow:run_command_in_worktree')).toHaveLength(0);
-    expect(pending().map((a) => a.grant_op)).toEqual(['write_outside', 'write_outside', 'write_outside', 'write_outside', 'write_outside', 'write_outside']);
+    // 第二条点名要读私钥：按读凭据问，不带授权
+    expect(pending().map((a) => a.grant_op)).toEqual(['write_outside', null, 'write_outside', 'write_outside', 'write_outside', 'write_outside']);
     // 普通的 shell 变量照旧放行（不把任意 $变量 都算外面）
     expect(await run.ask({ kind: 'command', summary: 'loop', command: 'for f in *.md; do cat "$f"; done' })).toBe('allow_once');
   });

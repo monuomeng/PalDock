@@ -72,6 +72,12 @@ export function globsHit(command: string, dir: string): boolean {
   return words.some((w) => /['"]/.test(w) || matches(w, dir)?.length !== 0);
 }
 
+/** 列目录时跟着链接走进去的写法（ls -L、-H、--dereference，Get-ChildItem -FollowSymlink）：列出来的可能是项目外的。 */
+const FOLLOWS = /^(?:Get-ChildItem|gci|dir|ls)\s(?:.*\s)?-FollowS\w*(?=\s|$)/i;
+const LS_FOLLOWS = /^ls\s(?:.*\s)?(?:-[A-Za-z0-9]*[LH][A-Za-z0-9]*|--de[\w-]*)(?=\s|$)/;
+export const followsLinks = (command: string): boolean =>
+  (segments(command) ?? [{ text: command }]).map(({ text }) => text.replace(/["'\\]/g, '')).some((text) => LS_FOLLOWS.test(text) || FOLLOWS.test(text));
+
 /**
  * 命令里有没有写着在 own 里、其实是链接（或经过链接目录）指到 roots（这个项目自己的几个目录）外面的路径；通配符按现在匹配到的看，方括号、花括号按 * 算。
  * 匹配到 - 开头的文件名也算：Shell 展开以后会变成选项（rg --pre=x.sh、find -delete）。

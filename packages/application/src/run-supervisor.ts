@@ -68,7 +68,12 @@ import {
   cdTarget,
   checksAsTests,
   unwrapShell,
+  lookStepOf,
   lookSteps,
+  printedCredentials,
+  readsWithGit,
+  withoutHarmlessVars,
+  withoutTail,
   testShape,
   segments,
   visibleLine,
@@ -153,7 +158,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { repeatedChange, unclearChangesNote } from './repeated-changes.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
-import { expandGlobs, expandLooks, globsHit, strayOperand } from './glob-words.js';
+import { expandGlobs, expandLooks, followsLinks, globsHit, strayOperand } from './glob-words.js';
 
 /**
  * 只读角色（调研、审阅）的 Claude 命令里，不是宿主判定只读、也不是跑测试的那些怎么处理（Willem 2026-12-04 09:46Z 选定「按授权走」，默认生效，不跟评估开关）：
@@ -177,8 +182,8 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
   return !!statOf(target)?.isDirectory() && isInsideReal(own, target);
 }
 
-/** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它；script 是 Codex 套在 shell 外壳里的那一段；readsOutside 是每一段都认得是查看、只是看的在项目外。 */
-type Judged = RuntimeApprovalRequest & { original?: string; script?: string; readsOutside?: true };
+/** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它；script 是 Codex 套在 shell 外壳里的那一段；readsOutside 是每一段都认得是查看、只是看的在项目外；printsCredentials 是会打印名字像凭据的变量（按脱敏之前的原文看，脱敏会把 ${API_KEY:…} 冒号后面换掉）。 */
+type Judged = RuntimeApprovalRequest & { original?: string; script?: string; readsOutside?: true; printsCredentials?: true };
 const originalOf = (request: Judged): string => request.original ?? request.command ?? '';
 const judgedAs = (request: Judged, command: string): Judged => (command === request.command ? request : { ...request, command, original: originalOf(request) });
 
@@ -249,6 +254,9 @@ function safeSteps(command: string, own: string, cwd: string | undefined, shell:
     } else if (step.kind === 'search') {
       if (step.paths.some((p) => !inside(resolve(dir, p)) || sensitive(resolve(dir, p)) || (!known && PARENT_DIR.test(p)))) return null;
       if (!known && step.paths.some((p) => !existsSync(resolve(dir, p)))) sure = false;
+    } else if (step.kind === 'readonly' && CHECK_IGNORE.test(step.text)) {
+      // 只问这些名字忽略没忽略，不读内容：名字敏感也行，要在项目里
+      if (!commandWords(step.text, dir, homedir(), resolve).every(inside)) return null;
     } else if (step.kind === 'readonly' && !NO_OPERANDS.test(step.text)) {
       sure &&= known || /^git\s/.test(step.text) || operandsExist(step.text, dir);
       const text = expandGlobs(step.text, dir, { dots: shell !== 'posix' });
@@ -258,12 +266,13 @@ function safeSteps(command: string, own: string, cwd: string | undefined, shell:
   return { tests: steps.some((s) => s.kind === 'test'), sure };
 }
 
+const CHECK_IGNORE = /^git\s+(?:--no-pager\s+)?check-ignore\s[^$`<>*?[]*$/;
 /** 会读文件内容的递归搜索工具。 */
 const SEARCHES_TEXT = /(?<![\w.-])(?:[ef]?grep|rg|ag|ack|findstr|Select-String|sls)(?![\w-])/i;
 const PARENT_DIR = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 /**
- * 一条放行的命令跑完，Claude 的 Shell 大概停在哪：写明的 cd 按顺序走；认不出的写法（cd -、变量、子 shell、后台）、走到项目外或不存在的，
- * 退回项目根目录（Claude Code 自己也会退回去）。只当线索用，找不到文件时照旧交代批。
+ * 一条放行、批准的命令跑完，Claude 的 Shell 大概停在哪：写明的 cd 按顺序走，走到项目外的也跟着记（之后按在项目外判）；Claude Code 自己退回项目目录时
+ * 会在结果里说，那时再改回来（approval_result 的 shellReset）。认不出的写法（cd -、变量、子 shell、后台）、不存在的目录当在项目根目录。只当线索用，找不到文件时照旧交代批。
  * lost：有认不出的 cd，之后又没有写明绝对路径的 cd，不能当真（跑哪一份 package.json 的脚本要按最严的算，见 lookAtScripts）。
  */
 interface ShellAt {
@@ -282,7 +291,7 @@ function nextShellDir(command: string, { dir, lost }: ShellAt, own: string): She
       if (isAbsolute(to)) lost = false;
     } else if (CD_WORD.test(text)) [at, lost] = [own, true];
   }
-  return { dir: statOf(at)?.isDirectory() && isInsideReal(own, at) ? at : own, lost };
+  return { dir: statOf(at)?.isDirectory() ? at : own, lost };
 }
 
 /** 一段里不是选项、数字、通配符的词，都是 dir 下现在就有的东西（通配符另外按现在匹配到的展开）。 */
@@ -1947,6 +1956,8 @@ export class RunSupervisor {
           return this.settleWritten(live, event.writes.map((w) => w.path));
         }));
       case 'approval_result':
+        // 命令走到项目外，Claude Code 自己把 Shell 退回了项目目录
+        if (event.shellReset && live.worktree && isInsideReal(live.worktree, event.shellReset) && isInsideReal(event.shellReset, live.worktree)) [live.shellDir, live.shellLost] = [live.worktree, false];
         return this.publish(this.settleResult(live, event.nativeRequestId, event.ok, event.detail));
       case 'user_question':
         return this.onUserQuestion(live, event.nativeRequestId, event.questions);
@@ -1982,6 +1993,9 @@ export class RunSupervisor {
     // Codex 报的是整个进程（/bin/zsh -lc '…'）：按里面那一段判，给人和席位看的仍是原文
     const inner = live.run.runtime === 'codex' && request.kind === 'command' && request.command ? unwrapShell(request.command) : null;
     if (inner) request = { ...judgedAs(request, inner.command), shell: request.shell ?? inner.shell, script: inner.command };
+    if (request.kind === 'command' && printedCredentials((inner && original.command && unwrapShell(original.command)?.command) || (original.command ?? '')).length > 0) request = { ...request, printsCredentials: true };
+    // echo $HOME 这类只打印几个无害变量的，按打印普通文字判
+    if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command));
     if (live.run.runtime === 'claude' && request.kind === 'command' && request.command && request.cwd === undefined) live.shellAsks.set(request.nativeRequestId, request.command);
     // 宿主直接放行（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：worktree 内的文件改动，
     // 以及 Claude 在 worktree 内跑的普通命令。Codex 的 workspace-write 沙箱本来就不会为这些来要审批，它来审批的命令
@@ -2072,6 +2086,7 @@ export class RunSupervisor {
       if (scripts && operation === 'run_command_in_worktree') operation = scripts.verdict.operation;
       // 写着项目里的路径，其实是指到项目外的链接，或者通配符会把文件名变成选项：按碰了项目外算（按词看的规则只看字面）
       if (operation === 'run_command_in_worktree' && request.kind === 'command' && [...new Set(request.cwd ? [request.cwd] : [live.shellDir ?? own, own])].some((dir) => strayOperand(request.command ?? '', dir, own, this.projectDirs(live)))) operation = 'write_outside_worktree';
+      if (operation === 'run_command_in_worktree' && request.kind === 'command' && !this.staysInProject(live, request)) operation = 'write_outside_worktree';
       if (operation === 'write_outside_worktree' && this.looksOutside(live, request)) request = { ...request, readsOutside: true };
       const plainRun = operation === 'run_command_in_worktree';
       // 只读工具要读允许范围之外的路径：按分层处理（2026-11-26 已定），不走下面的通用放行规则
@@ -2096,7 +2111,7 @@ export class RunSupervisor {
       // 只读命令按协调助手那条判断放行（只碰这一轮的工作目录和项目目录里不敏感的路径），跑测试的放行；
       // 别的命令、读别处的、说不准的和其他种类的权限请求一律问你（改文件上面已拒）
       if (live.reply) {
-        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own, request.shell) || this.justLooks(live, request) || (plainRun && runsTestsIn(request.command ?? '', own, request.cwd ?? own)))) {
+        if (request.kind === 'command' && this.staysInProject(live, request) && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own, request.shell) || this.justLooks(live, request) || (plainRun && runsTestsIn(request.command ?? '', own, request.cwd ?? own)))) {
           this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:reply_readonly');
           return this.reply(live, request.nativeRequestId, 'allow_once');
         }
@@ -2211,8 +2226,13 @@ export class RunSupervisor {
    * - 读 .env：第一次先把变量名给它（不带值），这一轮里还要读的问你；别的凭据文件直接问你；
    * - 递归搜索会扫到的：第一次告诉它怎么排除，原样再来的问你。
    */
-  private guardsCredentials(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+  private guardsCredentials(live: LiveRun, request: Judged): boolean {
     const root = live.worktree!;
+    // 打印名字像凭据的变量：给不出「只有名字」的版本，直接问
+    if (request.printsCredentials) {
+      this.askApproval(live, request, 'sensitive');
+      return true;
+    }
     const ctx = { cwd: request.cwd, hint: live.shellDir, root, shell: request.shell, sensitive: (p: string) => this.sensitive(p) };
     const found = request.kind === 'command' ? credentialRead(request.command ?? '', ctx) : request.readPaths?.length ? toolRead(request, ctx) : null;
     if (!found) return false;
@@ -2237,13 +2257,13 @@ export class RunSupervisor {
    * 只看这一轮工作目录里不敏感的东西（读文件、搜索、看状态），不写、不跑测试、不联网、不读凭据。每一段都要认得、位置都核对过。
    * 代批席位、开工会这些什么都不能批的轮次也放行它。
    */
-  private justLooks(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+  private justLooks(live: LiveRun, request: Judged): boolean {
     const root = live.worktree;
     if (!root || request.beyondCommand) return false;
     const sensitive = (p: string) => this.sensitive(p);
     const ctx = { cwd: request.cwd, hint: live.shellDir, root, shell: request.shell, sensitive };
     if (request.kind !== 'command') return !!request.readPaths?.length && readsOnly(request) && request.readPaths.every((p) => isInsideReal(root, p) && !sensitive(p)) && !toolRead(request, ctx);
-    if (!request.command || SENSITIVE_GIT.test(request.command) || remoteChangeOf(request.command) || gitAskOf(request.command) || credentialRead(request.command, ctx)) return false;
+    if (!request.command || SENSITIVE_GIT.test(request.command) || remoteChangeOf(request.command) || gitAskOf(request.command) || request.printsCredentials || credentialRead(request.command, ctx) || !this.staysInProject(live, request)) return false;
     const command = withoutExcludes(request.command);
     const looks = this.looks(live, { ...request, command });
     return (!!looks && !looks.tests && looks.sure) || coordinatorReadOnly(command, { cwd: request.cwd ?? root, roots: [root], shell: request.shell, sensitive });
@@ -2304,6 +2324,7 @@ export class RunSupervisor {
     const ask: GrantAsk = { op: 'run_commands', fingerprint: null, purpose: `${READONLY_COMMAND_PURPOSE(this.whoOf(live))}${scriptText(scripts)}`, toCoordinator: true };
     // 每一段都认得，只是说不准执行器现在在哪个目录；或者是构建、代码检查，正文已经看过没有别的事，只是会写产物
     if (this.looksOrChecks(live, request) && readableWhole(request) && !this.touchesSensitive(live, request)) return ask;
+    if (this.readsRepository(live, request) && readableWhole(request) && !this.touchesSensitive(live, request)) return ask;
     // 第一层：只交认得的形状（只读的段加 node / python 跑内联脚本或自己目录里的脚本文件），cd 和脚本文件按真实路径核对在自己目录里
     // 认不全的再换成能逐段核对的样子看一遍（delegableForm）；席位看到的始终是原文
     const steps = delegableShape(request.command);
@@ -2314,6 +2335,19 @@ export class RunSupervisor {
     const block = readonlyDelegateBlock(form.text, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, form.steps);
     if (block || this.touchesSensitive(live, request)) return null;
     return ask;
+  }
+
+  /** 每一段都是认得的查看，或者只读、只是没有逐个认选项的 git；碰到的路径都在项目里。 */
+  private readsRepository(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    const command = request.command ?? '';
+    const parts = segments(command)?.map((p) => ({ ...p, text: withoutTail(p.text) }));
+    const from = request.cwd ?? live.shellDir ?? live.worktree!;
+    const looks = (text: string, piped: boolean) => {
+      const step = lookStepOf(text, piped);
+      return !!step && step.kind !== 'cd' && step.kind !== 'test' && (step.kind !== 'text' || step.files.every((f) => existsSync(resolve(from, f))));
+    };
+    if (!parts?.some(({ text }) => readsWithGit(text)) || !parts.every(({ text, piped }) => readsWithGit(text) || looks(text, piped)) || !this.staysInProject(live, request)) return false;
+    return commandWords(command, from, homedir(), resolve).every((p) => p === '/dev/null' || isInsideReal(live.worktree!, p));
   }
 
   /** 每一段都认得：看东西、跑测试，或者构建、代码检查。 */
@@ -2342,7 +2376,7 @@ export class RunSupervisor {
   private coordinatorReadsProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     if (request.kind !== 'command' || !request.command || !this.readsOnlyRound(live)) return false;
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
-    if (!root) return false;
+    if (!root || !this.staysInProject(live, request)) return false;
     const cwd = request.cwd ?? root;
     const command = !request.cwd && live.shellDir && live.shellDir !== root && globsHit(request.command, live.shellDir) ? null : expandGlobs(request.command, cwd, { dots: request.shell !== 'posix' });
     const looks = this.looks(live, request);
@@ -2360,6 +2394,8 @@ export class RunSupervisor {
     const scope = tightenScope(base, project);
     let op = grantOpFor(operation, request, { shell: request.shell, sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
     if (op === 'write_outside' && request.readsOutside) op = 'read_outside';
+    // 目录写着在项目里、真实位置在外面：不是盘点自己的工作树
+    if (op === 'inventory_worktrees' && !this.staysInProject(live, request)) op = 'read_outside';
     const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '', request.shell) ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
     // 盘点也一样：碰到敏感路径（例如别的工作树的 .git/config）只能你批；相对路径、git 的 HEAD:.env、-- .env 也算（2026-12-04）
@@ -2497,7 +2533,19 @@ export class RunSupervisor {
     });
   }
 
+  /**
+   * 从这个项目自己的目录里跑，也不跟着链接走出去（2026-12-31 审查第 20、21 条）：运行目录（报上来的、记着的，或者一上来就 cd 去的绝对路径）按真实位置核对，
+   * 写着在项目里、其实是指到项目外的链接也算出去了；不成立的不自动放行。
+   */
+  private staysInProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    const command = request.command ?? '';
+    const to = cdTarget(segments(command)?.[0]?.text ?? '');
+    const from = to !== null && isAbsolute(to) && statOf(to)?.isDirectory() ? to : (request.cwd ?? live.shellDir ?? live.worktree!);
+    return !followsLinks(command) && this.projectDirs(live).some((root) => isInsideReal(root, from));
+  }
+
   private looks(live: LiveRun, request: RuntimeApprovalRequest): SafeSteps | null {
+    if (!this.staysInProject(live, request)) return null;
     const from = (hint?: string) => safeSteps(request.command ?? '', live.worktree!, request.cwd, request.shell, (p) => this.sensitive(p), hint);
     // 记的目录可能不准（子助手有自己的 Shell）：从那里说不准就再按项目根目录看一遍。带通配符、在那里匹配得到东西的不再看：根目录下没事不等于那里没事
     const here = from(live.shellDir);
@@ -2510,6 +2558,7 @@ export class RunSupervisor {
     const command = request.command ?? '';
     const anywhere = [...new Set([live.worktree!, homedir(), tmpdir()].map((p) => parse(resolve(p)).root))];
     const sensitive = (p: string) => this.sensitive(p) || (SEARCHES_TEXT.test(command) && !!statOf(p)?.isDirectory() && !isInsideReal(live.worktree!, p) && holdsCredentials(p, (f) => this.sensitive(f)));
+    if (sensitive(request.cwd ?? live.shellDir ?? live.worktree!)) return false;
     const looks = safeSteps(command, live.worktree!, request.cwd, request.shell, sensitive, live.shellDir, anywhere);
     return !!looks && !looks.tests;
   }
@@ -2517,6 +2566,7 @@ export class RunSupervisor {
   private runsTests(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     const command = request.command ?? '';
     const own = live.worktree!;
+    if (!this.staysInProject(live, request)) return false;
     return runsTestsIn(command, own, request.cwd ?? own) || ((looks) => !!looks?.tests && looks.sure)(this.looks(live, request));
   }
 

@@ -118,6 +118,21 @@ const PIPELINE_EXPRESSION = new RegExp(
 const QUOTED_OR_WORD = `(?:"[^"]+"|'[^']+'|\\S+)`;
 /** git branch 列表形态允许的选项；--contains 这几个可以带一个 rev，--sort、--format 带一个值。 */
 const BRANCH_LIST = `(?:\\s+(?:-[arvl]+|--(?:list|all|remotes|verbose|show-current|column|no-column|color|no-color)|--(?:no-)?(?:contains|merged)(?:=\\S+|\\s+[^\\s-]\\S*)?|--points-at(?:=\\S+|\\s+[^\\s-]\\S*)|--(?:sort|format)(?:=|\\s+)${QUOTED_OR_WORD}))*`;
+/** 一串选项和位置参数，别的都不许。 */
+const only = (options: string, operand = '[^\\s-]\\S*') => `(?=(?:\\s+(?:${options}|--|${operand}))*\\s*$)`;
+const WHEN = '--(?:date|format|pretty|since|until|after|before|author|abbrev)=\\S+';
+const READONLY_GIT_MORE = [
+  // blame 不带 --contents、--ignore-revs-file、-S（读另外的文件）
+  `blame${only(`-[wslftnepMC\\d]+|-L\\s*\\S+|--(?:date|abbrev|since)=\\S+|--(?:line-)?porcelain|--show-(?:name|number|email|stats)|--root|--first-parent`)}`,
+  // tag 只认列出来的写法：没有名字，或者写了 -l
+  `tag(?=(?:\\s+(?:-n\\d*|--(?:sort|format)=\\S+|--(?:contains|no-contains|merged|no-merged|points-at)(?:=\\S+|\\s+[^\\s-]\\S*)?))*\\s*$|(?:\\s+-n\\d*|\\s+--sort=\\S+)*\\s+(?:-l|--list)(?:\\s+(?:-n\\d*|--(?:sort|format)=\\S+|[^\\s-]\\S*))*\\s*$)`,
+  `describe${only('--(?:tags|always|all|long|dirty|exact-match|contains|first-parent)|--(?:abbrev|match|exclude|candidates)=\\S+')}`,
+  // 不写 rev 的 shortlog 从标准输入读，会一直等
+  `shortlog(?=.*\\s[^\\s-])${only(`-[sne]+|-\\d+|--(?:summary|numbered|email|no-merges|merges|all)|${WHEN}`)}`,
+  `reflog${only(`-\\d+|-n\\s*\\d+|--(?:oneline|all|no-abbrev)|${WHEN}`, '(?!(?:expire|delete|drop|write|exists)(?:\\s|$))[^\\s-]\\S*')}`,
+  'cat-file(?=\\s+-[pts]\\s+[^\\s-]\\S*\\s*$)',
+  `check-ignore${only('-[vnq]+|--(?:verbose|non-matching|quiet|no-index)')}`,
+];
 /** 只读的 git 子命令（盘点用）；branch 带删除、改名参数的不算。 */
 const READONLY_GIT = new RegExp(
   [
@@ -135,6 +150,8 @@ const READONLY_GIT = new RegExp(
       'for-each-ref',
       'ls-files',
       'stash\\s+list',
+      // 选项按白名单来，认不全的不算（2026-12-31 审查第 22 条）
+      ...READONLY_GIT_MORE,
       // git branch 只认列表形态（第四轮探测：-f 挪分支、新建分支、-u、--unset-upstream、--edit-description 都曾被当成只读）：没有位置参数，选项只许 BRANCH_LIST
       `branch(?=${BRANCH_LIST}\\s*$)`,
       // git config 只读形态：带 --get / --get-all / --get-regexp / --get-urlmatch / --list / -l，且没有写参数（含 --file / --local / --global）。
@@ -167,6 +184,8 @@ const unshell = (word: string) =>
 
 /** git 参数名（到 = 或词尾）只许字母、数字和 -（白名单，2026-12-04 监督线程定：黑名单加还原补了三轮还在漏）。 */
 const PLAIN_OPTION = /^-[A-Za-z0-9-]*$/;
+/** log、blame 看哪几行：-L1,3:文件、-L1,+3。 */
+const LINE_RANGE = /^-L\d*(?:,[+-]?\d+)?(?::[\w./-]+)?$/;
 /** $ 后面不是变量名（$@ $* $! $# $? $- $$ $0…、$' $"）：特殊参数、引号写法，判断不了展开成什么。 */
 const SPECIAL_DOLLAR = /\$(?![A-Za-z_{])/;
 /** 只读判断放过的 PowerShell 自动变量；出现在参数里就判断不了参数是什么。 */
@@ -194,7 +213,7 @@ function unsafeGit(part: string, expand: (s: string) => string[]): boolean {
   const end = raws.indexOf('--');
   const options = end < 0 ? raws : raws.slice(0, end);
   const bad = options.some((raw) => {
-    if (raw.startsWith('-')) return !PLAIN_OPTION.test(raw.split('=')[0]!) || AUTO_VAR.test(raw);
+    if (raw.startsWith('-')) return !(LINE_RANGE.test(raw) || PLAIN_OPTION.test(raw.split('=')[0]!)) || AUTO_VAR.test(raw);
     // 不加引号的 * ? [，以及展开、还原后变成参数的
     return /[*?[]/.test(raw.replace(/"[^"]*"|'[^']*'/g, '')) || expand(raw).some((value) => unshell(value).startsWith('-'));
   });

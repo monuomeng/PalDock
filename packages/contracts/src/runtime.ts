@@ -153,8 +153,9 @@ export type RuntimeEvent =
   /**
    * 批准过的命令 / 工具执行完了（AU-06 结果层）：Codex 命令条目完成时的退出码、Claude 工具结果的 is_error。
    * 执行器没给结果（例如退出码为空）就不发，宿主照旧在 Run 结束时记「没有回报」。detail 是给人看的一句（例如「退出码 1」）。
+   * shellReset：命令走到项目外以后，Claude Code 自己把 Shell 退回了哪个目录（结果末尾那一句 Shell cwd was reset to …）。
    */
-  | { type: 'approval_result'; nativeRequestId: string; ok: boolean; detail: string }
+  | { type: 'approval_result'; nativeRequestId: string; ok: boolean; detail: string; shellReset?: string }
   /** 执行器报的整个会话到现在的累计用量（Claude Code）：宿主记下，下次续用时交回来（RunStartRequest.sessionUsage）。不报的不发。 */
   | { type: 'session_usage'; total: RuntimeUsage }
   /** usage：只算这一轮自己的，不含同一会话以前各轮。下同。 */

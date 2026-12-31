@@ -6,7 +6,7 @@ import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude-adapter.js';
 import { TESTED_CLAUDE_VERSION } from './discover.js';
-import { hostToolsOnly, isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
+import { hostToolsOnly, isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolResults, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
 import { MOCK_CLAUDE_PATH } from './mock-path.js';
 
 let home: string;
@@ -238,6 +238,13 @@ describe('Claude 适配器（模拟 CLI）', () => {
     await allowed.finished;
     expect(existsSync(join(cwd, 'approved.txt'))).toBe(true);
     expect(allowed.events.at(-1)).toMatchObject({ type: 'completed', finalMessage: '已写入 approved.txt。' });
+  });
+
+  it('工具结果末尾写着 Shell 退回了哪个目录的，带出来；夹在中间的不算', () => {
+    const of = (content: string, is_error?: boolean) => toolResults({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', content, ...(is_error ? { is_error } : {}) }] } } as never)[0];
+    expect(of('a.txt\nShell cwd was reset to /p/x')).toMatchObject({ ok: true, reset: '/p/x' });
+    expect(of('Exit code 1\nShell cwd was reset to /p/x', true)).toMatchObject({ ok: false, reset: '/p/x' });
+    expect(of('Shell cwd was reset to /p/x\nb')).not.toHaveProperty('reset');
   });
 
   it('Shell 审批映射为命令；其他工具映射为扩展权限', async () => {

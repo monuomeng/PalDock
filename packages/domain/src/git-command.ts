@@ -353,6 +353,26 @@ export function gitFindings(command: string): GitFinding[] {
 /** 要问你的第一处（gitFindings 里除了认得的本地写）；没有时为 null。 */
 export const gitAskOf = (command: string): GitFinding | null => gitFindings(command).find((f) => f.kind !== 'write') ?? null;
 
+/** 只读、不写文件、不联网的子命令，选项里也没有会起程序、读写别处的：宿主只是没有逐个认它的选项。 */
+const PLAIN_READS = new Set(
+  ('status log show diff ls-files ls-tree rev-parse rev-list cat-file blame annotate grep describe shortlog merge-base name-rev for-each-ref show-ref show-branch ' +
+    'check-ignore check-attr count-objects diff-tree diff-index diff-files cherry range-diff whatchanged branch tag stash worktree remote reflog notes bisect').split(' '),
+);
+const REACHES_OUT = ['--output', '--ext-diff', '--textconv', '--contents', '--ignore-revs-file', '--no-index', '--open-files-in-pager', '--exec', '--git-dir', '--work-tree', '--file', '--batch-command', '--stdin'];
+/** 这一段是一条只读的 git，可以交代批看一眼（2026-12-31 审查第 22 条）。带配置、带环境变量、改了仓库位置的不算。 */
+export function readsWithGit(segment: string): boolean {
+  if (/[$`<>*?[\\]/.test(segment)) return false;
+  // 同一条命令按几种读法各认一遍，每一种都要是同一条只读的 git
+  const calls = programsOf(segment);
+  if (calls.length === 0 || gitFindings(segment).length > 0) return false;
+  return calls.every(({ program, args, env, guessed }) => {
+    if (program !== 'git' || guessed || env.length > 0) return false;
+    const verb = args.findIndex((a, i) => !a.startsWith('-') && args[i - 1] !== '-C');
+    if (!PLAIN_READS.has(args[verb]?.toLowerCase() ?? '')) return false;
+    return args.slice(0, verb).every((a, i) => a === '-C' || a === '--no-pager' || args[i - 1] === '-C') && !args.slice(verb + 1).some((a) => abbreviates(a, ...REACHES_OUT) || /^-[OS]/.test(a));
+  });
+}
+
 /** 认得出是在改仓库的（认得的本地写、强改或删引用）：当前工作区方式下由宿主拒绝。不认得的不算，走问。 */
 export const writesRepository = (command: string): boolean => gitFindings(command).some((f) => f.kind === 'write' || f.kind === 'refs' || f.kind === 'elsewhere');
 

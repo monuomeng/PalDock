@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, join, parse, relative, resolve } from 'node:path';
 import type { RuntimeApprovalRequest } from '@paldock/contracts';
 import { commandWords, segments, type CommandShell } from '@paldock/domain';
 import { statOf } from './script-check.js';
@@ -67,9 +67,13 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
   let sweep: CredentialRead | null = null;
   const all = lazy(() => sensitiveFiles(ctx.root, ctx.sensitive));
 
+  const vars = new Map<string, string>();
+
   for (const [i, written] of texts.entries()) {
-    // 当前目录的变量写法（cat "$PWD/.env"）和直接写路径一样
-    const text = written.replace(/\$\{PWD\}|\$PWD(?!\w)|\$\(pwd\)/g, () => dir);
+    // 当前目录的变量写法（cat "$PWD/.env"）、前面刚写明的值（f=.env; cat "$f"）和直接写路径一样
+    const text = written.replace(/\$\{PWD\}|\$PWD(?!\w)|\$\(pwd\)/g, () => dir).replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a?: string, b?: string) => vars.get(a ?? b!) ?? all);
+    const set = /^(?:export\s+)?([A-Za-z_]\w*)=("[^"$`]*"|'[^']*'|[^\s"'$`]*)$/.exec(text);
+    if (set) vars.set(set[1]!, unquote(set[2]!));
     const cd = text.match(/^(?:cd|pushd|chdir|sl|Set-Location)\s+(?:\/d\s+)?("[^"]*"|'[^']*'|\S+)$/i);
     if (cd) {
       const to = unquote(cd[1]!);
@@ -115,8 +119,30 @@ function namedFiles(text: string, dir: string, known: boolean, ctx: CredentialCo
     // 不知道现在在哪个目录：项目里有同样结尾的文件就算
     else if (!known) out.push(...all().files.filter((f) => f.replace(/\\/g, '/').endsWith(`/${relative(dir, path).replace(/\\/g, '/')}`)));
   }
+  out.push(...hiddenNames(text, ctx, all));
   for (const word of wordsOf(text)) if (globbed(word, ctx.shell)) out.push(...globFiles(unquote(word), dir, ctx.shell).filter(ctx.sensitive));
   return out;
+}
+
+/** 解不出来的开头：变量、替换、主目录。$NAME 后面直接跟点的多半是取属性（$_.Key），只认 .env。 */
+const UNRESOLVED = /(\$\{?HOME\}?(?!\w)|\$env:USERPROFILE|(?<=^|[\s=:(])~)([^\s;|&<>(),=`$]*)|(?:\$\{[^{}]*\}|(?:\$env:\w+|\$\w+)(?=[\\/]|\.env)|%\w+%|[)}`](?=[\\/]))([^\s;|&<>(),=`$]*)/gi;
+/** 前面是什么解不出来、尾巴对得上敏感名字的（cat "$DIR"/.env、cat ~/.aws/credentials）：都按读那个文件算，不要求现在找得到。 */
+function hiddenNames(text: string, ctx: CredentialContext, all: () => Found): string[] {
+  const nowhere = join(parse(homedir()).root, 'nowhere');
+  return [...text.replace(/["']/g, '').matchAll(UNRESOLVED)].flatMap(([, home, atHome, elsewhere]) => {
+    const written = (atHome ?? elsewhere ?? '').replace(/^[\\/]+/, '');
+    const base = home ? homedir() : nowhere;
+    // 反斜杠可能是分隔符，也可能是转义
+    const tail = [written, written.replace(/\\/g, '')].find((t) => t !== '' && ctx.sensitive(join(base, t)));
+    const slashed = (p: string) => p.replace(/\\/g, '/');
+    if (tail === undefined) {
+      if (home || !/[*?[{]/.test(written)) return [];
+      const name = globRe(basename(slashed(written)).replace(/\[[^\]]*\]/g, '?'));
+      return all().files.filter((f) => name.test(basename(f)));
+    }
+    const here = home ? [] : all().files.filter((f) => slashed(f).endsWith(`/${slashed(tail)}`));
+    return here.length > 0 ? here : [join(base, tail)];
+  });
 }
 
 /** 这个词 shell（或 PowerShell 的命令）会不会按通配符展开：bash 只看引号外面的；PowerShell 引号里的 * ? [ 也算，带空白的是程序正文，不算。 */

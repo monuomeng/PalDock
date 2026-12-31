@@ -360,7 +360,7 @@ class ClaudeRun implements RuntimeRun {
           const nativeRequestId = this.toolUses.get(r.toolUseId);
           if (nativeRequestId === undefined) continue;
           this.toolUses.delete(r.toolUseId);
-          this.emit({ type: 'approval_result', nativeRequestId, ok: r.ok, detail: r.detail });
+          this.emit({ type: 'approval_result', nativeRequestId, ok: r.ok, detail: r.detail, ...(r.reset ? { shellReset: r.reset } : {}) });
         }
         return;
       case 'control_request':

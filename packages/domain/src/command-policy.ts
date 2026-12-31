@@ -28,7 +28,9 @@ export interface CommandContext {
 /** git 子命令：`git` 和子命令之间允许带 `-C 目录` 之类的全局参数；可能误伤 commit 信息里的字样，误伤只会多一次审批。 */
 const git = (verbs: string) => new RegExp(`\\bgit\\b[^;|&\\n]*?\\s(?:${verbs})\\b`, 'i');
 const PUSH = git('push|send-pack');
-const MERGE = git('merge');
+/** merge-base、merge-tree 只是算，不合并。 */
+const MERGES = 'merge(?!-(?:base|tree)\\b)';
+const MERGE = git(MERGES);
 const REWRITE_HISTORY = git('rebase|reset');
 /**
  * 去过引号的读法只认 git 子命令位置上的词（跳过 -C 目录、-c 值、--参数 这些全局参数后的第一个词）：去掉引号以后提交说明里开头的词
@@ -36,7 +38,7 @@ const REWRITE_HISTORY = git('rebase|reset');
  */
 const gitVerb = (verbs: string) => new RegExp(String.raw`(?<![\w.-])git(?:\.exe)?(?:\s+-[Cc]\s+\S+|\s+(?!-[Cc]\s)--?[\w-]+(?:=\S+)?)*\s+(?:${verbs})\b`, 'i');
 const PUSH_VERB = gitVerb('push|send-pack');
-const MERGE_VERB = gitVerb('merge');
+const MERGE_VERB = gitVerb(MERGES);
 const REWRITE_VERB = gitVerb('rebase|reset');
 const INSTALL = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|ci)\b|\bpip3?\s+install\b|\bcargo\s+(?:add|install)\b|\bgo\s+(?:get|install)\b|\bwinget\s+install\b|\bchoco\s+install\b/i;
 /** 网络下载：下载工具、PowerShell 的 Web cmdlet、拉代码、临时下载执行包。 */

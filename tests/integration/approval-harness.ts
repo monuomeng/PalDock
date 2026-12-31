@@ -19,6 +19,8 @@ export interface FakeRun {
   ask(what: Ask): Promise<string>;
   /** 拒绝时宿主给执行器的说明，按先后。 */
   notes: string[];
+  /** 最近一条批准过的命令执行完了；shellReset 是 Claude Code 说的「Shell 退回了哪个目录」。 */
+  ran(ok?: boolean, shellReset?: string): void;
   finish(): void;
 }
 
@@ -33,15 +35,17 @@ class FakeRuntime implements RuntimeAdapter {
   }
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
     const decisions = new Map<string, (decision: string) => void>();
+    let last = '';
     const run: FakeRun = {
       request,
       notes: [],
       ask: (what) =>
         new Promise<string>((resolve) => {
           const id = `perm_${Math.random()}`;
-          decisions.set(id, resolve);
+          decisions.set((last = id), resolve);
           onEvent({ type: 'approval_request', request: { ...what, nativeRequestId: id } });
         }),
+      ran: (ok = true, shellReset) => onEvent({ type: 'approval_result', nativeRequestId: last, ok, detail: '', ...(shellReset ? { shellReset } : {}) }),
       finish: () => {
         reportGoalMet(this.gateway(), request);
         onEvent({ type: 'completed', finalMessage: '完成' });

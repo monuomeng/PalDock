@@ -24,6 +24,9 @@ export type TestStep =
 const ENV = String.raw`(?:(?:CI|FORCE_COLOR|NO_COLOR)=(?:0|1|true|false)|NODE_ENV=(?:test|development))`;
 const PREFIX = new RegExp(String.raw`^(?:${ENV}[ \t]+)*(?:timeout[ \t]+\d+[sm]?[ \t]+)?`);
 const TAIL = /[ \t]+(?:2>&1|(?:[12]?>|<)[ \t]*\/dev\/null|[12]?>[ \t]*\$null)[ \t]*$/i;
+const INPUT = /^([^<>]*[^<>\s\d])\s*0?<\s*(?:"([^"$`\\]+)"|'([^']+)'|((?![-~])[\w./@+-]+))$/;
+/** 只处理标准输入的查看命令，没有文件操作数。 */
+const PLAIN_FILTER = /^(?:cat|wc|head|tail)(?:\s+-\w+(?:\s+\d+)?)*$/;
 /** 赋值、循环和分支的关键字、{ } 块：段和段之间会带着状态，不认。 */
 const STATEFUL = /^(?:[A-Za-z_]\w*=|\$|(?:for|foreach|while|if|do|done|then|else|fi|export|set)\b|[{}(])/i;
 
@@ -66,6 +69,13 @@ export function lookStepOf(text: string, piped: boolean, anywhere = false): Test
   if (tool) return { kind: 'text', files: tool.files };
   const paths = searchStepOf(text);
   if (paths) return { kind: 'search', paths };
+  // 从一个文件读进来（cat < a.md、wc -l < a.md）：和点名那个文件一样
+  const input = piped ? null : INPUT.exec(text);
+  if (input) {
+    const inner = lookStepOf(input[1]!, true, anywhere);
+    const reads = inner?.kind === 'text' ? inner.files : inner?.kind === 'readonly' && PLAIN_FILTER.test(inner.text) ? [] : null;
+    return reads && { kind: 'text', files: [...reads, input[2] ?? input[3] ?? input[4]!] };
+  }
   if (STATEFUL.test(text) || /[$<]/.test(text.replace(/'[^']*'/g, '').replace(/\$\?/g, ''))) return null;
   // 接在管道后面、没有参数的 cat 只是把上一段原样输出
   if (piped && text === 'cat') return { kind: 'text', files: [] };

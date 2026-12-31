@@ -39,6 +39,7 @@ export * from './shell-words.js';
 export * from './shell-wrapper.js';
 export * from './remote-change.js';
 export * from './git-command.js';
+export * from './printed-vars.js';
 export * from './todo-time.js';
 export * from './preferences.js';
 export * from './own-words.js';
