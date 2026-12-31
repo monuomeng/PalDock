@@ -14,6 +14,9 @@ const BETWEEN = /^[\s,[\](){}]*(?:\w+\s*[:=]\s*)?[\s,[\](){}]*$/;
 /** 直接打印的一段文字（console.log('…')、print("…")）：不会运行。反引号的在 ruby、perl 里会运行，不算。 */
 const PRINTED = /(?<![\w$.])(?:console\.(?:log|info|warn|error|debug)|print|puts)\s*\(\s*$/;
 
+/** 能用一段文字当代码跑的解释器（node、python、ruby、perl、php、deno）。 */
+export const isInterpreter = (program: string): boolean => CODE_OPTION.some(([name]) => name.test(program));
+
 /** 解释器带着的内联代码（node -e、python -c、ruby -e、perl -e、php -r、deno eval）；没有返回 null。 */
 export function inlineCode(program: string, args: readonly string[]): string | null {
   const option = CODE_OPTION.find(([name]) => name.test(program))?.[1];

@@ -92,3 +92,19 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     expect.soft(await from(run, `Get-Content .\\packages\\${dir}\\ordinary-notes.txt`, 'powershell')).toMatch(/^放行/);
   });
 });
+
+// 两个平台都跑：反斜杠在 Windows 上是目录分隔符，别的系统上只是文件名里的一个字。
+describe('套了一层外壳、目录用反斜杠写的凭据文件', () => {
+  it.each(['开发', '审阅'])('%s：不知道目录时都问用户；知道目录时 Windows 上问，别的系统上没有这个文件，照旧', async (who) => {
+    h = await harness('current');
+    const run = who === '审阅' ? await h.roundOf('review', 'reviewer', 'claude') : await h.roundOf('work', 'developer', 'claude');
+    put('conf/.env', 'API_KEY=not-a-real-one\n');
+    // 第一次读只给变量名，先用掉
+    expect.soft(await from(run, 'cat conf/.env')).toBe('拒绝:deny:env_names');
+    const known = process.platform === 'win32' ? '问你:null' : who === '审阅' ? '问你:write' : '放行:allow:run_command_in_worktree';
+    for (const c of ['cmd /c "erase conf\\.env"', 'cmd /c "del /q conf\\.env"', 'powershell -Command "Remove-Item conf\\.env"', 'powershell -Command "Get-Content conf\\.env"', 'cmd /c "type conf\\.env"']) {
+      expect.soft(await from(run, c, 'powershell'), c).toBe('问你:null');
+      expect.soft(await h.handling(run, { ...command(c, h.repo), shell: 'powershell' }), `${c}（知道目录）`).toBe(known);
+    }
+  });
+});

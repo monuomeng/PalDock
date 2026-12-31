@@ -1,3 +1,4 @@
+import { fedText } from './fed-text.js';
 import { commandLiterals, inlineCode } from './inline-code.js';
 import { typographicReadings } from './shell-words.js';
 import { startedCommands } from './start-options.js';
@@ -171,8 +172,16 @@ function scan(command: string, walk: Walk): RemoteChange | null {
       if (found) return found;
     }
   }
+  for (const script of walk.literals ? fedCommands(command) : []) {
+    const found = scan(script, guess(walk));
+    if (found) return found;
+  }
   return null;
 }
+
+/** 喂给解释器的正文里可能是一条命令的文字（和 -e、-c 带的代码一样看），和正文里会先跑的替换。 */
+export const fedCommands = (command: string): string[] =>
+  /<<|\||@["']/.test(command) ? fedText(command, programsOf).flatMap(({ kind, text, runs }) => (kind === 'code' ? (runs ? commandLiterals(text) : []) : kind === 'expands' ? substitutionsIn(text) : [text])) : [];
 
 /** 整词的花括号展开：{npm,publish} → npm publish（a{b,c} 这种半个词的不展开）。 */
 const expandBraces = (text: string): string =>

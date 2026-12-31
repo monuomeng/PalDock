@@ -283,6 +283,24 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of ['rm .env.example', 'rm src/a.ts']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：代码从标准输入喂给解释器的，正文和 -e 带的一样看；喂给别的程序的不看', async (who) => {
+    const run = await workspace(who);
+    for (const f of ['.env', 'conf/.env', 'src/a.ts']) put(f, 'A_KEY=1');
+    put('package.json', JSON.stringify({ scripts: { up: 'npm publish', test: 'node --test' } }));
+    const fed = (program: string, text: string) => `${program} <<'EOF'\n${text}\nEOF`;
+    for (const c of [
+      fed('node', "require('child_process').execSync('npm publish')"), fed('python3 -', "import subprocess\nsubprocess.run(['npm', 'run', 'up'])"), fed('cd src && node', "require('child_process').execSync('rm -rf ..')"),
+      fed('python3 -', "import shutil\nshutil.rmtree('.')"), fed('node -', "require('fs').unlinkSync('conf/.env')"), `node <<< "require('fs').rmSync('.', { recursive: true })"`, `echo "import os; os.system('npm run up')" | python3`,
+    ]) expect.soft(await ask(run, c), c).toMatch(/^问你:null/);
+    for (const c of ["@'\nrequire('child_process').execSync('npm run up')\n'@ | node -", "powershell -Command @'\nnpm run up\n'@", "node -e @'\nrequire('fs').rmSync('.')\n'@"]) expect.soft(await h.handling(run, { ...command(c, h.repo), shell: 'powershell' }), c).toBe('问你:null');
+    if (who === '审阅' || who === '协调助手') return;
+    for (const c of [
+      fed('cat > notes.md', '发版时要 npm publish 一次'), fed('python3 -', "print('npm publish')"), fed('python3 -', "p = open('README.md').read()\nopen('README.md', 'w').write(p.replace('npm publish', 'npm run up'))"),
+      fed('python3 -', "import subprocess\nsubprocess.run(['npm', 'test'])"), fed('python3 -', "import os\nos.remove('src/a.ts')"), 'cat <<EOF > notes.md\n版本 $V\nEOF',
+    ]) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+    expect.soft(await ask(run, "git commit -F - <<'EOF'\ndocs: 说明 npm publish\nEOF")).toBe(await ask(run, "git commit -F - <<'EOF'\ndocs: 说明\nEOF"));
+  });
+
   it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
     const run = await workspace(who);
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { report: 'node scripts/a.mjs' } }));

@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from 'node:path';
-import { CD_WORD, cdTarget, inlineCode, programsOf, segments, wrappedScripts } from '@paldock/domain';
+import { CD_WORD, cdTarget, fedCommands, fedText, inlineCode, programsOf, segments, wrappedScripts } from '@paldock/domain';
 import { isInsideReal } from '@paldock/platform';
 import { statOf } from './script-check.js';
 
@@ -53,7 +53,7 @@ function deletes(command: string, from: readonly string[], hits: (word: string, 
       }
       if (program === 'find' && FIND_DELETES.test(args.join(' ')) && listed(program, args).some(covers)) return true;
       const code = inlineCode(program, args);
-      if (code !== null && [...code.matchAll(CODE_DELETES)].some((m) => covers(m[2] ?? '.'))) return true;
+      if (code !== null && codeDeletes(code, covers)) return true;
       if (!DELETERS.test(program)) continue;
       const targets = operands(args);
       if (targets.some(covers)) return true;
@@ -61,7 +61,10 @@ function deletes(command: string, from: readonly string[], hits: (word: string, 
     }
     return [...text.matchAll(DOTNET_DELETES)].some((m) => covers(m[2]!));
   };
-  return walk(command.replace(HERE, '.'));
+  const text = command.replace(HERE, '.');
+  if (walk(text)) return true;
+  // 喂给解释器的正文：代码里的删除，和它去跑的命令
+  return fedText(text, programsOf).some((fed) => fed.kind === 'code' && codeDeletes(fed.text, covers)) || fedCommands(text).some(walk);
 }
 
 const DELETERS = /^(?:rm|rmdir|rd|del|erase|remove-item|ri|rimraf|del-cli|trash|unlink|shred)$/;
@@ -70,6 +73,7 @@ const HERE = /\$\(\s*pwd\s*\)|`pwd`|\$\{PWD\}|\$PWD(?:\.Path)?\b|\(\s*(?:Get-Loc
 const FIND_DELETES = /(?:^|\s)-(?:delete|(?:exec|execdir|ok|okdir)\s+(?:\S*\/)?(?:rm|rmdir|unlink|shred))(?=\s|$)/;
 /** 内联代码里删目录的调用，目标是写死的字符串或当前目录。 */
 const CODE_DELETES = /\b(?:rm|rmSync|rmdir|rmdirSync|rmtree|rm_rf|rm_r|remove_dir|remove|removeSync|unlink|unlinkSync|emptyDir|emptyDirSync|rimraf|rimrafSync|sync)\s*\(\s*(?:(["'`])(.*?)\1|process\.cwd\(\)|os\.getcwd\(\)|Dir\.pwd)/g;
+const codeDeletes = (code: string, covers: (word: string) => boolean): boolean => [...code.matchAll(CODE_DELETES)].some((m) => covers(m[2] ?? '.'));
 const DOTNET_DELETES = /\bDirectory\]::Delete\(\s*(["'])(.*?)\1/gi;
 
 /** 不是选项的词，和写在冒号后面的值（-Path:a）；PowerShell 用逗号写几个目标，-Include、-Filter 限定了只删一部分。 */

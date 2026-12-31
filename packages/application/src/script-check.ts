@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { CD_WORD, cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
+import { CD_WORD, cdTarget, commandWords, fedCommands, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 import { dynamicNames, isComputed } from './dynamic-names.js';
 import { deletesRoot } from './deletes.js';
@@ -353,6 +353,11 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   };
   const start = { dir, known, lost, reach };
   for (const text of textsOf(command)) look(text);
+  // 喂给解释器的正文里去跑的命令：命令里换过目录的，不知道是在哪个目录跑
+  for (const fed of fedCommands(command)) {
+    if (dir !== start.dir) lost = true;
+    inside(fed, dir, false);
+  }
   // 脚本名是算出来的：换成可能的值从头再看一遍
   const dynamic = dynamicNames(command);
   if (dynamic) {
