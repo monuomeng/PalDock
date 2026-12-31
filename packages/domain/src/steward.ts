@@ -15,6 +15,9 @@ export const RECENT_NOTE = `只列最近 ${RECENT_DAYS} 天`;
 
 // ---- 关注规则 ----
 
+/** 本地检查那一类什么时候才叫你：PalDock 不会为它定时去跑测试，回执里要说清楚。 */
+export const LOCAL_CHECK_NOTE = '只在 PalDock 自己跑本地检查失败时才叫你，不会定时去跑测试。';
+
 /** 规则那一句（回执、项目页「关注规则」里用）。 */
 export function ruleText(kind: WatchRuleKind, label: string | null): string {
   switch (kind) {
@@ -107,7 +110,7 @@ export function watchSentenceProject(raw: string): string | null {
 
 // ---- README 一日验收的两句（监督 12-23）：整句、项目名一字不差且唯一才认（唯一在应用层查） ----
 
-const UNWATCH = /^不用盯\s*([^，,。！!\s][^，,。！!]*?)\s*了[。！!]?$/;
+const UNWATCH = /^(?:不用|别)盯\s*([^，,。！!\s][^，,。！!]*?)\s*了[。！!]?$/;
 const MILESTONE_FIX = /^(?:刚才\s*)?([^，,。！!]+?)\s*的上线日期记错了\s*[，,]\s*是\s*([^，,。！!]+?)[。！!]?$/;
 
 const PROJECT_PAUSE = /^([^，,。！!\s][^，,。！!]*?)\s*先暂缓[。！!]?$/;
@@ -115,7 +118,7 @@ const PROJECT_PAUSE = /^([^，,。！!\s][^，,。！!]*?)\s*先暂缓[。！!]?
 /** 整句里不能有的：零宽、方向字符、形近字母、换行。 */
 const unsafe = (text: string) => hasConfusableChars(text) || hasLookalikeLetters(text) || /[\r\n\t]/.test(text);
 
-/** 「不用盯〈项目〉了」：撤掉这个项目的全部关注规则。不是这句返回 null。 */
+/** 「不用盯〈项目〉了」「别盯〈项目〉了」：撤掉这个项目的全部关注规则。不是这句返回 null。 */
 export function parseUnwatch(raw: string): { project: string } | null {
   const text = raw.trim();
   const m = unsafe(text) ? null : UNWATCH.exec(text);

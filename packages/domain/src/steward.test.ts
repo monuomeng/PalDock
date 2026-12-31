@@ -233,7 +233,8 @@ describe('README 一日验收的两句（监督 12-23）：「不用盯…了」
   it('不用盯〈项目〉了：整句才认，项目名不能省', () => {
     expect(parseUnwatch('不用盯 R 了')).toEqual({ project: 'R' });
     expect(parseUnwatch('不用盯商城后台了。')).toEqual({ project: '商城后台' });
-    for (const no of ['不用盯了', '先不用盯 R 了', '不用盯 R 了，顺便把代码改了', '不用盯\u200bR 了', '替我盯着 R，测试再失败就叫我']) expect(parseUnwatch(no), no).toBeNull();
+    expect(parseUnwatch('别盯商城后台了')).toEqual({ project: '商城后台' });
+    for (const no of ['不用盯了', '别盯了', '别盯着商城后台看了，去吃饭', '「别盯商城后台了」是什么意思', '先不用盯 R 了', '不用盯 R 了，顺便把代码改了', '不用盯\u200bR 了', '替我盯着 R，测试再失败就叫我']) expect(parseUnwatch(no), no).toBeNull();
   });
 
   it('上线日期记错了：日子认得准才给日子，说不准（带钟点、没有日子）给 null；没说「是…」的不认', () => {

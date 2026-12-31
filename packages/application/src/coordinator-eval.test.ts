@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mcpToolsFor, personalToolDefinitions } from '@paldock/contracts';
+import { mcpToolsFor, personalToolDefinitions, watchToolDefinitions } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setCoordinatorEval } from './coordinator-eval.js';
 import { coordinatorInstructions, mainInstructions, personalSpaceInstructions } from './prompts.js';
@@ -17,14 +17,14 @@ const texts = () => ({
 afterEach(() => setCoordinatorEval(false));
 
 describe('评估开关（research-task-analysis.md 2.5）', () => {
-  // 个人空间那一条的哈希在 P5 第一片换过一次：「现在还记不下来」换成用待办工具的两条（这是 P5 的功能本身，不跟开关走）；其余四个仍是 0.4.0-ux.5 的
+  // 个人空间那一条的哈希在 P5 第一片换过一次：「现在还记不下来」换成用待办工具的两条（这是 P5 的功能本身，不跟开关走）；0.6.0-p6.2 末尾又加两条（直接用工具办、没返回成功不说办好）；其余四个仍是 0.4.0-ux.5 的
   it('关着（默认）：协调助手、单人助手的说明和开关出现之前逐字相同（0.4.0-ux.5 的哈希），个人空间是 P5 第一片的，工具里没有 save_output', () => {
     expect(Object.fromEntries(Object.entries(texts()).map(([k, v]) => [k, sha(v)]))).toEqual({
       coordinator: 'a2a816c23a19a19ebfa793f98a9585547a7a11c0b47597cf59d0823280dacecb',
       direct: 'f8ab9c3d012eb4baf7534ae584ee23ab54c3ecab3d13e61a221a79d6d39ef266',
       worktree: 'd81fb5ed5fd039c83c2531c0ffa46c7f7c4dec02b6f5c835819a165be65efda5',
       readonly: '1eb454a596007b0e2c24af98f426b0b6d22510253c453d50ada1959f4f7850cb',
-      personal: 'b9b34fbf0a189c1448aa7840bb6d61ad5ea683ea9c4138155175343cbce9156b',
+      personal: '8f0e17781b0b2b938b73f3ced7e42fc9eb4cf713852609f326cfeb5edc66d6c3',
     });
     expect(mcpToolsFor('coordinator').map((t) => t.name)).not.toContain('save_output');
   });
@@ -36,6 +36,13 @@ describe('评估开关（research-task-analysis.md 2.5）', () => {
     for (const text of Object.values(others)) expect(text).not.toContain('todo_');
     const roles = ['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const;
     for (const role of roles) for (const on of [false, true]) expect(mcpToolsFor(role, on).map((t) => t.name).filter((n) => n.startsWith('todo_'))).toEqual([]);
+  });
+
+  it('盯着项目的工具（0.6.0-p6.2）：单独一张表钉住；六个角色的工具表都没有，由网关只在主对话那一轮列出', () => {
+    expect(sha(JSON.stringify(watchToolDefinitions()))).toBe('76bb27f282677cd620d1af375888856820c3c3bf7a969eccd3f846fc3312debd');
+    expect(texts().personal).toContain('project_watch');
+    const roles = ['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const;
+    for (const role of roles) for (const on of [false, true]) expect(mcpToolsFor(role, on).map((t) => t.name)).not.toContain('project_watch');
   });
 
   it('关着：六个角色的工具表和 92c7aef 逐字节相同（reply_in_group 不列出）；开着专业助手多一个 reply_in_group', () => {

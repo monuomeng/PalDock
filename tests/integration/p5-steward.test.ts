@@ -437,7 +437,7 @@ describe('关注规则（监督定 4：GitHub 那几类和巡检的勾是同一�
     expect(steward.addRule(ws, 'new_issue', null, 'page')).toEqual({ ok: false, text: '这个项目的巡检还没打开，先在上面打开。' });
     expect(store.inspection.rules(ws)).toEqual([]);
     expect(store.inspection.source(ws)!.enabled).toBe(false);
-    expect(steward.addRule(ws, 'local_check', null, 'page')).toEqual({ ok: true, text: '记下了：「商城后台」本地检查再失败就叫你。' });
+    expect(steward.addRule(ws, 'local_check', null, 'page')).toEqual({ ok: true, text: '记下了：「商城后台」本地检查再失败就叫你。只在 PalDock 自己跑本地检查失败时才叫你，不会定时去跑测试。' });
   });
 
   it('加 = 开同一个勾并记下来源；暂停或删 = 关勾；巡检块里关了勾规则就标暂停，再勾上恢复', () => {
@@ -525,7 +525,7 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
   }
 
   it.each([
-    ['替我盯着商城后台，测试再失败就叫我', 'local_check', '记下了：「商城后台」本地检查再失败就叫你。'],
+    ['替我盯着商城后台，测试再失败就叫我', 'local_check', '记下了：「商城后台」本地检查再失败就叫你。只在 PalDock 自己跑本地检查失败时才叫你，不会定时去跑测试。'],
     ['替我盯着商城后台，Actions 失败就叫我', 'actions', '记下了：「商城后台」Actions 失败就叫你。巡检那块的「Actions 失败」是同一个开关，现在勾着。'],
     ['替我盯着商城后台，有新 issue 就告诉我', 'new_issue', '记下了：「商城后台」有新 issue 就告诉你。巡检那块的「新 issue」是同一个开关，现在勾着。'],
     ['替我盯着商城后台，指派给我就告诉我', 'assigned', '记下了：「商城后台」有指派给你的就告诉你。巡检那块的「指派给我」是同一个开关，现在勾着。'],
@@ -543,8 +543,12 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
     '替我盯着商城后台，有新 issues 就告诉我',
     '替我盯着商城后台，指派给我就叫我',
     '替我盯着商城后台，打了「」标签就叫我',
-  ])('差一点的不存：宿主回一行说明，这句就答完了，不交给协调助手（监督 12-23 改）：%s', (text) => {
+  ])('差一点的宿主不存、不出声，交给协调助手（它有 project_watch，监督 12-31 改）；接着群的对话里没有那个工具，宿主直说没存：%s', (text) => {
     const { ws, projectSession, say, systemLines } = talk();
+    expect(say(projectSession, text)).toEqual({ handled: false });
+    expect(systemLines(projectSession)).toEqual([]);
+    const group = store.channels.upsertConversation({ provider: 'feishu', account: 'app', tenant: '', chatId: 'g1', threadKey: '', kind: 'group' }, null, '项目群');
+    store.channels.setMainSession(group.id, projectSession);
     expect(say(projectSession, text)).toEqual({ handled: true, note: '宿主回了关注规则没存' });
     expect(systemLines(projectSession)).toEqual([WATCH_NOT_SAVED]);
     expect(store.inspection.rules(ws)).toEqual([]);
@@ -558,8 +562,8 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
     expect(store.inspection.rules(ws)).toHaveLength(1);
     // 没点到已有项目名的整条交给协调助手，宿主不回那句（第二次独立审查 B1）
     for (const text of ['替我盯着报表系统，测试再失败就叫我', '替我盯着，Actions 失败就叫我', '替我盯着报\u200b表，Actions 失败就叫我']) expect(say(personalSession, text), text).toEqual({ handled: false });
-    expect(say(personalSession, '替我盯着报表，\u0410ctions 失败就叫我')).toEqual({ handled: true, note: '宿主回了关注规则没存' });
-    expect(systemLines(personalSession).slice(1)).toEqual([WATCH_NOT_SAVED]);
+    expect(say(personalSession, '替我盯着报表，\u0410ctions 失败就叫我')).toEqual({ handled: false });
+    expect(systemLines(personalSession)).toHaveLength(1);
     expect(store.inspection.rules(other)).toHaveLength(1);
   });
 
@@ -572,8 +576,6 @@ describe('对话里的「替我盯着…」（零模型，监督定 5）', () =>
     expect(systemLines(projectSession)).toEqual([]);
     expect(systemLines(personalSession)).toEqual([]);
     expect(store.inspection.rules(ws)).toEqual([]);
-    // 一句、点到了项目名、句末带句号的照旧由宿主回
-    expect(say(projectSession, '替我盯着商城后台，测试失败就叫我。')).toEqual({ handled: true, note: '宿主回了关注规则没存' });
   });
 
   it('上线日期改成过去不到半年的日子：不改，问是今年还是明年；带上年份就改（第二次独立审查 B4）', () => {

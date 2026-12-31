@@ -136,6 +136,7 @@ const SAID = new Map<string, (text: string) => boolean>([
   ['今天别催我', pref],
   ['替我盯着〈项目名〉，测试再失败就叫我', watch],
   ['不用盯〈项目名〉了', (s) => parseUnwatch(s) !== null],
+  ['别盯〈项目名〉了', (s) => parseUnwatch(s) !== null],
 ]);
 
 it.each([...SAID])('教他说的「%s」：指南或验收单里写着，PalDock 也认得', (text, knows) => {

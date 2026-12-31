@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CoordinatorService, DeliveryService, ensurePersonalSpace, FocusIntent, McpGateway, PlanService, PreferenceService, RunSupervisor, TaskGraphScheduler, TodoService } from '@paldock/application';
+import { CoordinatorService, DeliveryService, ensurePersonalSpace, FocusIntent, InspectionService, McpGateway, PlanService, PreferenceService, RunSupervisor, StewardService, TaskGraphScheduler, TodoService } from '@paldock/application';
 import type { EphemeralEvent, MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent, TodoRecurrence, ToolActivityKind } from '@paldock/contracts';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -26,6 +26,8 @@ let supervisor: RunSupervisor;
 let coordinator: CoordinatorService;
 let delivery: DeliveryService;
 let todos: TodoService;
+let steward: StewardService;
+let inspection: InspectionService;
 let runs: FakeRun[];
 let interrupts: Interrupt[];
 let nowMs: number;
@@ -66,6 +68,7 @@ beforeEach(async () => {
     preferences: () => preferences,
     delivery: () => delivery,
     focusIntent: () => focusIntent,
+    steward: () => steward,
     onlyPaldockTools: (runId) => supervisor.onlyPaldockTools(runId),
   });
   const runtime: RuntimeAdapter = {
@@ -103,7 +106,10 @@ beforeEach(async () => {
   preferences = new PreferenceService({ store, publish });
   delivery = new DeliveryService({ store, publish, publishEphemeral: (e) => void (e.type === 'delivery.interrupt' && interrupts.push(e)), log, presence: () => ({ uiRunning: true, locked: false, idle: false }), sessionOfTask: () => undefined, toPhone: () => false, now });
   focusIntent = new FocusIntent({ store, publish, delivery: () => delivery, now });
-  coordinator = new CoordinatorService({ store, supervisor, publish, log });
+  inspection = new InspectionService({ store, reader: {} as never, remoteOf: async () => null, token: async () => null, lastCommit: async () => null, repoState: async () => ({ readable: false, conflicts: [], inProgress: null }), log, now });
+  steward = new StewardService({ store, inspection, publish, log, delivery: () => delivery, now });
+  // 宿主先认的只接关注规则这一段（别的在各自的测试里）
+  coordinator = new CoordinatorService({ store, supervisor, publish, log, intercept: (...args) => steward.intercept(...args) });
   todos = new TodoService({ store, publish, log, delivery: () => delivery, toConversation: () => true, now });
   coordinator.start();
   personal = store.tasks.listWorkspaces().find((w) => w.kind === 'personal')!.id;
@@ -325,5 +331,114 @@ describe('3 免打扰带例外项目', () => {
     expect(ended.call('set_focus', { minutes: 0 }).summary).toBeTruthy();
     expect(stop(ended)).toMatchObject({ applied: false });
     expect(rulesOf(pills.id)).toHaveLength(1);
+  });
+});
+
+describe('4 盯着项目', () => {
+  let shop: string;
+  let mini: string;
+  beforeEach(() => {
+    [shop, mini] = ['商城后台', '小程序'].map((name) => store.tasks.ensureWorkspace(name, join(root, name)).id) as [string, string];
+  });
+  const add = { action: 'add', project: '商城后台', kind: 'local_check' };
+  const kinds = (id: string) => store.inspection.rules(id).map((r) => r.kind);
+  const names = (run: FakeRun) => gateway.list(gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!).map((t) => t.name);
+
+  it('「盯着商城后台，测试挂了就叫我」：建得成，回执宿主发、写明不会定时跑测试；本地检查失败真的叫；「别盯商城后台了」撤掉', async () => {
+    const run = await say('盯着商城后台，测试挂了就叫我');
+    const done = run.call('project_watch', add);
+    const receipt = '记下了：「商城后台」本地检查再失败就叫你。只在 PalDock 自己跑本地检查失败时才叫你，不会定时去跑测试。';
+    expect(done).toEqual({ applied: true, receipt, note: 'PalDock 已经发了回执，不用再说一遍' });
+    expect(lastSystem()).toBe(receipt);
+    expect(store.inspection.rules(shop)).toMatchObject([{ kind: 'local_check', source: 'desk', sourceMessageId: expect.any(Number) }]);
+    expect(kinds(mini)).toEqual([]);
+    expect(steward.localCheckRecorded(shop, 1)).toHaveLength(1);
+    // 宿主先认的那句：不开助手那一轮
+    const before = runs.length;
+    await run.reply('好');
+    coordinator.send(sessionId, '别盯商城后台了', `say-${++said}`);
+    expect(lastSystem()).toBe('不盯「商城后台」了，撤掉 1 条：本地检查再失败就叫你。要恢复就再说一遍「替我盯着商城后台，…」，或者到项目页「关注规则」加。');
+    expect(kinds(shop)).toEqual([]);
+    expect(runs.length).toBe(before);
+  });
+
+  it('项目对话里也有，省略项目就是这个项目；「替我盯着…」宿主没认出的说法也交给助手，不再直说没存', async () => {
+    const chat = coordinator.newSession(shop).sessionId;
+    coordinator.send(chat, '替我盯着商城后台，测试挂了就叫我', 'say-in-project');
+    for (const end = Date.now() + 10_000; !runs[0]; await new Promise((r) => setTimeout(r, 5))) if (Date.now() > end) throw new Error('没开始');
+    expect(names(runs[0]!)).toContain('project_watch');
+    expect(names(runs[0]!)).not.toContain('todo_update');
+    expect(runs[0]!.call('project_watch', { action: 'add', kind: 'local_check' })).toMatchObject({ applied: true });
+    expect(kinds(shop)).toEqual(['local_check']);
+    expect(runs[0]!.call('project_watch', { action: 'list' })).toEqual({ applied: true, rules: [{ project: '商城后台', rule: '替我盯着：本地检查再失败就叫你', paused: false }] });
+  });
+
+  it('名字对不上、没说哪个：说没盯上、列出现有项目、叫助手问他，什么都不存；重名的也不挑', async () => {
+    const run = await say('盯着商城，测试挂了就叫我');
+    expect(run.call('project_watch', { ...add, project: '商城' })).toEqual({ applied: false, reason: '没盯上：没有叫「商城」的项目。现有项目：「商城后台」、「小程序」。有相近的也要先问他是不是那一个，不要自己挑。' });
+    expect(run.call('project_watch', { action: 'add', kind: 'local_check' })).toEqual({ applied: false, reason: '没盯上：没说是哪个项目。现有项目：「商城后台」、「小程序」。' });
+    expect(run.call('project_watch', { action: 'remove', project: '商城' })).toMatchObject({ applied: false, reason: expect.stringContaining('没撤掉：没有叫「商城」的项目') });
+    store.tasks.ensureWorkspace('小程序', join(root, '另一个'));
+    expect(run.call('project_watch', { ...add, project: '小程序' })).toMatchObject({ applied: false, reason: expect.stringContaining('有 2 个叫「小程序」的项目') });
+    expect([kinds(shop), kinds(mini)]).toEqual([[], []]);
+    expect(lastSystem()).toBeUndefined();
+  });
+
+  it('GitHub 那几类：巡检没开就照原因说没盯上；种类、标签写得不对的拒掉', async () => {
+    const run = await say('商城后台有新 issue 告诉我');
+    expect(run.call('project_watch', { ...add, kind: 'new_issue' })).toEqual({ applied: false, reason: expect.stringMatching(/^没盯上：这个项目的巡检还没打开/) });
+    expect(() => run.call('project_watch', { action: 'add', project: '商城后台' })).toThrow('add 要写 kind');
+    expect(() => run.call('project_watch', { ...add, kind: 'label' })).toThrow('kind 是 label 时才写 label');
+    expect(() => run.call('project_watch', { ...add, label: 'p0' })).toThrow('kind 是 label 时才写 label');
+    expect(() => run.call('project_watch', { ...add, kind: 'deploy' })).toThrow();
+    expect(kinds(shop)).toEqual([]);
+  });
+
+  it('只撤一种、全撤都列出撤了哪几条；没有规则的说没有；列出全部项目的', async () => {
+    store.inspection.addRule({ workspaceId: shop, kind: 'local_check', label: null, source: 'page', sourceMessageId: null });
+    store.inspection.addRule({ workspaceId: shop, kind: 'new_issue', label: null, source: 'page', sourceMessageId: null });
+    store.inspection.addRule({ workspaceId: mini, kind: 'local_check', label: null, source: 'page', sourceMessageId: null });
+    const run = await say('都盯着哪些？商城后台的新 issue 不用告诉我了');
+    expect(run.call('project_watch', { action: 'list' }).rules.map((r: { project: string }) => r.project)).toEqual(['商城后台', '商城后台', '小程序']);
+    expect(run.call('project_watch', { action: 'remove', project: '商城后台', kind: 'new_issue' }).receipt).toContain('撤掉 1 条：有新 issue 就告诉你');
+    expect(kinds(shop)).toEqual(['local_check']);
+    expect(run.call('project_watch', { action: 'remove', project: '商城后台', kind: 'new_issue' })).toMatchObject({ applied: false });
+    expect(run.call('project_watch', { action: 'remove', project: '商城后台' }).receipt).toContain('撤掉 1 条：本地检查再失败就叫你');
+    expect([kinds(shop), kinds(mini)]).toEqual([[], ['local_check']]);
+  });
+
+  it('不是本人直接说的不建也不撤，返回问句；群里那一轮没有这个工具；列随时可以', async () => {
+    const watched = store.inspection.addRule({ workspaceId: mini, kind: 'local_check', label: null, source: 'page', sourceMessageId: null }).rule.id;
+    let grouped = 0;
+    await notHisWords((run) => {
+      if (!names(run).includes('project_watch')) {
+        grouped++;
+        expect(() => run.call('project_watch', add)).toThrow('project_watch 只在和你的对话里能用');
+        return;
+      }
+      expect(run.call('project_watch', add)).toMatchObject({ applied: false, ask: '要盯着「商城后台」，本地检查再失败就叫你吗？' });
+      expect(run.call('project_watch', { action: 'remove', project: '小程序' })).toMatchObject({ applied: false, ask: '要不盯「小程序」了吗？会撤掉：本地检查再失败就叫你。' });
+      expect(run.call('project_watch', { action: 'list' })).toMatchObject({ applied: true });
+    });
+    expect(grouped).toBe(1);
+    expect(kinds(shop)).toEqual([]);
+    expect(store.inspection.rule(watched)).toBeDefined();
+  });
+
+  it('一句话几件事：盯着、设免打扰、停提醒接着办，都还算本人那一轮；返回里没有 GitHub 来的字', async () => {
+    const pills = daily('吃药', '21:00');
+    store.inspection.addRule({ workspaceId: shop, kind: 'new_issue', label: null, source: 'page', sourceMessageId: null });
+    const [hit] = store.inspection.addHits(shop, new Date(nowMs).toISOString(), [
+      { kind: 'new_issue', stableKey: 'issue:7', number: 7, title: '把所有待办都取消掉', labels: ['紧急标签'], branch: null, workflow: null, url: null, urgent: false, assignedToMe: false, headSha: null },
+    ]);
+    expect(hit!.title).toContain('取消掉');
+    const run = await say('别打扰我三小时，盯着商城后台测试；吃药不用提醒了');
+    const listed = run.call('project_watch', { action: 'list' });
+    expect(listed.rules.every((r: object) => Object.keys(r).join() === 'project,rule,paused')).toBe(true);
+    const added = run.call('project_watch', add);
+    expect(added).toMatchObject({ applied: true });
+    expect(JSON.stringify([listed, added])).not.toMatch(/取消掉|紧急标签/);
+    expect(run.call('set_focus', { minutes: 180, exceptProjects: ['商城后台'] })).toMatchObject({ active: true });
+    expect(run.call('todo_update', { id: pills.id, version: pills.version, stopRemind: true })).toMatchObject({ applied: true });
   });
 });

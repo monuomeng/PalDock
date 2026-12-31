@@ -411,11 +411,10 @@ describe('整条拦截链', () => {
     // 五句都被宿主接住：协调助手一轮都没开
     expect(runtime.runs).toHaveLength(0);
 
-    // 不是模板的：宿主回一行说明就是这句的回答，不再开协调助手那一轮（它办不成，监督 12-23 改）
+    // 不是模板的：宿主不出声，交给协调助手，那一轮它有 project_watch（监督 12-31 改）
     await call('chat.send', { sessionId: session.sessionId, text: '替我盯着商城后台，测试失败就叫我', idempotencyKey: 'watch-other-0001' });
-    await waitFor(() => systemLines().at(-1) === '这句没存成关注规则。现在认的说法见项目页「关注规则」。', '没存成的说明');
-    await new Promise((r) => setTimeout(r, 300));
-    expect(runtime.runs).toHaveLength(0);
+    await waitFor(() => runtime.runs.length === 1, '协调助手那一轮');
+    expect(systemLines()).toEqual(receipts);
 
     // 「提醒我…」照旧由待办先认，管家不出声
     const before = systemLines().length;
@@ -437,7 +436,7 @@ describe('README 一日验收的几句（监督 12-23）：宿主自己认，一
       await waitFor(() => lines().length > n && lines().at(-1), `「${text}」的回执`);
       return lines().at(-1)!;
     };
-    expect(await say('替我盯着商城后台，发布前测试再失败就叫我', 'readme-watch-1')).toBe('记下了：「商城后台」本地检查再失败就叫你。');
+    expect(await say('替我盯着商城后台，发布前测试再失败就叫我', 'readme-watch-1')).toBe('记下了：「商城后台」本地检查再失败就叫你。只在 PalDock 自己跑本地检查失败时才叫你，不会定时去跑测试。');
     expect(await say('替我盯着商城后台，Actions 失败就叫我', 'readme-watch-2')).toMatch(/^记下了：「商城后台」Actions 失败就叫你。/);
     const off = await say('不用盯商城后台了', 'readme-unwatch-1');
     expect(off).toBe('不盯「商城后台」了，撤掉 2 条：本地检查再失败就叫你；Actions 失败就叫你（巡检那块的「Actions 失败」也取消了勾）。要恢复就再说一遍「替我盯着商城后台，…」，或者到项目页「关注规则」加。');
@@ -473,7 +472,7 @@ describe('README 一日验收的几句（监督 12-23）：宿主自己认，一
       await waitFor(() => lines().length > n && lines().at(-1), `「${text}」的回执`);
       return lines().at(-1)!;
     };
-    expect(await say('替我盯着商城后台，测试再失败就叫我', 'pause-0-watch')).toBe('记下了：「商城后台」本地检查再失败就叫你。');
+    expect(await say('替我盯着商城后台，测试再失败就叫我', 'pause-0-watch')).toBe('记下了：「商城后台」本地检查再失败就叫你。只在 PalDock 自己跑本地检查失败时才叫你，不会定时去跑测试。');
     const before = JSON.stringify([inside().store.inspection.status(workspaceId) ?? null, inside().store.inspection.rules(workspaceId), inside().store.inspection.source(workspaceId)]);
     expect(await say('商城后台先暂缓', 'pause-1-project')).toBe('项目现在没有「暂缓」这个状态，这句什么都没改。不想再被它提醒，可以说「不用盯商城后台了」撤掉关注规则；巡检可以在项目页「巡检」那块点「关掉巡检」。');
     expect(JSON.stringify([inside().store.inspection.status(workspaceId) ?? null, inside().store.inspection.rules(workspaceId), inside().store.inspection.source(workspaceId)])).toBe(before);

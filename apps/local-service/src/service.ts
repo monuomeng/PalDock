@@ -385,6 +385,7 @@ export class LocalService {
         requirementReview: () => service.requirementReview,
         todos: () => service.todos,
         preferences: () => service.preferences,
+        steward: () => service.steward,
         memory: () => service.memory,
         onlyPaldockTools: (runId) => service.supervisor?.onlyPaldockTools(runId) ?? false,
         now: () => service.awake.now(),

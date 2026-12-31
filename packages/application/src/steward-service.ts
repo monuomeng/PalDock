@@ -5,6 +5,7 @@ import type {
   InspectionHitRecord,
   InspectionSourceRecord,
   InspectionWatch,
+  MessageRecord,
   PersistentEvent,
   ProjectStageValue,
   ProjectSteward,
@@ -19,8 +20,10 @@ import type {
   WatchRuleKind,
   WatchRuleRecord,
   WatchRuleSource,
+  WatchToolArgs,
   WorkspaceRecord,
 } from '@paldock/contracts';
+import { CodedError } from '@paldock/contracts';
 import {
   callWhat,
   commitDays,
@@ -46,6 +49,7 @@ import {
   RECENT_NOTE,
   repoLink,
   LABEL_NOTE,
+  LOCAL_CHECK_NOTE,
   RULE_SWITCH,
   ruleLine,
   ruleText,
@@ -66,6 +70,7 @@ import { CALL_KEY, INSPECT_KEY, type DeliveryService } from './delivery.js';
 import { git } from './git.js';
 import { repoStateOf } from './repo-state.js';
 import type { InspectionService, TroubleKind } from './inspection-service.js';
+import { ASK_OWNER } from './todo-service.js';
 import { HOST_SOURCE } from './stop-service.js';
 
 /**
@@ -94,6 +99,12 @@ export interface StewardDeps {
 type Handled = { handled: false } | { handled: true; note: string };
 const NOT_HANDLED: Handled = { handled: false };
 export type StewardResult = { ok: boolean; text: string };
+/** project_watch 的返回：只有宿主写的字、你起的项目名和标签。 */
+export type WatchToolResult =
+  | { applied: true; receipt: string; note: string }
+  | { applied: true; rules: { project: string; rule: string; paused: boolean }[] }
+  | { applied: false; ask: string; note: string }
+  | { applied: false; reason: string };
 
 /** 本地那一类规则要叫他的一次（投递等接线）。 */
 export interface WatchCall {
@@ -407,7 +418,7 @@ export class StewardService {
     const head = created ? '记下了' : '这条关注规则已经有了';
     const what = `${head}：「${w.name}」${ruleText(kind, rule.label)}`;
     if (kind === 'label') return this.touched(workspaceId, { ok: true, text: `${what}的。${LABEL_NOTE}巡检那块的「${RULE_SWITCH.label}」是同一个开关，现在加上了。` });
-    const tail = isGithubKind(kind) ? `巡检那块的「${RULE_SWITCH[kind]}」是同一个开关，现在勾着。` : '';
+    const tail = isGithubKind(kind) ? `巡检那块的「${RULE_SWITCH[kind]}」是同一个开关，现在勾着。` : LOCAL_CHECK_NOTE;
     return this.touched(workspaceId, { ok: true, text: `${what}。${tail}` });
   }
 
@@ -581,8 +592,8 @@ export class StewardService {
   /**
    * 对话里的「替我盯着…」（零模型）：谁说的才算和待办拦截同一套（外部客户端、任务群里的话不认；群里别人的话到不了这里）。
    * 整句对上五句之一、项目名和已有项目完全一样（或省略，用这段对话所在的项目；个人空间里省略不认）才存，回执原样写存下的。
-   * 以「替我盯着」开头但没认出来的：宿主回一行说明，这句就答完了，不开协调助手那一轮。
-   * 另外认 README 一日验收的三句：「不用盯〈项目〉了」「（刚才）〈项目〉的上线日期记错了，是〈日子〉」「〈项目〉先暂缓」（直说办不成；
+   * 以「替我盯着」开头但没认出来的交给协调助手（project_watch）；接着群的对话里没有那个工具，宿主回一行说明就答完。
+   * 另外认 README 一日验收的三句：「不用盯〈项目〉了」（「别盯〈项目〉了」一样）「（刚才）〈项目〉的上线日期记错了，是〈日子〉」「〈项目〉先暂缓」（直说办不成；
    * 名字对上待办的在待办那边先认了）。项目名一字不差且唯一，否则交协调助手。
    */
   intercept(sessionId: string, text: string, source: string | null, by: string, taskId: string | null, messageId: number, said?: Date): Handled {
@@ -598,9 +609,10 @@ export class StewardService {
     if (parsed === 'other') return NOT_HANDLED;
     const target = parsed && this.targetOf(parsed.project, here);
     if (!parsed || !target) {
-      // 整条不是一句、没点到已有项目名的（后面多半还有别的事）：整条交给协调助手，宿主不回（第二次独立审查 B1）
-      if (!this.namedProject(watchSentenceProject(text) ?? undefined)) return NOT_HANDLED;
-      // 宿主这句就是回答：协调助手没有存关注规则的工具，再开一轮只会让它说「好的」（监督 12-23）
+      // 宿主没认出来的交给协调助手，它有 project_watch。接着群的对话里没有这个工具：点到已有项目名的由宿主直说没存，
+      // 免得它只会说「好的」（监督 12-23）；整条不是一句、没点到已有项目名的照旧交给它
+      const group = this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
+      if (!group || !this.namedProject(watchSentenceProject(text) ?? undefined)) return NOT_HANDLED;
       this.reply(sessionId, withLate(WATCH_NOT_SAVED, said, this.now()), deskOnly);
       return { handled: true, note: '宿主回了关注规则没存' };
     }
@@ -608,6 +620,56 @@ export class StewardService {
     const result = this.addRule(target.id, parsed.kind, parsed.label, from, messageId);
     this.reply(sessionId, withLate(result.text, said, this.now()), deskOnly);
     return { handled: true, note: result.ok ? '宿主记下了关注规则' : '宿主回了关注规则没存的原因' };
+  }
+
+  /**
+   * project_watch（协调助手的工具）：建、撤只认你本人那一轮（ownWords 是那句话，不是本人那一轮为空），办成了宿主在对话里发回执；
+   * 没办成的返回 applied: false，带要问你的 ask 或原因 reason。项目名一字不差且唯一才算，相近的不替你挑。
+   */
+  toolWatch({ action, project, kind, label }: WatchToolArgs, { sessionId, workspaceId, ownWords }: { sessionId: string; workspaceId: string; ownWords: MessageRecord | undefined }): WatchToolResult {
+    const here = this.projectOf(workspaceId);
+    const target = project === undefined ? here : this.namedProject(project);
+    if (action === 'list') {
+      if (project !== undefined && !target) return { applied: false, reason: this.unknownProject(project) };
+      const of = project === undefined && !here ? this.projects() : [target!];
+      return { applied: true, rules: of.flatMap((w) => this.rules(w.id).map((r) => ({ project: w.name, rule: r.text, paused: r.paused }))) };
+    }
+    const failed = action === 'add' ? '没盯上' : '没撤掉';
+    if (!target) return { applied: false, reason: `${failed}：${project === undefined ? `没说是哪个项目。${this.projectNames()}` : this.unknownProject(project)}` };
+    if (action === 'add') {
+      if (!kind) throw new CodedError('bad_request', 'add 要写 kind');
+      if ((kind === 'label') !== (label !== undefined)) throw new CodedError('bad_request', 'kind 是 label 时才写 label，也必须写');
+      if (!ownWords) return { applied: false, ask: `要盯着「${target.name}」，${ruleText(kind, label ?? null)}吗？`, note: ASK_OWNER };
+      const from: WatchRuleSource = ownWords.channel === 'feishu' || ownWords.channel === 'telegram' ? ownWords.channel : 'desk';
+      const result = this.addRule(target.id, kind, label ?? null, from, ownWords.id);
+      if (!result.ok) return { applied: false, reason: `没盯上：${result.text}` };
+      return this.told(sessionId, result.text);
+    }
+    if (label !== undefined && kind !== 'label') throw new CodedError('bad_request', 'kind 是 label 时才写 label');
+    const wanted = label === undefined ? undefined : externalText(label);
+    const rules = this.store.inspection.rules(target.id).filter((r) => (!kind || r.kind === kind) && (wanted === undefined || r.label === wanted));
+    const what = kind ? `「${ruleText(kind, label ?? null)}」这条` : '';
+    if (!rules.length) return { applied: false, reason: `「${target.name}」现在没有${what || '任何'}关注规则，什么都没改。` };
+    if (!ownWords) return { applied: false, ask: `要不盯「${target.name}」了吗？会撤掉：${rules.map((r) => ruleText(r.kind, r.label)).join('；')}。`, note: ASK_OWNER };
+    return this.told(sessionId, this.unwatchAll(target, rules));
+  }
+
+  /** 办成了：宿主在对话里发回执，返回同一句。 */
+  private told(sessionId: string, receipt: string): WatchToolResult {
+    this.reply(sessionId, receipt, false);
+    return { applied: true, receipt, note: 'PalDock 已经发了回执，不用再说一遍' };
+  }
+
+  /** 项目名对不上：列出现有的名字，让助手问你，不替你挑。 */
+  private unknownProject(name: string): string {
+    const same = this.projects().filter((w) => w.name === name).length;
+    if (same > 1) return `有 ${same} 个叫「${name}」的项目，分不清是哪一个。先给其中一个改名。`;
+    return `没有叫「${name}」的项目。${this.projectNames()}有相近的也要先问他是不是那一个，不要自己挑。`;
+  }
+
+  private projectNames(): string {
+    const names = this.projects().map((w) => `「${w.name}」`);
+    return names.length ? `现有项目：${names.join('、')}。` : '现在还没有项目。';
   }
 
   /** 「不用盯〈项目〉了」「〈项目〉的上线日期记错了，是〈日子〉」；不是这两句、项目对不上返回 null。 */
@@ -636,8 +698,7 @@ export class StewardService {
   }
 
   /** 撤掉这个项目的全部关注规则（GitHub 那几类同时取消对应的勾），回执列出撤了哪几条、怎么恢复。 */
-  private unwatchAll(w: WorkspaceRecord): string {
-    const rules = this.store.inspection.rules(w.id);
+  private unwatchAll(w: WorkspaceRecord, rules = this.store.inspection.rules(w.id)): string {
     if (!rules.length) return `「${w.name}」现在没有关注规则，什么都没改。`;
     const src = this.store.inspection.source(w.id);
     const lines = rules.map((r) => `${ruleText(r.kind, r.label)}${isGithubKind(r.kind) && src ? `（巡检那块的「${RULE_SWITCH[r.kind]}」${switchedOff(r.kind)}）` : ''}`);
