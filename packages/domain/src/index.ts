@@ -36,6 +36,7 @@ export * from './text-head.js';
 export * from './plan-order.js';
 export * from './role-adds.js';
 export * from './shell-words.js';
+export * from './shell-wrapper.js';
 export * from './remote-change.js';
 export * from './git-command.js';
 export * from './todo-time.js';

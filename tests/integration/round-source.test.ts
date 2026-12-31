@@ -30,15 +30,16 @@ describe('单人助手：外部客户端说的话开的那一轮', () => {
     const run = await h.coordinatorTurn(executor, undefined, 'Outside');
     expect(run.request.readOnly).toBe(true);
     for (const c of LOOKS) expect(await h.handling(run, command(c, h.repo)), c).toMatch(/^放行/);
-    // Codex 来问的都是要越过沙箱，跑测试在沙箱里不用问
-    if (executor === 'claude') for (const c of TESTS) expect(await h.handling(run, command(c, h.repo)), c).toMatch(/^放行/);
+    // Codex 来问的都是要越过沙箱：只读的轮次跑测试先交代批
+    for (const c of TESTS) expect(await h.handling(run, command(c, h.repo)), c).toMatch(executor === 'claude' ? /^放行/ : /^交协调助手/);
+    const seated = executor === 'claude' ? 0 : TESTS.length;
     for (const c of [...WRITES, 'curl https://example.com', 'cat /etc/hosts']) {
       expect(await h.handling(run, command(c, h.repo)), c).toMatch(/^问你/);
       expect(h.lastApproval().fingerprint, c).toBeNull();
     }
     expect(await h.handling(run, edit())).toBe('问你:null');
     expect(lastText()).toMatchObject({ background: expect.stringContaining('这一轮是外部客户端「Outside」发来的话开的'), ask_why: expect.stringContaining('不是你本人说话开的') });
-    expect(h.store.db.get(`SELECT count(*) AS n FROM approvals WHERE routed_to IS NOT NULL`)).toEqual({ n: 0 });
+    expect(h.store.db.get(`SELECT count(*) AS n FROM approvals WHERE routed_to IS NOT NULL`)).toEqual({ n: seated });
   });
 
   it('装依赖：先说明这一轮不装，再来问用户，也不交席位', async () => {
@@ -99,22 +100,23 @@ describe('哪些来源算用户本人', () => {
 });
 
 describe('团队：协调助手的轮次', () => {
-  it.each<[string, Executor]>([['外部客户端', 'claude'], ['外部客户端', 'codex'], ['用户本人', 'claude']])('%s、%s：用户本人的交席位的只有只读范围里的；外部客户端的只交认得的查看和跑测试，别的直接问用户', async (who, executor) => {
+  it.each<[string, Executor]>([['外部客户端', 'claude'], ['外部客户端', 'codex'], ['用户本人', 'claude'], ['用户本人', 'codex']])('%s、%s：用户本人的交席位的只有只读范围里的；外部客户端的只交认得的查看和跑测试，别的直接问用户', async (who, executor) => {
     h = await start(false);
     const run = await h.coordinatorTurn(executor, undefined, who === '外部客户端' ? 'Outside' : undefined);
     expect(run.request.readOnly).toBe(true);
     const ways: Record<string, string> = {};
     for (const c of [...LOOKS, ...TESTS, ...WRITES, 'npm install a', 'npm install a', 'curl https://example.com', 'cat /etc/hosts', 'git commit -am x']) ways[c] = await h.handling(run, command(c, h.repo));
     expect(await h.handling(run, edit())).toBe('拒绝:deny:readonly');
-    for (const c of WRITES.slice(0, 6)) expect(ways[c], c).toMatch(/^问你/);
+    // Codex 跑项目里的脚本文件交代批
+    for (const c of WRITES.slice(0, executor === 'codex' && who === '用户本人' ? 5 : 6)) expect(ways[c], c).toMatch(/^问你/);
     expect(ways['npm install a']).toBe('问你:install_dependencies');
     const seat = h.store.db.all<{ grant_op: string }>(`SELECT DISTINCT grant_op FROM approvals WHERE routed_to = 'coordinator'`).map((r) => r.grant_op);
-    expect(seat.filter((op) => !['run_commands', 'network', 'read_outside'].includes(op))).toEqual([]);
+    expect(seat.filter((op) => !['run_commands', 'network', 'read_outside', ...(executor === 'codex' ? ['launch_outside_sandbox'] : [])].includes(op))).toEqual([]);
     const seated = Object.keys(ways).filter((c) => ways[c]!.startsWith('交协调助手'));
     if (who === '用户本人') expect(seated).toEqual(expect.arrayContaining([...TESTS, 'node -e "console.log(1)"', 'curl https://example.com', 'cat /etc/hosts']));
     else {
       expect(seated.filter((c) => !LOOKS.includes(c) && !TESTS.includes(c))).toEqual([]);
-      if (executor === 'claude') expect(seated).toEqual(TESTS);
+      expect(seated).toEqual(TESTS);
       expect(lastText().background).toContain('这一轮是外部客户端「Outside」发来的话开的');
     }
   });

@@ -30,14 +30,14 @@
 |---|---|---|---|---|---|---|---|---|
 | read 读项目文件 | 自动放行 | 自动放行 | — | 无 | 宿主 `readRoute`（项目里的放行） | 读工具不来问的不经宿主（见下面「从不到宿主的命令」） | read-only / workspace-write 沙箱里读，不来问 | 无 |
 | write 改项目文件 | 自动放行 | 问你 | 否 | 访问「只读」→ 问你（团队、单人、审阅都一样，不交协调助手；干活途中改成只读，下一个请求起生效）；角色隔离「只读」→ 强制拒绝 | 宿主：`projectReadOnly` 在 `isAutoApproved` 前面判、只读时 `deny:readonly` | 文件工具的改动和会写的命令来问；宿主只看得到命令文本，`npm test` 这类放行的命令里面写不写文件看不到 | 访问「只读」时按只读沙箱起；沙箱里的改动不来问，所以干活途中改成只读，已经在跑的那一轮要到下一轮才换成只读沙箱 | 无 |
-| run_commands 运行构建和测试 | 自动放行 | 只读白名单和测试命令放行，其余见表二「只读角色的命令」 | 否 | 无（库里留着的角色审批严格度见表一下面那段） | 宿主：`isAutoApproved`、`runsTestsIn` | 工作目录内的普通命令宿主放行（`allow:run_command_in_worktree`） | 沙箱里跑，不来问；来问的是要越过沙箱 → 归 launch_outside_sandbox | 无（2026-12-31 起认得的形状都交代批，不看开关；决定 83 / 84） |
+| run_commands 运行构建和测试 | 自动放行 | 只读白名单和测试命令放行，其余见表二「只读角色的命令」 | 否 | 无（库里留着的角色审批严格度见表一下面那段） | 宿主：`isAutoApproved`、`runsTestsIn` | 工作目录内的普通命令宿主放行（`allow:run_command_in_worktree`） | 沙箱里跑，不来问；来问的是要越过沙箱：认得全的查看放行，跑测试可写角色放行、只读的轮次交代批，别的归 launch_outside_sandbox | 无（2026-12-31 起认得的形状都交代批，不看开关；决定 83 / 84） |
 | inventory_worktrees 盘点已登记的工作树 | 自动放行 | 自动放行 | — | 无 | 宿主：`grantOpFor` 认盘点、`allow:grant:inventory_worktrees` | 宿主看命令文本 | 未实测 | 无 |
 | install_dependencies 联网安装依赖 | 代批（联网「可代批」时），否则问你 | 问你 | 是 | 联网、审批人 | 宿主看命令文本（`classifyCommand`） | 只认命令里写明的；脚本里装的挡不住（能力表 host_text） | 沙箱整轮关网，装依赖直接失败、不来问（能力表注释） | 无 |
 | network 其他联网 | 代批（联网「可代批」时），否则问你 | 同左 | 是 | 联网、审批人 | 宿主看命令文本 | 同上（host_text） | 外网被沙箱挡住、不来问，本机回环挡不住（能力表 none） | 无 |
 | delete_in_project 在项目里大范围删除 | 代批 | 问你 | 是 | 审批人 | 宿主看命令文本 | 命令里写明的能认出 | 沙箱里删，不来问（未实测） | 无 |
 | read_outside 读项目外的文件 | 代批 | 代批 | 是 | 审批人 | 宿主：`readRoute`、`grantOpFor` | 读工具带读路径来问 | 未实测 | 无 |
 | read_sensitive 读敏感路径 | 问你 | 问你 | 否 | 无 | 宿主：`isSensitiveFor`（按真实路径再判一次） | 读工具、命令里写明的路径 | 未实测 | 无 |
-| launch_outside_sandbox 首次在沙箱外运行程序 | 问你 | 问你 | 否 | 无 | 执行器沙箱（Codex）；Claude 没有沙箱，按命令文本 | host_text | sandbox：来问的都是要越过沙箱 | 无 |
+| launch_outside_sandbox 首次在沙箱外运行程序 | 启动程序（.exe、.app）问你；Codex 的内联脚本、脚本文件和认不全的命令交代批 | 同左，看得出要写、删、动 git 的问你 | 只有 Codex 的后一种能，每次只批这一次 | 无 | 执行器沙箱（Codex）；Claude 没有沙箱，按命令文本 | host_text | sandbox：来问的都是要越过沙箱；宿主拆开 shell 外壳按里面的命令判（`unwrapShell`、`codexAsksSeat`），除了命令还要额外权限的一律问你 | 无 |
 | write_outside 项目外写入 | 问你；访问「完全访问」时代批 | 问你 | 访问「完全访问」时是 | 访问、审批人 | 宿主：`protectedWriteHit`（保护路径强制拒绝）、`outsideReason` | host_text：命令文本和文件工具里看得到的路径事前拦住，脚本内部的挡不住 | sandbox：沙箱挡住，不来问（%TEMP% 例外） | 无 |
 | push 推送远端 | 问你（走推送卡片） | 问你 | 否 | 无 | 宿主：推送 / 合并卡片锁定预览的提交；当前工作区里助手自己跑 git 写强制拒绝 | host_text | 未实测 | 无 |
 | merge 合并分支 | 问你（走合并卡片） | 问你 | 否 | 无 | 同上 | host_text | 未实测 | 无 |

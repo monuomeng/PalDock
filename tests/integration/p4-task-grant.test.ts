@@ -932,7 +932,8 @@ describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
       const why = () => `命令 ${c}；cwd ${run.request.cwd}；结果 ${got}；审计 ${store.db.all<{ action: string; result: string }>('SELECT action, result FROM audit_log ORDER BY id').map((a) => `${a.action}=${a.result}`).join(', ')}；日志 ${logs.join(' / ')}`;
       expect(got, got === 'allow_once' ? c : why()).toBe('allow_once');
     }
-    expect(audit('approval.auto')).toEqual(Array(3).fill('allow:grant:inventory_worktrees'));
+    // 只看自己工作目录的和 Claude 一样按「只看东西」放行，看别的登记目录的按授权放行
+    expect(audit('approval.auto')).toEqual(['allow:grant:inventory_worktrees', 'allow:look', 'allow:look']);
   });
 });
 

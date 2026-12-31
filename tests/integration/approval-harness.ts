@@ -86,6 +86,12 @@ export async function until<T>(read: () => T, ok: (value: T) => boolean, what: s
 
 export const command = (cmd: string, cwd: string): Ask => ({ kind: 'command', summary: `运行：${cmd.slice(0, 80)}`, command: cmd, cwd, detail: cmd });
 
+/** Codex 真的报上来的样子：整个进程拼成一行（shlex 的引号规则），shell 套在外面，目录总是报。 */
+export function codexCommand(script: string, cwd: string, shell: 'posix' | 'powershell' = 'posix'): Ask {
+  const words = shell === 'posix' ? ['/bin/bash', '-lc', script] : ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-NoProfile', '-Command', script];
+  return command(words.map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replaceAll("'", `'"'"'`)}'`)).join(' '), cwd);
+}
+
 export interface Harness {
   root: string;
   repo: string;

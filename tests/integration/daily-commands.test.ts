@@ -3,7 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { command, harness, until, type FakeRun, type Harness } from './approval-harness.js';
+import { codexCommand, command, harness, until, type Executor, type FakeRun, type Harness } from './approval-harness.js';
 
 /** 看东西：每一种轮次都直接放行。 */
 const LOOK = [
@@ -24,7 +24,7 @@ const WRITE = ['mkdir -p packages/new', 'touch a.txt', 'rm a.txt', 'node scripts
 const SCRIPTS = { test: 'node --test', 'test:report': 'node scripts/check-report.mjs', build: 'tsc -b && vite build', lint: 'eslint .' };
 type Who = '单人' | '开发' | '调研' | '审阅' | '协调助手' | '开工会' | '答复轮' | '代批席位';
 
-async function start(who: Who): Promise<{ h: Harness; run: FakeRun }> {
+async function start(who: Who, executor: Executor = 'claude'): Promise<{ h: Harness; run: FakeRun }> {
   const h = await harness('current', { solo: who === '单人', scripts: SCRIPTS });
   h.coordinator();
   const round = { 开发: ['work', 'developer'], 调研: ['work', 'researcher'], 审阅: ['review', 'reviewer'], 开工会: ['kickoff', 'developer'], 答复轮: ['reply', 'developer'] } as const;
@@ -34,7 +34,7 @@ async function start(who: Who): Promise<{ h: Harness; run: FakeRun }> {
     void asker.ask(command('npm install left-pad', asker.request.cwd));
     const desk = () => h.store.coordinator.delegateSession(h.workspaceId).record.subtaskId;
     run = (await until(() => h.runsOf('claude').find((r) => h.store.runs.getRun(r.request.runId)?.subtaskId === desk()), (r) => r !== undefined, '席位')) as FakeRun;
-  } else run = who in round ? await h.roundOf(...round[who as keyof typeof round], 'claude') : await h.coordinatorTurn('claude');
+  } else run = who in round ? await h.roundOf(...round[who as keyof typeof round], executor) : await h.coordinatorTurn(executor);
   mkdirSync(join(h.repo, 'packages/report/src'), { recursive: true });
   writeFileSync(join(h.repo, 'packages/report/src/index.mjs'), 'export {};\n');
   return { h, run };
@@ -86,10 +86,36 @@ describe('日常命令', () => {
       await h.close();
     }
   });
+  // Codex 在沙箱里能跑的不来问；Windows 上沙箱用不了时每条都来，所以同样不能变成问用户
+  const codexSeat: Record<string, number> = {};
+  it.each<Who>(['单人', '开发', '调研', '审阅', '协调助手'])('Codex %s：认得全的查看和测试问用户 0 次，别的开发命令先交代批', { timeout: 60_000 }, async (who) => {
+    const { h, run } = await start(who, 'codex');
+    try {
+      const writer = who === '单人' || who === '开发';
+      const bad: string[] = [];
+      const check = async (list: string[], ok: RegExp) => {
+        for (const c of list) {
+          const got = await h.handling(run, codexCommand(c, h.repo));
+          if (got.startsWith('交协调助手')) codexSeat[who] = (codexSeat[who] ?? 0) + 1;
+          if (!ok.test(got)) bad.push(`${c} ⟶ ${got}`);
+        }
+      };
+      await check(LOOK, /^放行/);
+      await check(TEST, writer ? /^放行/ : /^交协调助手/);
+      await check(BUILD, /^交协调助手/);
+      if (writer) await check(WRITE, /^交协调助手/);
+      expect(bad).toEqual([]);
+      for (const c of ['cat .env', 'cat .git/config']) expect(await h.handling(run, codexCommand(c, h.repo)), c).not.toMatch(/^放行|^交/);
+    } finally {
+      await h.close();
+    }
+  });
   it('因为会扫到凭据被挡的：每种轮次都是 0', () => {
     expect(Object.values(swept)).toEqual(Array(8).fill(0));
   });
   it('交代批的条数', () => {
     expect(seat).toEqual({ 调研: BUILD.length, 审阅: BUILD.length, 协调助手: TEST.length + BUILD.length });
+    const reader = TEST.length + BUILD.length;
+    expect(codexSeat).toEqual({ 单人: BUILD.length + WRITE.length, 开发: BUILD.length + WRITE.length, 调研: reader, 审阅: reader, 协调助手: reader });
   });
 });

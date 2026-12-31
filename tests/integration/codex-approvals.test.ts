@@ -1,0 +1,140 @@
+// Codex 来问的都是要越过沙箱的（Windows 上沙箱用不了时每条都来）：宿主认得全的和 Claude 一样判，认不全的先交代批，
+// 留给用户的几类照旧问他。命令按 Codex 真的报上来的样子给：整个 shell 进程拼成一行。
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ProjectGrantPatch } from '@paldock/contracts';
+import { afterEach, describe, expect, it } from 'vitest';
+import { REQUEST_IS_DATA } from '../../packages/application/src/coordinator.js';
+import { codexCommand, command, harness, until, type Ask, type FakeRun, type Harness } from './approval-harness.js';
+
+let h: Harness;
+afterEach(() => h.close());
+type Who = '单人' | '开发' | '审阅' | '协调助手';
+const ALL: Who[] = ['单人', '开发', '审阅', '协调助手'];
+const WRITERS: Who[] = ['单人', '开发'];
+async function start(who: Who, source?: string): Promise<FakeRun> {
+  h = await harness('current', { solo: who === '单人', scripts: { test: 'node --test', build: 'tsc -b', release: 'npm publish' } });
+  h.coordinator();
+  return who === '审阅' ? h.roundOf('review', 'reviewer', 'codex') : who === '开发' ? h.roundOf('work', 'developer', 'codex') : h.coordinatorTurn('codex', undefined, source);
+}
+const ask = (run: FakeRun, script: string) => h.handling(run, codexCommand(script, run.request.cwd));
+const setGrant = (patch: ProjectGrantPatch) => h.store.grants.setProject(h.workspaceId, h.store.grants.project(h.workspaceId).version, patch);
+const seatRun = () => {
+  const desk = h.store.coordinator.delegateSession(h.workspaceId).record.subtaskId;
+  return until(() => h.runsOf('claude').find((r) => h.store.runs.getRun(r.request.runId)?.subtaskId === desk) ?? h.runsOf('codex').find((r) => h.store.runs.getRun(r.request.runId)?.subtaskId === desk), (r) => r !== undefined, '席位') as Promise<FakeRun>;
+};
+const waiting = (p: Promise<string>) => Promise.race([p, new Promise<string>((r) => setTimeout(() => r('还在等'), 60))]);
+const UNCLEAR = ['node -e "console.log(1)"', 'node scripts/check-report.mjs', 'python3 -c "print(1)"', 'for f in a b; do node $f; done', `node - <<'EOF'\nconsole.log(1)\nEOF`, `timeout 30 node -e "\nconsole.log(1)" < /dev/null & \ngit status --short; wait`];
+
+it.each(ALL)('%s：套不套 shell 外壳，判的都一样；PowerShell 也认', async (who) => {
+  const run = await start(who);
+  for (const c of ['git status --short', 'cat README.md | head -5', 'npm test', 'node -e "console.log(1)"', 'git push origin main', 'npm run release', 'cat /etc/hosts'])
+    expect(await ask(run, c), c).toBe(await h.handling(run, command(c, run.request.cwd)));
+  for (const c of ['Get-Content README.md', 'Get-ChildItem packages | Select-Object -First 3']) expect(await h.handling(run, codexCommand(c, run.request.cwd, 'powershell')), c).toMatch(/^放行/);
+  for (const c of ['Get-Content README.md; Remove-Item README.md', 'Get-ChildItem | % { $_.Delete() }']) expect(await h.handling(run, codexCommand(c, run.request.cwd, 'powershell')), c).not.toMatch(/^放行/);
+});
+
+it.each(ALL)('%s：内联脚本、脚本文件、认不全的先交代批；「我来批」、项目只读时问用户', async (who) => {
+  const run = await start(who);
+  for (const c of UNCLEAR) expect(await ask(run, c), c).toBe('交协调助手:launch_outside_sandbox');
+  setGrant({ approver: 'me' });
+  for (const c of UNCLEAR) expect(await ask(run, c), c).toMatch(/^问你/);
+  setGrant({ approver: 'coordinator', access: 'readonly' });
+  for (const c of [...UNCLEAR, 'npm test']) expect(await ask(run, c), c).toMatch(/^问你/);
+  expect(await ask(run, 'git status')).toMatch(/^放行/);
+});
+
+it.each(ALL)('%s：留给用户的几类，Codex 来问时照旧问他', async (who) => {
+  const run = await start(who);
+  writeFileSync(join(h.repo, '.env'), 'A=1\n');
+  const cwd = run.request.cwd;
+  const his = [
+    'git push origin main', 'npm publish', 'npm run release', 'gh pr create --title x', 'ssh host ls', 'curl -X POST https://example.com -d @a', 'cat .git/config', 'cat ~/.ssh/id_rsa', 'echo x > /etc/x', 'node -e "console.log(process.env)"',
+    'D:/tools/shot.exe --all', 'node -e "1"; D:/tools/shot.exe', 'npm test && ./dist/app.exe',
+  ];
+  for (const c of his) expect(await ask(run, c), c).toMatch(who === '审阅' || who === '协调助手' ? /^(?:问你|拒绝)/ : /^(?:问你|拒绝:deny:git_write)/);
+  expect(await ask(run, 'cat .env')).toBe('拒绝:deny:env_names');
+  expect(await ask(run, 'cat .env')).toMatch(/^问你/);
+  if (!WRITERS.includes(who)) for (const c of ['echo a > f', 'rm README.md', 'mkdir x', 'git commit -am x', 'sed -i s/a/b/ README.md']) expect(await ask(run, c), c).toMatch(/^(?:问你|拒绝)/);
+  // 除了命令还要别的：命令本身再普通也问他
+  for (const extra of ['git status', 'npm test', 'node -e "1"']) expect(await h.handling(run, { ...codexCommand(extra, cwd), beyondCommand: true }), extra).toMatch(/^问你/);
+  expect(await h.handling(run, { kind: 'command', summary: '（未提供命令）', command: '（未提供命令）', detail: '（未提供命令）', beyondCommand: true } as Ask)).toMatch(/^问你/);
+});
+
+it('联网设成「一律问我」：命令里看得出要联网的不借代批绕过去', async () => {
+  const run = await start('单人');
+  expect(await ask(run, `node -e "fetch('https://example.com')"`)).toMatch(/^交/);
+  setGrant({ network: 'off' });
+  expect(await ask(run, `node -e "fetch('https://example.com')"`)).toMatch(/^问你/);
+  expect(await ask(run, 'node -e "1"')).toMatch(/^交/);
+});
+
+it.each(['单人', '协调助手'] as const)('%s：不是用户本人说话开的那一轮，只有认得全的查看和测试放行或交代批', async (who) => {
+  const run = await start(who, 'Outside');
+  expect(await ask(run, 'git status')).toMatch(/^放行/);
+  expect(await ask(run, 'npm test')).toMatch(/^交/);
+  for (const c of [...UNCLEAR, 'npm run build', 'npm install a', 'curl https://example.com']) expect(await ask(run, c), c).toMatch(/^问你/);
+});
+
+it('用户批过「本任务内同范围」的：只管同一条命令、同一个程序，别的命令不借它放行', async () => {
+  const run = await start('开发');
+  const cwd = run.request.cwd;
+  const taskId = h.store.tasks.getSubtask(h.store.runs.getRun(run.request.runId)!.subtaskId)!.taskId;
+  const remember = () => {
+    const { id, fingerprint } = h.lastApproval();
+    h.store.grants.addException(taskId, { op: 'launch_outside_sandbox', fingerprint: fingerprint!, label: 'x', approvalId: id, decidedBy: 'you' });
+  };
+  mkdirSync(join(h.repo, 'dist'));
+  writeFileSync(join(h.repo, 'dist/app.exe'), '1');
+  const exe = "& 'dist/app.exe' --selftest";
+  expect(await h.handling(run, codexCommand(exe, cwd, 'powershell'))).toBe('问你:launch_outside_sandbox');
+  remember();
+  expect(await h.handling(run, codexCommand(`${exe} --again`, cwd, 'powershell'))).toMatch(/^放行/);
+  for (const c of [`node x.mjs; ${exe}`, 'node x.mjs dist/app.exe', "& 'dist/other.exe'"]) expect(await h.handling(run, codexCommand(c, cwd, 'powershell')), c).not.toMatch(/^放行/);
+  writeFileSync(join(h.repo, 'dist/app.exe'), '2');
+  expect(await h.handling(run, codexCommand(exe, cwd, 'powershell'))).toMatch(/^问你/);
+});
+
+describe.skipIf(process.platform === 'win32')('写着项目里、其实在外面的', () => {
+  it.each(ALL)('%s：不放行', async (who) => {
+    const run = await start(who);
+    mkdirSync(join(h.repo, 'out'));
+    symlinkSync('/etc/hosts', join(h.repo, 'out/n.txt'));
+    for (const c of ['cat out/n.txt', 'cat out/*', 'cd out && head -2 *', 'npm test < out/n.txt']) expect(await ask(run, c), c).not.toMatch(/^放行/);
+  });
+});
+
+describe('端到端', () => {
+  it.each(ALL)('%s：代批允许以后，挂着的那一轮继续；只允许这一次', async (who) => {
+    const run = await start(who);
+    const text = 'node scripts/check-report.mjs';
+    const answer = run.ask(codexCommand(text, run.request.cwd));
+    const seat = await seatRun();
+    const approval = h.lastApproval();
+    expect(approval.routed_to).toBe('coordinator');
+    expect(await waiting(answer)).toBe('还在等');
+    expect(seat.request.prompt).toContain(`/bin/bash -lc '${text}'`);
+    expect(seat.request.prompt).toContain(REQUEST_IS_DATA);
+    expect(seat.request.prompt).not.toContain('scope 填 task');
+    expect(h.coordinator().decideApproval(seat.request.runId, approval.id, 'allow', '只读数据核对', 'task')).toMatchObject({ status: 'approved', next: '已允许这一次' });
+    expect(await answer).toBe('allow_once');
+    expect(await ask(run, 'git status')).toMatch(/^放行/);
+    expect(await ask(run, text)).toMatch(/^交/);
+  });
+
+  it('代批拿不准：转给用户，他批了那一轮继续；等的时候脚本变了，代批的允许不算数', async () => {
+    const run = await start('开发');
+    const text = 'node scripts/check-report.mjs';
+    const answer = run.ask(codexCommand(text, run.request.cwd));
+    const seat = await seatRun();
+    writeFileSync(join(h.repo, 'scripts/check-report.mjs'), 'process.exit(1)\n');
+    const { id } = h.lastApproval();
+    h.coordinator().decideApproval(seat.request.runId, id, 'allow', '可以');
+    expect(h.lastApproval().routed_to).toBeNull();
+    expect(await waiting(answer)).toBe('还在等');
+    const record = h.store.runs.getApproval(id)!;
+    const change = h.store.runs.decideApproval(id, record.version, 'approved', 'desktop');
+    h.supervisor.forwardDecision(change.record, 'allow_once');
+    expect(await answer).toBe('allow_once');
+  });
+});

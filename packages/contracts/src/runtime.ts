@@ -103,6 +103,8 @@ export interface RuntimeApprovalRequest {
   /** 文件改动涉及的路径（file_change），供策略引擎判断是否在 worktree 内。 */
   paths?: string[];
   command?: string;
+  /** 除了运行这条命令还要别的（额外权限、给正在跑的程序输入、只问联网没给命令）：只看命令判断不了，一律由用户决定。 */
+  beyondCommand?: true;
   /** 命令由哪种 shell 解释。执行器说得清才给；没有就按最严的读法判。 */
   shell?: 'powershell' | 'posix';
   /** 执行器给出的理由，仅供展示，不参与风险判定。 */

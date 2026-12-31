@@ -65,6 +65,9 @@ export function windowResetsAt({ primary, secondary }: CodexRateLimits, message:
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 interface CommandParams {
+  kind?: string | null;
+  networkApprovalContext?: unknown;
+  additionalPermissions?: unknown;
   command?: string | null;
   cwd?: string | null;
   reason?: string | null;
@@ -145,6 +148,7 @@ export function toApprovalRequest(
         summary: clip(command, 200),
         detail: clip(command, 4000),
         command,
+        ...(!p.command || (p.kind && p.kind !== 'command') || p.networkApprovalContext || p.additionalPermissions ? { beyondCommand: true as const } : {}),
         ...optional('cwd', p.cwd),
         ...optional('reason', p.reason),
       };

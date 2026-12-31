@@ -27,6 +27,8 @@ describe.each(['current', 'worktree'] as const)('只读项目·%s', (mode) => {
         // Codex 沙箱里的改动不来问宿主：只能靠只读沙箱挡
         expect(run.request.readOnly).toBe(true);
         for (const ask of [edit(cwd), ...WRITES.map((c) => command(c, cwd))]) expect(await h.handling(run, ask), ask.summary).toMatch(/^(?:问你|拒绝)/);
+        if (executor === 'codex') expect(await h.handling(run, command('git status --short', cwd))).toMatch(/^放行/);
+        if (executor === 'codex') expect(await h.handling(run, command('npm test', cwd))).toMatch(/^问你/);
         if (executor === 'claude' && name !== '协调助手') {
           expect(await h.handling(run, command('git status --short', cwd))).toMatch(/^放行/);
           expect(await h.handling(run, command('npm test', cwd))).toMatch(/^放行/);

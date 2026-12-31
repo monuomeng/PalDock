@@ -454,6 +454,13 @@ describe('协议映射', () => {
     expect(request).toMatchObject({ kind: 'file_change', paths: ['C:/'], summary: '修改 1 个文件' });
   });
 
+  it('命令审批：除了这条命令还要别的（联网、额外权限、给正在跑的程序输入、没给命令）时标出来', () => {
+    const of = (p: object) => toApprovalRequest('item/commandExecution/requestApproval', { itemId: 'x', cwd: 'C:/p', ...p }, '7', new Map());
+    const command = `/bin/bash -lc 'git status'`;
+    for (const plain of [{ command }, { command, kind: 'command', networkApprovalContext: null, additionalPermissions: null }]) expect(of(plain)).not.toHaveProperty('beyondCommand');
+    for (const more of [{ command, kind: 'writeStdin' }, { command, additionalPermissions: { network: { enabled: true } } }, { command: null, networkApprovalContext: { host: 'example.com' } }, {}]) expect(of(more)).toMatchObject({ kind: 'command', beyondCommand: true });
+  });
+
   it('审批决定映射到协议值', () => {
     expect(approvalResponse('command', 'allow_once')).toEqual({ decision: 'accept' });
     expect(approvalResponse('file_change', 'deny')).toEqual({ decision: 'decline' });
