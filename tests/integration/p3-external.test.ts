@@ -1011,6 +1011,27 @@ describe('P3 外部消息进主会话', () => {
     await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '新按钮确认');
   });
 
+  it('排定了自动确认的计划，PalDock 正常退出再打开（0.6.0-p6.2）：手机上那张「马上开始」也换回「待确认」；旧按钮不算，点新卡片的「确认」才开工', async () => {
+    leaveDesk();
+    adapter.say('wang', '开始吧');
+    const run = await coordRun(1);
+    const { planId } = await run.call('propose_plan', { title: '改登录页', goal: 'g', nodes: [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }] }) as { planId: string };
+    const old = await sentTitled(/^计划马上开始 · 改登录页/);
+    run.succeed('计划已提');
+    await idle();
+    const from = { sent: adapter.sent.length, edits: adapter.edits.length };
+    plans.stop();
+    plans.start(true);
+    const now = (await until(() => adapter.edits.slice(from.edits).find((e) => e.ref === old.ref), (e) => e !== undefined, '换回待确认'))!.card;
+    expect(now.title).toMatch(/^计划待确认 · 改登录页/);
+    expect(now.lines.join('')).not.toContain('自动开始');
+    expect(now.buttons.map((b) => b.label)).toEqual(['确认', '退回']);
+    expect(adapter.sent).toHaveLength(from.sent);
+    expect(store.plans.getPlan(planId)).toMatchObject({ status: 'proposed', autoConfirmAt: null });
+    adapter.click('wang', now.buttons.find((b) => b.label === '确认')!.token);
+    await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '新按钮确认');
+  });
+
   it('AU-00：开工预检在飞书上——问题和选项在同一张计划卡片上，不另发编号说明；点「重新检查」原卡片换上新结果；点「照常开工」确认并记下来自飞书', async () => {
     leaveDesk();
     mkdirSync(join(repo, 'tools'), { recursive: true });

@@ -263,6 +263,42 @@ describe('正常退出再打开', () => {
     await until(() => started().join() === '协调助手,干活:续', '两样都接着');
   });
 
+  /** 三份简单计划：过了点的、没到点的、开工预检查到一半的。 */
+  const simplePlans = () => edit((s) => {
+    const { version, autoPolicy } = s.tasks.getWorkspace(ids.workspace)!;
+    s.tasks.setAutoPolicy(ids.workspace, version, { ...autoPolicy, autoConfirmSimplePlans: true });
+    return ['过了点的', '没到点的', '查到一半的'].map((title, i) => {
+      const p = s.plans.propose({ workspaceId: ids.workspace, title, goal: '做完', proposedByRunId: ids.round, nodes: [{ key: 'a', role: 'developer', title, goal: `做${title}`, paths: [], dependsOn: [] }] }).record;
+      s.plans.setPreflight(p.id, i === 2 ? 'pending' : 'clear', []);
+      if (i < 2) s.plans.setAutoConfirm(p.id, s.plans.getPlan(p.id)!.version, new Date(Date.now() + (i === 0 ? -60_000 : 1_000)).toISOString());
+      return p.id;
+    });
+  });
+
+  it('排着的自动确认：过没过点都改回等他确认，查到一半的预检查完也不排；都写进那句提醒', async () => {
+    await quit();
+    const plans = await simplePlans();
+    await start();
+    await recovered();
+    await until(() => plans.every((id) => store().plans.preflight(id)!.status !== 'pending'), '预检查完');
+    // 没到点的那份原来 1 秒后开始
+    await new Promise((r) => setTimeout(r, 1_200));
+    expect(plans.map((id) => store().plans.getPlan(id))).toEqual(plans.map(() => expect.objectContaining({ status: 'proposed', autoConfirmAt: null })));
+    expect(started()).toEqual([]);
+    for (const title of ['过了点的', '没到点的', '查到一半的']) expect(told()[0]).toContain(`- 计划「${title}」：本来会自动开始，现在等你确认`);
+    expect(popups[0]).toMatchObject({ title: '上次退出时停下了 5 件事' });
+  });
+
+  it('崩溃后重启，排着的自动确认照旧：过了点的马上开始，查到一半的查完照常排上', async () => {
+    await quit();
+    const [due, , checking] = await simplePlans();
+    await edit((s) => s.db.run(`UPDATE audit_log SET action = 'app.opened' WHERE action = 'app.quit'`));
+    await start();
+    await until(() => store().plans.getPlan(due!)!.status === 'confirmed', '过了点的自动确认');
+    await until(() => store().plans.getPlan(checking!)!.autoConfirmAt !== null, '查完排上');
+    expect(told()).toEqual([]);
+  });
+
   it('崩溃后重启照旧：都自己接着，不说「上次退出」', async () => {
     // 正常退出过、又打开、跑着的时候没了：上一次的退出记号不能算到这次头上
     await quit();

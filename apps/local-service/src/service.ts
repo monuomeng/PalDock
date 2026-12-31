@@ -648,9 +648,10 @@ export class LocalService {
       // 上次是正常退出：停下的都等他点，不自己接着花额度（0.6.0-p6.2）。有一点对不上的（锁没放、还有没收尾的、换过数据）按崩溃走
       const quitAt = takeQuit(store);
       const quiet = quitAt !== undefined && !lock.leftover && !restored && interruptedRuns === 0 && recoveryReport.blockedSubtasks.length === 0;
+      let held: Promise<string[]> | undefined;
       void recovery
         .recover(recoveryReport, quiet)
-        .then(() => quiet && service.tellStopped(quitAt))
+        .then(async () => quiet && service.tellStopped(quitAt, (await held) ?? []))
         .catch((error) => log(`recovery failed: ${(error as Error).message}`))
         .finally(() => (service.recovering = false));
       void service.mentions.recoverSending().catch((error) => log(`mention recovery failed: ${(error as Error).message}`));
@@ -666,8 +667,8 @@ export class LocalService {
       const memoryTick = () => void service.memory.tick().catch((error) => log(`memory tick failed: ${(error as Error).message}`));
       memoryTick();
       setInterval(memoryTick, 60 * 60 * 1000).unref();
-      // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）
-      plans.start();
+      // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）；上次是正常退出的改回等他确认
+      held = plans.start(quiet).catch((error) => (log(`plan recovery failed: ${(error as Error).message}`), []));
       if (guard) setInterval(() => guard.track(), GUARD_TRACK_MS).unref();
       service.hosted.start();
       service.outputs.recover();
@@ -864,8 +865,8 @@ export class LocalService {
   }
 
   /** 正常退出后重开，提醒一次还停着哪几件：相关的对话里各写一条，他在电脑前时弹一句；都只在电脑上，不往手机发。 */
-  private tellStopped(since: Date): void {
-    const items = stoppedAtQuit(this.store, since, { sessionOfTask: (id) => this.coordinator.sessionOfTask(id), heldMessages: this.coordinator.heldMessages(), plans: [] });
+  private tellStopped(since: Date, plans: readonly string[]): void {
+    const items = stoppedAtQuit(this.store, since, { sessionOfTask: (id) => this.coordinator.sessionOfTask(id), heldMessages: this.coordinator.heldMessages(), plans });
     if (items.length === 0) return;
     for (const sessionId of new Set(items.map((i) => i.sessionId))) {
       if (!sessionId || !this.store.coordinator.getMainSession(sessionId)) continue;

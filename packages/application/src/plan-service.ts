@@ -34,6 +34,9 @@ export type PreflightAction = 'recheck' | 'ignore' | 'shared';
 /** 预检有问题时可以怎么选（卡片按钮和文字回复同一套说法）。 */
 export const PREFLIGHT_CHOICES = '可以：提交后「重新检查」；不需要这些文件就「照常开工」；让这个任务「改用共享当前分支」（助手会直接在你的项目目录里改文件）；或者「放弃」这个计划。';
 
+/** 正常退出后重开，取消自动确认时记的。 */
+const QUIT_HELD = '上次退出 PalDock 时还没自动开始，重开后改回等你确认';
+
 /** 预检还卡着开工：查完有问题、你还没选。 */
 const blocking = (preflight: PlanPreflightRecord | undefined) => preflight?.status === 'pending' || (preflight?.status === 'issues' && !preflight.choice);
 
@@ -50,11 +53,32 @@ export class PlanService {
     this.now = deps.now ?? Date.now;
   }
 
-  /** 服务启动：重启前排定、还没到点（或已过点）的自动确认重新排上。 */
-  start(): void {
-    for (const plan of this.deps.store.plans.pendingAutoConfirms()) this.arm(plan.id, Date.parse(plan.autoConfirmAt!));
-    // 上次查到一半服务就停了的开工预检：重新查（查完照常排自动确认、发卡片）
-    for (const plan of this.deps.store.plans.pendingPreflights()) void this.runPreflight(plan);
+  /**
+   * 服务启动：重启前排定、还没到点（或已过点）的自动确认重新排上；上次查到一半服务就停了的开工预检重新查（查完照常排自动确认、发卡片）。
+   *
+   * 上次是正常退出的（quiet，0.6.0-p6.2）：不分过没过点，一律改回等你确认；预检照样查完，查完也不排。返回本来会自动开始、
+   * 现在等你确认的那些。
+   */
+  async start(quiet = false): Promise<string[]> {
+    const { plans } = this.deps.store;
+    const scheduled = plans.pendingAutoConfirms();
+    for (const plan of scheduled) quiet ? this.cancelAuto(plan, QUIT_HELD) : this.arm(plan.id, Date.parse(plan.autoConfirmAt!));
+    const checked = await Promise.all(plans.pendingPreflights().map(async (plan) => ((await this.runPreflight(plan, quiet)).held ? [plan.id] : [])));
+    return quiet ? [...scheduled.map((p) => p.id), ...checked.flat()] : [];
+  }
+
+  /** 取消排定的自动确认，计划回到等你确认，记一条自动处理决定。 */
+  private cancelAuto(plan: PlanRecord, reason: string, expectedVersion = plan.version): void {
+    const { store } = this.deps;
+    clearTimeout(this.timers.get(plan.id));
+    this.timers.delete(plan.id);
+    const { workspaceId } = store.tasks.getTask(plan.taskId)!;
+    this.deps.publish(
+      store.transaction(() => [
+        ...store.plans.setAutoConfirm(plan.id, expectedVersion, null).events,
+        ...store.autoDecisions.record({ workspaceId, taskId: plan.taskId, planId: plan.id, subtaskId: null, kind: 'plan_auto_withdrawn', reason }).events,
+      ]),
+    );
   }
 
   stop(): void {
@@ -116,22 +140,25 @@ export class PlanService {
     });
     this.deps.publish([...events, ...store.plans.setPreflight(record.id, 'pending', []).events]);
     // 校验和写入是同步的（不对时当场抛错），预检要跑 git，异步
-    return this.runPreflight(record).then((preflight) => ({ plan: store.plans.getPlan(record.id) ?? record, preflight }));
+    return this.runPreflight(record).then(({ preflight }) => ({ plan: store.plans.getPlan(record.id) ?? record, preflight }));
   }
 
   /**
    * 查一次并记下结果。没问题时先排自动确认、再发预检事件：渠道收到事件就发卡片，卡片上要写对「马上开始」还是「待确认」。
+   * hold：查完也不排自动确认（正常退出后重开）；held 说这个计划本来会排上。
    */
-  private async runPreflight(plan: PlanRecord): Promise<PlanPreflightRecord> {
+  private async runPreflight(plan: PlanRecord, hold = false): Promise<{ preflight: PlanPreflightRecord; held: boolean }> {
     // 查的过程出错也要落一个结果，不能让计划一直停在「查着」：记 skipped，不拦开工
     const { status, issues } = await checkPlan(this.deps.store, plan, this.deps.log).catch((error: Error) => {
       this.deps.log?.(`preflight ${plan.id} failed: ${error.message}`);
       return { status: 'skipped' as const, issues: [] };
     });
     const { record, events } = this.deps.store.plans.setPreflight(plan.id, status, issues);
-    if (status !== 'issues') this.maybeScheduleAutoConfirm(this.deps.store.plans.getPlan(plan.id) ?? plan);
+    const now = this.deps.store.plans.getPlan(plan.id) ?? plan;
+    const held = hold && this.eligible(now);
+    if (status !== 'issues' && !hold) this.maybeScheduleAutoConfirm(now);
     this.deps.publish(events);
-    return record;
+    return { preflight: record, held };
   }
 
   /**
@@ -145,7 +172,7 @@ export class PlanService {
     if (!plan || !preflight) throw new CodedError('not_found', '计划不存在或没有开工预检');
     if (plan.version !== expectedVersion || plan.status !== 'proposed') throw new CodedError('conflict', '计划已被修改或已处理，请刷新');
     if (preflight.status !== 'issues' || preflight.choice) throw new CodedError('conflict', '开工预检没有要你选的了');
-    if (action === 'recheck') return this.runPreflight(plan);
+    if (action === 'recheck') return (await this.runPreflight(plan)).preflight;
     await this.confirm(planId, expectedVersion, note, via, action);
     return store.plans.preflight(planId)!;
   }
@@ -223,15 +250,7 @@ export class PlanService {
     const plan = store.plans.getPlan(planId);
     if (!plan) throw new CodedError('not_found', '计划不存在');
     if (plan.status !== 'proposed' || !plan.autoConfirmAt) throw new CodedError('conflict', '计划已经确认或没有排定自动确认，不能撤回');
-    clearTimeout(this.timers.get(planId));
-    this.timers.delete(planId);
-    const task = store.tasks.getTask(plan.taskId)!;
-    this.deps.publish(
-      store.transaction(() => [
-        ...store.plans.setAutoConfirm(planId, expectedVersion, null).events,
-        ...store.autoDecisions.record({ workspaceId: task.workspaceId, taskId: task.id, planId, subtaskId: null, kind: 'plan_auto_withdrawn', reason: '你撤回了自动确认，计划留在待确认' }).events,
-      ]),
-    );
+    this.cancelAuto(plan, '你撤回了自动确认，计划留在待确认', expectedVersion);
   }
 
   /**
@@ -292,7 +311,7 @@ export class PlanService {
       }
       return preflight;
     }
-    preflight = await this.runPreflight(plan);
+    ({ preflight } = await this.runPreflight(plan));
     if (preflight.status !== 'issues') return preflight;
     throw new CodedError('conflict', [...preflightLines(preflight.issues), PREFLIGHT_CHOICES].join('\n'));
   }

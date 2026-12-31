@@ -110,6 +110,8 @@ export class ChannelNotifier {
       else if (event.type === 'message.created' && (event.payload.role === 'assistant' || event.payload.role === 'system')) this.onAssistantMessage(event.payload.sessionId, Number(event.aggregateId));
       else if (event.type === 'plan.status_changed') this.onPlanDecided(event.aggregateId);
       else if (event.type === 'plan.edited' || (event.type === 'plan.preflight_changed' && event.payload.status !== 'pending')) this.onPlanChanged(event.aggregateId);
+      // 不再自动开始了：卡片回到等你确认的样子（随改计划一起取消的，上面已经换过）
+      else if (event.type === 'plan.auto_confirm_changed' && event.payload.at === null && !events.some((e) => e.type === 'plan.edited' && e.aggregateId === event.aggregateId)) this.onPlanChanged(event.aggregateId);
       else if (event.type === 'question.created') this.onQuestionCreated(event.aggregateId);
       else if (event.type === 'question.closed') this.onQuestionClosed(event.aggregateId);
       else if (event.type === 'notice.created') this.onNoticeCreated(Number(event.payload.noticeId));
