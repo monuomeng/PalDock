@@ -756,15 +756,17 @@ describe('交接之后的影响范围（独立审查第 2 条）', () => {
     expect(autoConfirmOf(plan.planId).status).toBe('proposed');
   });
 
-  it('2 他说过话以后的事件轮提计划照旧自动确认；他说话之前提的那份仍不自动确认', async () => {
+  it('2 他说过话以后，他说话的那一轮提的照旧自动确认，事件轮提的等他确认；他说话之前提的那份仍不自动确认', async () => {
     const { sessionId, hits } = await ready();
     await end(await handOver(hits[0]!.id), sessionId);
     const early = await eventRound(sessionId);
     const before = (await early.call('propose_plan', simplePlan)) as { planId: string };
     await end(early, sessionId);
-    await end(await say(sessionId, '现在进度怎么样'), sessionId);
+    const said = await say(sessionId, '现在进度怎么样');
+    expect(((await said.call('propose_plan', { ...simplePlan, title: '另一份' })) as { autoConfirmAt?: string }).autoConfirmAt).toEqual(expect.any(String));
+    await end(said, sessionId);
     const late = await eventRound(sessionId);
-    expect(((await late.call('propose_plan', { ...simplePlan, title: '另一份' })) as { autoConfirmAt?: string }).autoConfirmAt).toEqual(expect.any(String));
+    expect(((await late.call('propose_plan', { ...simplePlan, title: '第三份' })) as { autoConfirmAt?: string }).autoConfirmAt).toBeUndefined();
     await end(late, sessionId);
     db().run(`UPDATE plans SET auto_confirm_at = ? WHERE id = ?`, new Date(Date.now() - 60_000).toISOString(), before.planId);
     await restart();

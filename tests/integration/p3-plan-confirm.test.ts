@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { answerOrder } from '../../packages/application/src/answer-order.js';
 import { expectSendableEvents } from './sendable-events.js';
 import { reportGoalMet } from './fake-handoff.js';
+import { userRound } from './user-round.js';
 
 interface FakeRun {
   runtime: string;
@@ -129,6 +130,7 @@ async function setup() {
   workspaceId = store.tasks.ensureWorkspace('repo', repo).id;
   const coord = store.tasks.createTask({ workspaceId, title: 'c', goal: 'g', role: 'coordinator', checkCommand: null, checkConfirmed: false, idempotencyKey: 'c' }).record;
   proposerRunId = store.runs.createRun({ subtaskId: coord.subtask.id, sessionId: coord.session.id, runtime: 'claude' }).record.id;
+  userRound(store, proposerRunId);
 }
 
 afterEach(async () => {
@@ -414,6 +416,75 @@ describe('P3 计划确认与自动处理记录', () => {
       await new Promise((r) => setTimeout(r, 100));
       expect(store.plans.getPlan(plan.id)).toMatchObject({ status: 'proposed', autoConfirmAt: null });
       expect(decisions()).toEqual([]);
+    });
+
+    describe('只认他本人在桌面上或单聊里说的话开的那一轮', () => {
+      type Say = { source?: string; channel?: 'feishu' };
+      const OWN: Say = {};
+      const CLIENT: Say = { source: 'Outside' };
+      /** 提计划那一轮换成由这几句话开的；这个对话接着单聊、群，或者都没接。 */
+      const openedBy = (says: Say[], kind?: 'dm' | 'group') => {
+        const sessionId = store.runs.getRun(proposerRunId)!.sessionId!;
+        store.db.run(`DELETE FROM wakes WHERE run_id = ?`, proposerRunId);
+        if (kind) store.channels.setMainSession(store.channels.upsertConversation({ provider: 'feishu', account: 'app', tenant: '', chatId: 'c1', threadKey: '', kind }, null, '会话').id, sessionId);
+        for (const say of says) userRound(store, proposerRunId, say);
+      };
+
+      it.each<[string, Say[], ('dm' | 'group')?]>([
+        ['桌面上说的', [OWN]],
+        ['单聊里说的', [{ channel: 'feishu' }], 'dm'],
+        ['桌面和单聊各说一句', [OWN, { channel: 'feishu' }], 'dm'],
+      ])('%s：照常排', async (_who, says, kind) => {
+        await setup();
+        openedBy(says, kind);
+        quick(60_000);
+        expect((await propose([{ key: 'a' }])).autoConfirmAt).not.toBeNull();
+      });
+
+      it.each<[string, Say[], ('dm' | 'group')?]>([
+        ['外部客户端说的', [CLIENT]],
+        ['群里说的', [{ channel: 'feishu' }], 'group'],
+        ['先是他的话，又并进外部客户端的', [OWN, CLIENT]],
+        ['先是外部客户端的，又并进他的话', [CLIENT, OWN]],
+        ['他在桌面上说的，又并进群里的', [OWN, { channel: 'feishu' }], 'group'],
+        ['找不到是哪句话', []],
+      ])('%s：不排，等他确认；重启、重新检查以后也不排', async (_who, says, kind) => {
+        await setup();
+        openedBy(says, kind);
+        quick(0);
+        const plan = await propose([{ key: 'a' }]);
+        expect(plan.autoConfirmAt).toBeNull();
+        quick(0).start();
+        store.plans.setPreflight(plan.id, 'issues', []);
+        await plans.resolvePreflight(plan.id, version(plan.id), 'recheck');
+        expect(store.plans.preflight(plan.id)!.status).toBe('clear');
+        await new Promise((r) => setTimeout(r, 100));
+        expect(store.plans.getPlan(plan.id)).toMatchObject({ status: 'proposed', autoConfirmAt: null });
+        expect(decisions()).toEqual([]);
+        // 他点确认照常开工
+        await plans.confirm(plan.id, version(plan.id));
+        await started('a');
+      });
+
+      it('任务事件叫醒的那一轮：不排', async () => {
+        await setup();
+        openedBy([OWN]);
+        const wake = store.coordinator.addWake({ sessionId: store.runs.getRun(proposerRunId)!.sessionId!, trigger: 'task_event', dedupeKey: 'evt:1:task:x', summary: '任务事件：做完了' })!.record;
+        store.coordinator.setWake(wake.id, 'done', { runId: proposerRunId });
+        quick(0);
+        expect((await propose([{ key: 'a' }])).autoConfirmAt).toBeNull();
+      });
+
+      it('以前排好、还没到点的：到点、重启后都不确认，取消排定', async () => {
+        await setup();
+        quick(60_000);
+        const plan = await propose([{ key: 'a' }]);
+        expect(plan.autoConfirmAt).not.toBeNull();
+        openedBy([CLIENT]);
+        quick(60_000, () => Date.now() + 120_000).start();
+        await until(() => store.plans.getPlan(plan.id)!.autoConfirmAt, (at) => at === null, '取消排定');
+        expect(store.plans.getPlan(plan.id)!.status).toBe('proposed');
+      });
     });
 
     it('升级前就改过、还排着的：到点不确认，取消排定', async () => {

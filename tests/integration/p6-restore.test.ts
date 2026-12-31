@@ -19,6 +19,7 @@ import { RestoreGuard } from '../../apps/local-service/src/restore-guard.js';
 import { beforeRestore } from '../../packages/application/src/restore-cutoff.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
+import { userRound } from './user-round.js';
 
 const HOUR = 60 * 60 * 1000;
 
@@ -191,6 +192,7 @@ async function seed(): Promise<Seeded> {
     const session = s.coordinator.createMainSession(ws.id, '主对话').record;
     const round = s.runs.createRun({ subtaskId: session.subtaskId, sessionId: session.sessionId, runtime: 'claude' }).record;
     s.runs.transitionRun(round.id, round.version, 'failed', '测试');
+    userRound(s, round.id);
     const node = (key: string, dependsOn: string[] = []) => ({ key, role: 'developer', title: key, goal: `做 ${key}`, paths: [], dependsOn });
 
     const plan = s.plans.propose({ workspaceId: ws.id, title: '大活', goal: '做完', proposedByRunId: round.id, nodes: [node('running'), node('queued'), node('done'), node('ready', ['done']), node('later', ['running']), node('review'), node('gate'), node('merge')] }).record;

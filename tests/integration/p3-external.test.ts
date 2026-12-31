@@ -992,6 +992,25 @@ describe('P3 外部消息进主会话', () => {
     await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '新按钮确认');
   });
 
+  it('群里 @ 它提的简单计划：不自动开始，卡片等他确认；单聊里说的照常排', async () => {
+    leaveDesk();
+    adapter.groupSay('wang', '/sessions');
+    const [group] = await until(() => channels.listGroups(), (g) => g.length === 1, '群会话');
+    store.channels.setConversation(group!.id, group!.version, { groupAllowed: true, defaultWorkspaceId: workspaceId });
+    const nodes = [{ key: 'a', role: 'developer', title: '写 a', goal: '写 a' }];
+    adapter.groupSay('wang', '改一下登录页');
+    const inGroup = await coordRun(1);
+    const first = await inGroup.call('propose_plan', { title: '群里说的', goal: 'g', nodes }) as { planId: string };
+    expect(store.plans.getPlan(first.planId)).toMatchObject({ status: 'proposed', autoConfirmAt: null });
+    inGroup.succeed('计划已提');
+    adapter.say('wang', '改一下首页');
+    const inDm = await coordRun(2);
+    const second = await inDm.call('propose_plan', { title: '单聊说的', goal: 'g', nodes }) as { planId: string };
+    expect(store.plans.getPlan(second.planId)!.autoConfirmAt).not.toBeNull();
+    inDm.succeed('计划已提');
+    await idle();
+  });
+
   it('排定了自动确认的计划在电脑上改过：手机上那张「马上开始」换成「待确认」，不再写几点自动开始；点新卡片的「确认」才开工', async () => {
     leaveDesk();
     adapter.say('wang', '开始吧');

@@ -1,6 +1,6 @@
 import { CodedError, type McpToolArgs, type PersistentEvent, type PlanNodeEdit, type PlanPreflightRecord, type PlanRecord, type PreflightChoice, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { isSimplePlan, OLD_REVIEWER_PLAN, P3_DEFAULTS, preflightLines, validatePlan } from '@paldock/domain';
-import { handOverHoldsPlan } from './handover.js';
+import { handOverHoldsPlan, startedByUser } from './handover.js';
 import { checkPlan } from './preflight.js';
 import { canShareTask, modeOf, worksInProject, type TaskModeSource } from './project-policy.js';
 import type { IntegrationService } from './integration.js';
@@ -199,6 +199,8 @@ export class PlanService {
     if (!task || !workspace) return false;
     // 「交给助手看看」那一轮提的（审 0490f63 K1）、交接之后他还没说过话时提的（独立审查第 2 条）：永远要他确认，到点、重启后都按这里判
     if (handOverHoldsPlan(store, plan)) return false;
+    // 只认他本人在桌面上或单聊里说的话开的那一轮提的，别的都等他确认
+    if (!startedByUser(store, plan.proposedByRunId)) return false;
     // 从备份恢复之前提的（P6-02）：不自动开始
     if (beforeRestore(store, plan.createdAt)) return false;
     // 提出以后你改过的：到点、重新检查、重启后都不自动开始，等你确认改过的这一版

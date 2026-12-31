@@ -13,6 +13,7 @@ import { createIpcPath, createToken, IpcClient } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
+import { userRound } from './user-round.js';
 
 class FakeRuntime implements RuntimeAdapter {
   readonly name = 'claude';
@@ -113,6 +114,7 @@ async function seed(): Promise<void> {
     const main = s.coordinator.createMainSession(fresh.id, '主对话').record;
     const round = s.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record;
     s.runs.transitionRun(round.id, round.version, 'failed', '测试');
+    userRound(s, round.id);
     const a = plan(s, fresh.id, round.id, '写登录页');
     const b = plan(s, fresh.id, round.id, '写导出');
     for (const id of [a.steps[0]!, b.steps[0]!]) {

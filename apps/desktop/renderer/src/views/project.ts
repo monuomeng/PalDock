@@ -474,7 +474,7 @@ function choiceRow<T extends string>(workspaceId: string, c: Choice<T>, act: Act
 
 const WORKSPACE_MODE = { current: '当前工作区：助手直接改这个目录，提交和推送由你指挥', worktree: '独立工作目录：每个任务一份，只有已提交的内容，做完合进集成分支' } as const;
 const TEAM_MODE = { team: '团队：协调助手拆计划、派给各个助手', solo: '单人：一个助手全权接管，不拆计划' } as const;
-const AUTO_OPTION = { on: '开：只有 1 步、不带检查命令的新计划，提出 30 秒后自动确认（期间可以在对话里撤回）', off: '关：每个计划都等你确认' } as const;
+const AUTO_OPTION = { on: '开：你在电脑上或手机单聊里说的事，只有 1 步、不带检查命令的新计划，提出 30 秒后自动确认（期间可以在对话里撤回）', off: '关：每个计划都等你确认' } as const;
 const SOLO_REVIEW = { on: '要：改完让审阅助手看一遍，结论作为一条消息出现在对话里', off: '不要' } as const;
 
 /**

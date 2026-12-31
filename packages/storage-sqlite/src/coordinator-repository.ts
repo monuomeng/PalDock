@@ -123,6 +123,7 @@ const SQL = {
        AND (?3 IS NULL OR substr(summary, 1, length(?3)) <> ?3)`,
   doneWakes: `SELECT count(*) AS n FROM wakes WHERE session_id = ? AND status = 'done'`,
   // wakes_by_run
+  wakesOfRun: `SELECT ${COLUMNS.wake()} FROM wakes WHERE run_id = ? ORDER BY id`,
   eventWakeKeysOfRun: `SELECT dedupe_key AS key FROM wakes WHERE run_id = ? AND trigger = 'task_event'`,
   listWakes: `SELECT ${COLUMNS.wake()} FROM wakes WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
   // 正在处理的那次说的是已经叫停的任务：不再重开一轮（叫停不能撤回，P4-21）；没跑完的唤醒只有几条
@@ -358,6 +359,10 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   dropTaskWakes(taskId: string, note: string): PersistentEvent[] {
     return this.db.all<WakeRecord>(SQL.dropTaskWakes, taskId, note.slice(0, 500), this.clock.iso()).map((record) => this.wakeEvent(record));
+  }
+
+  wakesOfRun(runId: string): WakeRecord[] {
+    return this.db.all<WakeRecord>(SQL.wakesOfRun, runId);
   }
 
   eventWakeKeysOfRun(runId: string): string[] {

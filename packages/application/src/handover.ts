@@ -18,6 +18,23 @@ export function isOwnWords(store: StorePort, sessionId: string, message: Message
   return message.channel === null || store.channels.conversationOfMainSession(sessionId)?.kind === 'dm';
 }
 
+/** 他本人说的一句话，在哪里说的都算（桌面、单聊、群里 @、任务群）：渠道里只有绑定的他本人进得来，外部客户端的带着来源名。 */
+export const saidByUser = (message: MessageRecord | undefined): boolean => message?.role === 'user' && message.speaker === null && message.source === null;
+
+/**
+ * 这一轮只由他本人在桌面上或单聊里说的话开的（自动确认只认这样的一轮）：触发它的每一条都要是，认不出是谁的不算。
+ * 任务群里他打的字也是桌面上说的。全部从库里现算，到点、重启以后结论一样。
+ */
+export function startedByUser(store: StorePort, runId: string | null): boolean {
+  const sessionId = runId ? (store.runs.getRun(runId)?.sessionId ?? null) : null;
+  if (!runId || !sessionId) return false;
+  const wakes = store.coordinator.wakesOfRun(runId);
+  return wakes.length > 0 && wakes.every((w) => {
+    const message = w.trigger === 'user_message' && w.messageId !== null ? store.messages.get(w.messageId) : undefined;
+    return message !== undefined && isOwnWords(store, sessionId, { ...message, taskId: null });
+  });
+}
+
 /**
  * 到这一轮为止（runId 不给就是到现在），你最后一次亲口说话之后的那几次交接，按先后。
  * 你说话的那一轮要真的开起来了（执行器报了 turn）才算；这一轮自己是你说的话也算。
