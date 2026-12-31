@@ -11,8 +11,12 @@ export function samePath(a: string, b: string): boolean {
   return normalize(a) === normalize(b);
 }
 
+/** Windows 的盘符、网络路径，而现在不在 Windows 上：按写法就在外面（resolve 会把它当成 root 下的一个文件名）。 */
+const foreignPath = (path: string): boolean => process.platform !== 'win32' && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
+
 /** path（相对路径按 root 解析）是否位于 root 之内；前缀相同的兄弟目录不算。 */
 export function isInside(root: string, path: string): boolean {
+  if (foreignPath(path)) return false;
   const base = normalize(root);
   const target = normalize(resolve(root, path));
   return target === base || target.startsWith(base.endsWith(sep) ? base : base + sep);
@@ -39,11 +43,12 @@ export function realOrNearest(path: string): string {
 
 /** 同 isInside，但两边都按真实路径比较（软链的项目、macOS 的临时目录、Windows 盘符大小写不同时也判断正确）。 */
 export function isInsideReal(root: string, path: string): boolean {
-  return isInside(realOrNearest(root), realOrNearest(resolve(root, path)));
+  return !foreignPath(path) && isInside(realOrNearest(root), realOrNearest(resolve(root, path)));
 }
 
 /** path 相对 root 的路径（两边按真实路径算）；不在 root 里时返回 undefined。 */
 export function relativeReal(root: string, path: string): string | undefined {
+  if (foreignPath(path)) return undefined;
   const base = realOrNearest(root);
   const target = realOrNearest(resolve(root, path));
   if (!isInside(base, target)) return undefined;

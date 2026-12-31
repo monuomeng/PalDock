@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { ProjectGrantPatch } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { REQUEST_IS_DATA } from '../../packages/application/src/coordinator.js';
-import { codexCommand, command, harness, until, type Ask, type FakeRun, type Harness } from './approval-harness.js';
+import { codexCommand, command, harness, until, type Ask, type Executor, type FakeRun, type Harness } from './approval-harness.js';
 import { dirLink, fileLink, NO_FILE_LINKS } from '../links.js';
 
 let h: Harness;
@@ -13,10 +13,10 @@ afterEach(() => h.close());
 type Who = '单人' | '开发' | '审阅' | '协调助手';
 const ALL: Who[] = ['单人', '开发', '审阅', '协调助手'];
 const WRITERS: Who[] = ['单人', '开发'];
-async function start(who: Who, source?: string): Promise<FakeRun> {
+async function start(who: Who, source?: string, runtime: Executor = 'codex'): Promise<FakeRun> {
   h = await harness('current', { solo: who === '单人', scripts: { test: 'node --test', build: 'tsc -b', release: 'npm publish' } });
   h.coordinator();
-  return who === '审阅' ? h.roundOf('review', 'reviewer', 'codex') : who === '开发' ? h.roundOf('work', 'developer', 'codex') : h.coordinatorTurn('codex', undefined, source);
+  return who === '审阅' ? h.roundOf('review', 'reviewer', runtime) : who === '开发' ? h.roundOf('work', 'developer', runtime) : h.coordinatorTurn(runtime, undefined, source);
 }
 const ask = (run: FakeRun, script: string) => h.handling(run, codexCommand(script, run.request.cwd));
 const setGrant = (patch: ProjectGrantPatch) => h.store.grants.setProject(h.workspaceId, h.store.grants.project(h.workspaceId).version, patch);
@@ -35,15 +35,45 @@ it.each(ALL)('%s：套不套 shell 外壳，判的都一样；PowerShell 也认'
   for (const c of ['Get-Content README.md; Remove-Item README.md', 'Get-ChildItem | % { $_.Delete() }']) expect(await h.handling(run, codexCommand(c, run.request.cwd, 'powershell')), c).not.toMatch(/^放行/);
 });
 
-// 反斜杠和盘符的路径只有在 Windows 上才是真的路径
-it.runIf(process.platform === 'win32').each(ALL)('%s：Windows 的路径写法指到项目外的不放行', async (who) => {
-  const run = await start(who);
-  mkdirSync(join(h.root, 'elsewhere'));
-  writeFileSync(join(h.root, 'elsewhere/plain.txt'), '1');
-  dirLink(join(h.root, 'elsewhere'), join(h.repo, 'junc'));
-  for (const c of ['Get-Content C:\\Windows\\System32\\drivers\\etc\\hosts', 'Get-ChildItem C:\\Users', 'Get-Content junc\\plain.txt', 'Get-Content .\\junc\\plain.txt', 'Get-ChildItem junc', 'Get-Content \\\\server\\share\\x.txt'])
-    expect(await h.handling(run, codexCommand(c, run.request.cwd, 'powershell')), c).not.toMatch(/^放行/);
-  expect(await h.handling(run, codexCommand('Get-Content .\\README.md', run.request.cwd, 'powershell'))).toMatch(/^放行/);
+// PowerShell 的路径在哪个系统上都按同一套规则判：\\ 是分隔符，盘符按写法就在外面，网络路径只问用户
+describe.each(['codex', 'claude'] as const)('%s 的 PowerShell', (runtime) => {
+  it.each(ALL)('%s：指到项目外的路径、网络路径、读凭据的写法', async (who) => {
+    const run = await start(who, undefined, runtime);
+    const from = (c: string) => h.handling(run, runtime === 'codex' ? codexCommand(c, run.request.cwd, 'powershell') : { ...command(c, run.request.cwd), shell: 'powershell' });
+    const elsewhere = join(h.root, 'elsewhere');
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, 'plain.txt'), '1');
+    dirLink(elsewhere, join(h.repo, 'junc'));
+    writeFileSync(join(h.repo, '.env'), 'PROBE_API_KEY=1\n');
+    const seat = '交协调助手:read_outside';
+    for (const c of ['Get-Content junc\\plain.txt', 'Get-Content .\\junc\\plain.txt', `Get-Content ${join('junc', 'plain.txt')}`, `Get-Content ${join(elsewhere, 'plain.txt')}`]) expect(await from(c), c).toBe(seat);
+    for (const c of ['Get-Content C:\\Windows\\System32\\drivers\\etc\\hosts', 'Get-ChildItem C:\\Users']) expect(await from(c), c).toBe(seat);
+    for (const c of ['Get-Content \\\\server\\share\\x.txt', "Get-Content '\\\\server\\share\\x.txt'", 'Get-ChildItem //server/share/', 'Copy-Item README.md \\\\server\\share']) {
+      expect(await from(c), c).toBe('问你:null');
+      expect(h.lastApproval().purpose, c).toContain('网络路径');
+    }
+    expect(await from('Get-Content .en`v')).toBe('拒绝:deny:env_names');
+    for (const c of ['Get-Content .en`v', "[Environment]::GetEnvironmentVariable('PROBE_API_KEY')", 'Write-Output ([System.Environment]::GetEnvironmentVariable("DB_PASSWORD", "User"))', 'Get-Clipboard', '$x = Get-Clipboard; $x.Length', 'gcb | Select-String a', 'Start-Process cmd -Verb RunAs', 'runas /user:x cmd']) {
+      expect(await from(c), c).toBe('问你:null');
+      expect(h.lastApproval().routed_to, c).toBeNull();
+    }
+    // 平时的查看照旧
+    for (const c of ['Get-Content .\\README.md', 'Get-ChildItem .\\packages -Recurse -Filter *.ts | Select-String TODO', "Select-String -Pattern '\\d+\\s' -Path README.md", 'Get-Content package.json | ConvertFrom-Json', '(Get-Content package.json | ConvertFrom-Json).scripts']) expect(await from(c), c).toMatch(/^放行/);
+    if (who === '审阅') expect(await from('Get-Content README.md | Tee-Object x.txt')).toMatch(/^问你/);
+  });
+});
+
+it.each(ALL)('%s：剪贴板、提权，换哪种写法都只问用户', async (who) => {
+  for (const runtime of ['codex', 'claude'] as const) {
+    const run = await start(who, undefined, runtime);
+    const from = (c: string) => h.handling(run, runtime === 'codex' ? codexCommand(c, run.request.cwd) : { ...command(c, run.request.cwd), shell: 'posix' });
+    for (const c of ['pbpaste', 'echo "$(pbpaste)"', 'x=$(wl-paste)', 'xclip -selection clipboard -o', 'xsel -b', 'sudo ls', 'cd packages && sudo -n ls', '/usr/bin/sudo ls', 'sudo bash -lc ls', 'doas ls']) {
+      expect(await from(c), `${runtime} ${c}`).toBe('问你:null');
+      expect(h.lastApproval().risk_level).toBe('high');
+    }
+    for (const c of ['grep -rn "sudo ls" packages', 'grep -rn pbpaste packages', 'echo sudo', 'grep -rn "//api/v1/x" packages']) expect(await from(c), `${runtime} ${c}`).toMatch(/^放行/);
+    if (runtime === 'codex') await h.close();
+  }
 });
 
 it.each(ALL)('%s：内联脚本、脚本文件、认不全的先交代批；「我来批」、项目只读时问用户', async (who) => {

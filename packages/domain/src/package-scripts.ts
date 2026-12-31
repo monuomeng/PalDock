@@ -68,6 +68,9 @@ const SCRIPT_RUNNERS = /^(?:npm-run-all2?|run-s|run-p|concurrently|turbo|nx|lern
  */
 const AMBIGUOUS = /[\^%$`\r\n(){}]|\\["']|'[^']*[&|<>;][^']*'/;
 
+/** 双引号里的括号两边读法一样（node -e "console.log(1)"），不算说不准；里面拿环境变量的仍然算。 */
+const quotedCode = (body: string): string => body.replace(/"[^"\\]*"/g, (q) => (/process\.env|os\.environ/.test(q) ? q : q.replace(/[(){}]/g, '')));
+
 export interface ScriptBody {
   name: string;
   body: string;
@@ -85,7 +88,7 @@ export function scriptBodies(name: string, scripts: Readonly<Record<string, stri
   };
   const read = (key: string, trail: readonly string[]): boolean => {
     const body = scripts[key];
-    if (typeof body !== 'string' || AMBIGUOUS.test(body)) return false;
+    if (typeof body !== 'string' || AMBIGUOUS.test(quotedCode(body))) return false;
     const parts = segments(body);
     if (!parts) return false;
     out.push({ name: key, body });

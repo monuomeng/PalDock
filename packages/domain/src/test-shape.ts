@@ -30,6 +30,11 @@ const PLAIN_FILTER = /^(?:cat|wc|head|tail)(?:\s+-\w+(?:\s+\d+)?)*$/;
 /** 赋值、循环和分支的关键字、{ } 块：段和段之间会带着状态，不认。 */
 const STATEFUL = /^(?:[A-Za-z_]\w*=|\$|(?:for|foreach|while|if|do|done|then|else|fi|export|set)\b|[{}(])/i;
 
+/** (Get-Content package.json | ConvertFrom-Json).scripts：解析出来再取属性，和前面那一串一样只是看。 */
+const JSON_PROPERTY = /^\(([^()]*\|\s*ConvertFrom-Json)\)(?:\.[A-Za-z_]\w*)+$/i;
+/** 管道里换个格式显示。 */
+const RESHAPES = /^(?:ConvertFrom-Json|ConvertTo-Json(?:\s+-(?:Depth\s+\d+|Compress))*)$/i;
+
 /** 去掉段尾的 2>&1 和空设备重定向。 */
 export function withoutTail(text: string): string {
   let out = text;
@@ -49,7 +54,7 @@ export function testShape(command: string): TestStep[] | null {
 /** 同样的形状，不要求跑测试：cd 进项目再看几样东西也算（cd x && git status && cat a）。anywhere：文本工具的文件写成绝对路径的也认，由调用方核对位置。 */
 export function lookSteps(command: string, anywhere = false): TestStep[] | null {
   if (hasConfusableChars(command)) return null;
-  const parts = segments(command);
+  const parts = segments(command.replace(JSON_PROPERTY, '$1'));
   if (!parts || parts.some((p) => p.text === '')) return null;
   const steps: TestStep[] = [];
   for (const [i, part] of parts.entries()) {
@@ -78,6 +83,6 @@ export function lookStepOf(text: string, piped: boolean, anywhere = false): Test
   }
   if (STATEFUL.test(text) || /[$<]/.test(text.replace(/'[^']*'/g, '').replace(/\$\?/g, ''))) return null;
   // 接在管道后面、没有参数的 cat 只是把上一段原样输出
-  if (piped && text === 'cat') return { kind: 'text', files: [] };
+  if (piped && (text === 'cat' || RESHAPES.test(text))) return { kind: 'text', files: [] };
   return readOnlyCheck(text).kind === 'readonly' ? { kind: 'readonly', text } : null;
 }

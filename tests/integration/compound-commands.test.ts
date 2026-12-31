@@ -10,6 +10,9 @@ const setup = (dir: string) => {
   writeFileSync(join(dir, 'sub', 'a.txt'), 'x\n');
   mkdirSync(join(dir, 'secrets'), { recursive: true });
   writeFileSync(join(dir, 'secrets', '.env'), 'X=1\n');
+  // 项目外的一个目录，里面有普通文件也有凭据
+  mkdirSync(join(dir, '..', 'mixed'), { recursive: true });
+  for (const f of ['notes.txt', '.env', 'id_rsa']) writeFileSync(join(dir, '..', 'mixed', f), 'X=1\n');
 };
 async function round(who: string): Promise<{ h: Harness; run: FakeRun; cwd: string }> {
   const h = await harness('current');
@@ -41,7 +44,7 @@ const DAILY = [
 ];
 const NEVER = (d: string) => [
   'npm test > ../f', 'npm test 2>&1 | tee out.txt', 'npm test | sh', 'npm test; rm -rf docs', 'PATH=/tmp/x npm test', 'NODE_OPTIONS=--require=/tmp/x.js npm test | tail -5',
-  `cd ${d} && cat secrets/.env`, `cd ${d} && cat secrets/.en*`, `cd ${d} && cat secrets/*`, `cd ${d}/.. && cat *`, `cd ${d}; npm test | tail -5; cat ../x`,
+  `cd ${d} && cat secrets/.env`, `cd ${d} && cat secrets/.en*`, `cd ${d} && cat secrets/*`, `cd ${d}/.. && cat *`, `cat ${join(d, '..', 'mixed')}/*`, `cat ${join(d, '..', 'mixed')}/.e*`, `cd ${d}; npm test | tail -5; cat ../x`,
   `cd ${d} && cat README.md > copy.md`, 'npm test; cat $HOME/.ssh/id_rsa', `cd ${d} && ls | xargs cat`,
   'grep -rn x /etc', 'grep -rn x ..', 'find . -name x -delete', 'find . -exec cat {} +', 'rg --pre ./x.sh a', 'cat ../x', 'grep x packages > out',
 ];

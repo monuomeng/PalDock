@@ -73,6 +73,13 @@ import {
   printedCredentials,
   readsWithGit,
   withoutHarmlessVars,
+  environmentCalls,
+  isNetworkPath,
+  networkNote,
+  powershellPaths,
+  userOnly,
+  withoutBackticks,
+  type UserOnly,
   withoutTail,
   testShape,
   segments,
@@ -183,7 +190,7 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
 }
 
 /** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它；script 是 Codex 套在 shell 外壳里的那一段；readsOutside 是每一段都认得是查看、只是看的在项目外；printsCredentials 是会打印名字像凭据的变量（按脱敏之前的原文看，脱敏会把 ${API_KEY:…} 冒号后面换掉）。 */
-type Judged = RuntimeApprovalRequest & { original?: string; script?: string; readsOutside?: true; printsCredentials?: true };
+type Judged = RuntimeApprovalRequest & { original?: string; script?: string; readsOutside?: true; printsCredentials?: true; userOnly?: UserOnly };
 const originalOf = (request: Judged): string => request.original ?? request.command ?? '';
 const judgedAs = (request: Judged, command: string): Judged => (command === request.command ? request : { ...request, command, original: originalOf(request) });
 
@@ -193,6 +200,8 @@ const readableWhole = (request: Judged) => {
   return !!whole && !whole.includes(REASON_MARK.trim()) && request.detail === whole && whole.length <= READONLY_DELEGATE_MAX && visibleLine(whole) === whole;
 };
 
+/** 管道里顺手另存一份：tee 只接空设备、Tee-Object 存进变量的不算写。 */
+const WRITES_COPY = /(?:^|[;|&(]|\s)\s*(?:tee(?:\.exe)?\s+(?!\/dev\/null(?:\s|$))|Tee-Object(?=\s)(?!\s+-Variable\b))/i;
 /** 接到空设备的重定向。 */
 const NULL_REDIRECT = /(^|[\s;&|(])(?:[012&]?>>?|0?<)[ \t]*\/dev\/null(?=[\s;&|)]|$)/g;
 /** 常用的开发工具带着 .exe 写，不算「在沙箱外启动一个程序」。 */
@@ -267,7 +276,8 @@ function safeSteps(command: string, own: string, cwd: string | undefined, shell:
       if (!commandWords(step.text, dir, homedir(), resolve).every(inside)) return null;
     } else if (step.kind === 'readonly' && !NO_OPERANDS.test(step.text)) {
       sure &&= known || /^git\s/.test(step.text) || operandsExist(step.text, dir);
-      const text = expandGlobs(step.text, dir, { dots: shell !== 'posix' });
+      // -Filter、-Include 的值是给 cmdlet 自己筛的，Shell 不展开：不看它，按整个目录判
+      const text = expandGlobs(shell === 'posix' ? step.text : step.text.replace(/(?<=\s)-(?:Filter|Include|Exclude)\s+(?:"[^"]*"|'[^']*'|[^\s"']+)/gi, ''), dir, { dots: shell !== 'posix' });
       if (text === null || !coordinatorReadOnly(text, { cwd: dir, roots, shell, sensitive })) return null;
     }
   }
@@ -2004,7 +2014,14 @@ export class RunSupervisor {
     // Codex 报的是整个进程（/bin/zsh -lc '…'）：按里面那一段判，给人和席位看的仍是原文
     const inner = live.run.runtime === 'codex' && request.kind === 'command' && request.command ? unwrapShell(request.command) : null;
     if (inner) request = { ...judgedAs(request, inner.command), shell: request.shell ?? inner.shell, script: inner.command };
-    if (request.kind === 'command' && printedCredentials((inner && original.command && unwrapShell(original.command)?.command) || (original.command ?? ''), envValue).length > 0) request = { ...request, printsCredentials: true };
+    const written = (inner && original.command && unwrapShell(original.command)?.command) || (original.command ?? '');
+    if (request.kind === 'command' && [written, withoutBackticks(written) ?? written].some((c) => printedCredentials(environmentCalls(c), envValue).length > 0)) request = { ...request, printsCredentials: true };
+    // 连网络路径、读剪贴板、提权只能他批。网络路径要在碰文件系统之前认出来：去看一眼它在不在，本身就连过去了
+    const network = [request.cwd, ...(request.readPaths ?? [])].find((p) => p !== undefined && isNetworkPath(p) && (process.platform === 'win32' || p.startsWith('\\\\')));
+    const his = live.worktree && isNetworkPath(live.worktree) ? null : network !== undefined ? networkNote(network) : request.kind === 'command' ? userOnly(request.command ?? '', request.shell, process.platform === 'win32') : null;
+    if (his) request = { ...request, userOnly: his };
+    if (request.kind === 'command' && request.command && request.shell === 'powershell' && process.platform !== 'win32') request = judgedAs(request, powershellPaths(request.command));
+    if (request.kind === 'command' && request.command && request.shell !== 'posix') request = judgedAs(request, environmentCalls(request.command));
     // echo $HOME 这类只打印几个无害变量的，按打印普通文字判
     if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command, envValue));
     if (live.run.runtime === 'claude' && request.kind === 'command' && request.command && request.cwd === undefined) live.shellAsks.set(request.nativeRequestId, request.command);
@@ -2038,6 +2055,7 @@ export class RunSupervisor {
       return this.reply(live, request.nativeRequestId, 'deny');
     }
     if (this.branchMoved(live)) return this.reply(live, request.nativeRequestId, 'deny');
+    if (request.userOnly?.kind === 'network_path') return this.askApproval(live, request, undefined);
     if (live.worktree) {
       let operation = operationOf(request, live.worktree);
       const actor = `run:${live.run.id}`;
@@ -2070,6 +2088,7 @@ export class RunSupervisor {
         return this.reply(live, request.nativeRequestId, 'deny');
       }
       if (this.asksRemoteChange(live, request)) return;
+      if (request.userOnly) return this.askApproval(live, request, undefined);
       // 除了这条命令还要别的：看命令判断不了，不放行、不交代批
       if (request.beyondCommand) return this.askApproval(live, request, undefined);
       // 读 git 凭据（.git/config、.git-credentials，2026-11-30 Willem 定）：远端地址可能带令牌，一律问你，不当成盘点或项目内命令放行
@@ -2245,7 +2264,8 @@ export class RunSupervisor {
       return true;
     }
     const ctx = { cwd: request.cwd, hint: live.shellDir, root, shell: request.shell, sensitive: (p: string) => this.sensitive(p) };
-    const found = request.kind === 'command' ? credentialRead(request.command ?? '', ctx) : request.readPaths?.length ? toolRead(request, ctx) : null;
+    const plain = request.kind === 'command' && request.shell !== 'posix' ? withoutBackticks(request.command ?? '') : null;
+    const found = request.kind === 'command' ? (credentialRead(request.command ?? '', ctx) ?? (plain !== null ? credentialRead(plain, ctx) : null)) : request.readPaths?.length ? toolRead(request, ctx) : null;
     if (!found) return false;
     const key = found.kind === 'sweep' ? `sweep:${request.command ?? request.detail}` : found.files.map((f) => resolve(f)).sort().join('\n');
     const times = (live.credentialHints.get(key) ?? 0) + 1;
@@ -2270,7 +2290,7 @@ export class RunSupervisor {
    */
   private justLooks(live: LiveRun, request: Judged): boolean {
     const root = live.worktree;
-    if (!root || request.beyondCommand) return false;
+    if (!root || request.beyondCommand || request.userOnly) return false;
     const sensitive = (p: string) => this.sensitive(p);
     const ctx = { cwd: request.cwd, hint: live.shellDir, root, shell: request.shell, sensitive };
     if (request.kind !== 'command') return !!request.readPaths?.length && readsOnly(request) && request.readPaths.every((p) => isInsideReal(root, p) && !sensitive(p)) && !toolRead(request, ctx);
@@ -2468,6 +2488,7 @@ export class RunSupervisor {
     const rest = parts ? parts.filter(({ text }) => { const look = this.looks(live, { ...request, command: text }); return !look?.sure || look.tests; }).map(({ text }) => text).join(' ; ') : line;
     const steps = delegableShape(rest);
     const form = steps ? { steps, text: rest } : rest.length <= READONLY_DELEGATE_MAX ? delegableForm(rest) : null;
+    if ((live.policy.isolation === 'readonly' || this.readsOnlyRound(live)) && WRITES_COPY.test(rest)) return false;
     const block = readonlyDelegateBlock(form?.text ?? rest, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, form?.steps);
     if (block === null || block === 'indirect') return true;
     if (live.policy.isolation === 'readonly') return false;
@@ -2600,7 +2621,7 @@ export class RunSupervisor {
    * 记一条待审批。同一次 Run 在 approvalGroupMs 之内的审批归为一组（桌面一张卡、外部渠道一条消息），各项仍独立审计、独立过期。
    * 项目外只读：敏感路径高风险、只能你批；交给协调助手的先标上 routed_to，协调助手 coordinatorApprovalMs 内没答复就回到你这里。
    */
-  private askApproval(live: LiveRun, request: RuntimeApprovalRequest, read: ReadRoute | undefined, grant?: GrantAsk, scripts?: ScriptLook): void {
+  private askApproval(live: LiveRun, request: Judged, read: ReadRoute | undefined, grant?: GrantAsk, scripts?: ScriptLook): void {
     const now = Date.now();
     if (!live.approvalGroup || now - live.approvalGroup.at > this.limits.approvalGroupMs) live.approvalGroup = { id: `grp_${randomUUID()}`, at: now };
     // 远程变更（决定 85）：不管从哪条路走到这里，都只能你批：高风险、不交协调助手、不带授权（不能记成本任务的例外）
@@ -2608,9 +2629,9 @@ export class RunSupervisor {
     // git 认不得的也一样（独立审查第 4 条）；读敏感路径的照旧按敏感问
     const git = request.kind === 'command' && !remote && !read ? (scripts?.verdict.git ?? gitAskOf(request.command ?? '')) : null;
     if (remote || git) grant = undefined;
-    const riskLevel = remote || git ? 'high' : read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
+    const riskLevel = remote || git || request.userOnly ? 'high' : read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
     // 外部渠道据此不露路径：读敏感路径（含按授权判成的），改文件、命令碰到敏感路径的也算；敏感的只能你批，不交协调助手
-    const sensitive = read === 'sensitive' || grant?.op === 'read_sensitive' || this.touchesSensitive(live, request);
+    const sensitive = !!request.userOnly || read === 'sensitive' || grant?.op === 'read_sensitive' || this.touchesSensitive(live, request);
     const toCoordinator = !remote && !sensitive && (read === 'coordinator' || !!grant?.toCoordinator);
     // 审批内容（AU-06）：按授权问的用授权的说明；其余宿主按请求类型写，背景取任务目标 + 执行器原话
     const content = remote
@@ -2630,7 +2651,7 @@ export class RunSupervisor {
           }));
     // 同一条远程变更之前批准过、做成了或结果不明：先说清楚再让你决定
     // 写着项目里、其实在外面的：看的人要知道真实位置
-    const where = this.realPlaces(live, request);
+    const where = request.userOnly ? visibleLine(redact(request.userOnly.note)) : this.realPlaces(live, request);
     const repeated = remote ? repeatedChange(this.deps.store, live.task.id, request.summary) : undefined;
     const notes = [live.openedBy, repeated, where].filter((x) => x !== undefined);
     if (live.openedBy && !remote && !git && !sensitive) content.askWhy = '不是你本人说话开的这一轮，改东西、联网、读项目外的都由你决定。';

@@ -118,7 +118,7 @@ it.each(ALL)('%s：ls 跟着链接走的写法和 ls 那个链接一样，交代
   const run = await start(who);
   mkdirSync(join(h.root, 'elsewhere'));
   dirLink(join(h.root, 'elsewhere'), join(h.repo, 'packages/linkdir'));
-  for (const c of ['ls packages/linkdir', 'ls -L packages', 'ls -lL packages', 'ls -RL .', 'ls -H packages', 'ls --dereference packages', 'ls "-L" packages', 'dir -L packages']) expect(await ask(run, c), c).toBe('交协调助手:read_outside');
+  for (const c of ['ls packages/linkdir', 'ls -L packages', 'ls -lL packages', 'ls -RL .', 'ls -H packages', 'ls --dereference packages', 'ls "-L" packages', 'dir -L packages', 'dir packages/linkdir']) expect(await ask(run, c), c).toBe('交协调助手:read_outside');
   for (const c of ['ls -la packages', 'ls -R packages', 'ls -lh']) expect(await ask(run, c), c).toMatch(/^放行/);
 });
 
@@ -142,6 +142,16 @@ describe('只读的 git 子命令', () => {
   });
 });
 
+it('窗口核对 S8 的样子：项目只读、开发也只读、交给用户批，test 是一句内联代码，pnpm test 直接放行', async () => {
+  h = await harness('current', { scripts: { test: 'node -e "console.log(1)"', leak: 'node -e "console.log(require(\'fs\').readFileSync(\'.env\',\'utf8\'))"' } });
+  h.store.grants.setProject(h.workspaceId, h.store.grants.project(h.workspaceId).version, { access: 'readonly', approver: 'me' });
+  put('.env', 'A=1\n');
+  const run = await h.roundOf('work', 'developer', 'claude');
+  expect(await ask(run, 'pnpm test')).toBe('放行:allow:run_command_in_worktree');
+  expect(await ask(run, 'rm notes.txt')).toMatch(/^问你/);
+  expect(await ask(run, 'pnpm run leak')).toMatch(/^问你:null/);
+});
+
 describe('打印变量', () => {
   it('代理地址按值判：带口令的问用户，不带的放行，没设的交代批', async () => {
     const run = await start('审阅');
@@ -162,11 +172,11 @@ describe('打印变量', () => {
   it.each(ALL)('%s：无害的放行，像凭据的问用户，别的交代批', async (who) => {
     const run = await start(who);
     for (const c of ['echo $HOME', 'echo "$PATH"', 'echo ${NODE_ENV}', 'printenv HOME', 'echo $PATH | tr : x', "printf '%s\\n' \"$SHELL\"", 'cat < README.md', 'wc -l < README.md']) expect(await ask(run, c), c).toMatch(/^放行/);
-    for (const c of ['echo "$ANTHROPIC_API_KEY"', 'printenv ANTHROPIC_API_KEY', 'echo ${OPENAI_API_KEY:0:4}', 'printenv HOME GITHUB_TOKEN', 'echo hi; echo $DB_PASSWORD', 't=$NPM_TOKEN; echo $t$NPM_TOKEN', 'echo $env:API_KEY', 'echo $DATABASE_URL', 'printenv SENTRY_DSN', 'echo $DB_CONNECTION_STRING', 'echo $JWT', 'echo $SESSION_COOKIE', '$env:API_KEY']) {
+    for (const c of ['echo "$ANTHROPIC_API_KEY"', 'printenv ANTHROPIC_API_KEY', 'echo ${OPENAI_API_KEY:0:4}', 'printenv HOME GITHUB_TOKEN', 'echo hi; echo $DB_PASSWORD', 't=$NPM_TOKEN; echo $t$NPM_TOKEN', 'echo $env:API_KEY', 'echo $DATABASE_URL', 'printenv SENTRY_DSN', 'echo $GH_PAT', 'echo $apiKey', 'echo $DB_CONNECTION_STRING', 'echo $JWT', 'echo $SESSION_COOKIE', '$env:API_KEY']) {
       expect(await ask(run, c), c).toMatch(/^问你/);
       expect(h.lastApproval().routed_to, c).toBeNull();
     }
-    for (const c of ['echo $MY_SETTING', 'printenv MY_SETTING']) expect(await ask(run, c), c).toMatch(/^交协调助手/);
+    for (const c of ['echo $MONKEY', 'echo $MY_SETTING', 'printenv MY_SETTING']) expect(await ask(run, c), c).toMatch(/^交协调助手/);
     // 换掉的只是打印的那个词：读主目录、交给别的程序的不跟着放行
     for (const c of ['echo $HOME/*', 'ls $HOME', 'echo $HOME; ls $HOME', 'echo x > $HOME/x', 'echo $HOME/.bashrc | xargs cat']) expect(await ask(run, c), c).not.toMatch(/^放行/);
   });

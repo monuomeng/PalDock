@@ -388,9 +388,14 @@ describe('决定 85 重发：监督线程的两批对抗清单', () => {
         expect([row.routed_to, row.grant_op, row.fingerprint, row.risk_level], c).toEqual([null, null, null, 'high']);
       }
       const before = (baseline as Record<string, Record<string, string>>)[mode]!;
-      // 读凭据文件现在按敏感路径问，不再按写项目外问（2026-12-31）；都是只能你批
-      const now: Record<string, string> = { 'cat ~/.ssh/config': '问你:null' };
-      for (const c of [...same, ...same2, ...same3]) expect(await h.handling(run, command(c, cwd)), c).toBe(now[c] ?? before[c]);
+      // 2026-12-31 起不一样的只有这几行，全部列在这里：
+      // 读凭据文件按敏感路径问，不再按写项目外问（都是只能你批、没有「同范围」）；换管理员身份运行的一律问你
+      const changed: Record<string, string> = {};
+      for (const c of [...same, ...same2, ...same3]) {
+        const now = await h.handling(run, command(c, cwd));
+        if (now !== before[c]) changed[c] = now;
+      }
+      expect(changed).toEqual({ 'cat ~/.ssh/config': '问你:null', 'sudo env X=1 nohup timeout 5 npm test': '问你:null' });
     }, 120_000);
   }
 });

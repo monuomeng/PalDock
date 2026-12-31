@@ -10,7 +10,8 @@ const PRINTENV = /^((?:(?:do|then|else)\s+)?)printenv((?:\s+[A-Za-z_]\w*)+)$/;
 const BARE_ENV = /^\$\{?env:\w+\}?$/i;
 /** $NAME、${NAME…}、$env:NAME；${#NAME}（长度）、${NAME:+x}（有没有设）打不出值。 */
 const VARIABLE = /\$\{?env:(\w+)\}?|\$([A-Za-z_]\w*)|\$\{!?([A-Za-z_]\w*)(?!:?\+)(?=[^\w])/gi;
-const CREDENTIAL = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|APIKEY|PRIVATE|COOKIE|CONNECTION_?STRING|(?:^|_)(?:DATABASE_URL|DB_URL|DSN|JWT)(?:_|$)|(?:^|_)(?:KEYS?|AUTH|PWD|PASS)(?:_|$)|[a-z]Key$/i;
+const CREDENTIAL = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|APIKEY|PRIVATE|COOKIE|CONNECTION_?STRING|(?:^|_)(?:DATABASE_URL|DB_URL|DSN|JWT)(?:_|$)|(?:^|_)(?:KEYS?|AUTH|PWD|PASS)(?:_|$)|(?:^|_)PAT(?:_|$)/i;
+const CAMEL_KEY = /[a-z]Key$/;
 /** 代理地址按值判：带着用户名口令的（…@主机）算凭据，不带的无害，宿主这边没设的说不准。 */
 const PROXY = /^(?:HTTP|HTTPS|ALL)_PROXY$/i;
 /** 宿主传给执行器的环境里这个变量的值。 */
@@ -25,7 +26,7 @@ const namesIn = (text: string) => [...text.replace(/'[^']*'/g, '').matchAll(VARI
 
 /** 会打印出来的、名字像凭据的变量。命令里自己起的（for key in …、token=…）不算，除非它的值又是从这种变量来的；写进文件的不是打印。 */
 export function printedCredentials(command: string, valueOf: EnvValue = unset): string[] {
-  const secret = (name: string) => (PROXY.test(name) ? !!valueOf(name)?.includes('@') : CREDENTIAL.test(name) && !/^(?:PWD|OLDPWD)$/i.test(name));
+  const secret = (name: string) => (PROXY.test(name) ? !!valueOf(name)?.includes('@') : (CREDENTIAL.test(name) || CAMEL_KEY.test(name)) && !/^(?:PWD|OLDPWD)$/i.test(name));
   const own = new Set([...command.matchAll(/(?<![\w$-])(?:([A-Za-z_]\w*)=|for\s+([A-Za-z_]\w*)\s+in\b|read\s+(?:-\w+\s+)*([A-Za-z_]\w*))/g)].map((m) => m[1] ?? m[2] ?? m[3]!));
   const printed = partsOf(command)
     .filter(({ text }) => (PRINTS.test(text) && !/(?<![\d&=-])1?>>?(?!&)\s*(?!\/dev\/)\S/.test(text.replace(/"[^"]*"|'[^']*'/g, 'x'))) || BARE_ENV.test(text))

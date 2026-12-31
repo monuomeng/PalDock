@@ -23,6 +23,8 @@ export interface ScriptLook {
   sha256: string;
 }
 
+/** 正文里直接写着的代码：能看出读凭据文件的也算。 */
+const INLINE = /^(?:node|deno|bun|python[\d.]*|ruby|perl|php)\s(?:.*\s)?-{1,2}(?:e|p|c|r|eval|print)(?=\s)/i;
 const PRINTS = /^(?:cat|type|head|tail|less|more|printenv|env|set|grep|sed|awk|base64)(?=\s|$)/i;
 
 /** 路径现在是什么；不在了、名字太长、没权限看都返回 undefined（命令里的词不一定是路径，不能因为它抛错）。 */
@@ -113,7 +115,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     else unclear = '脚本里有展开不了的写法';
     const read = full ?? [`pre${name}`, name, `post${name}`].flatMap((key) => (typeof found.scripts[key] === 'string' ? [{ name: key, body: found.scripts[key] }] : []));
     bodies.push(...read);
-    for (const { body } of read) for (const s of segments(body) ?? []) if (PRINTS.test(s.text)) prints.push({ text: s.text, dir: at });
+    for (const { body } of read) for (const s of segments(body) ?? []) if (PRINTS.test(s.text) || INLINE.test(s.text)) prints.push({ text: s.text, dir: at });
   };
   let packages: ReturnType<typeof packagesIn> | undefined;
   /** 项目里每一份有这个脚本的；正文一样的只看一份。 */
