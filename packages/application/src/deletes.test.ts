@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { deletesCredentials, deletesRoot } from './deletes.js';
+import { deletesCredentials, deletesRoot, overwritesCredentials } from './deletes.js';
 
 const base = mkdtempSync(join(tmpdir(), 'paldock-root-delete-'));
 const own = join(base, 'repo');
@@ -46,8 +46,24 @@ describe('点名删真实的凭据文件', () => {
   for (const file of ['.env', 'packages/pa/.env', '.env.example', 'src/a.ts']) writeFileSync(join(own, file), 'x');
   const found = (c: string) => deletesCredentials(c, [own], (p) => /[\\/]\.env$/.test(p));
   it.each([
-    ...['rm .env', 'rm -f ./.env', 'rm src/a.ts .env', 'unlink .env', 'shred -u .env', 'cd packages/pa && rm .env', 'sudo rm .env', '(rm .env)', 'echo .env | xargs rm', 'bash -c "rm .env"'],
+    ...['rm .env', 'rm -f ./.env', 'rm src/a.ts .env', 'unlink .env', 'shred -u .env', 'cd packages/pa && rm .env', 'sudo rm .env', '(rm .env)', 'rm "$ROOT/.env"', 'echo .env | xargs rm', 'bash -c "rm .env"'],
     ...['del .env', 'del /q .env', 'erase .env', 'cmd /c "del .env"', 'Remove-Item .env', 'ri -Force .env', 'Remove-Item -LiteralPath:.env', 'Remove-Item src/a.ts,.env', "Start-Process cmd -ArgumentList '/c','del .env'", `node -e "require('fs').unlinkSync('.env')"`, `node -e "rimraf.sync('.env')"`],
   ])('算：%s', (command) => expect(found(command)).toBe(true));
-  it.each(['rm .env.example', 'rm src/a.ts', 'rm src/.env', 'rm -rf packages/pa', 'rm *.env', 'rm $F', 'echo rm .env', 'ls -la .env', 'git commit -m "rm .env"', 'grep rm .env', `node -e "glob.sync('.env')"`])('不算：%s', (command) => expect(found(command)).toBe(false));
+  it.each(['rm .env.example', 'rm src/a.ts', 'rm src/.env', 'rm -rf packages/pa', 'rm *.env', 'rm $F', 'rm "$TMP/server.pem"', 'echo rm .env', 'ls -la .env', 'git commit -m "rm .env"', 'grep rm .env', `node -e "glob.sync('.env')"`])('不算：%s', (command) => expect(found(command)).toBe(false));
+});
+
+describe('改写已有的真实凭据文件', () => {
+  for (const file of ['.env', 'packages/pa/.env', '.env.example', 'src/a.ts']) writeFileSync(join(own, file), 'x');
+  const found = (c: string) => overwritesCredentials(c, [own], (p) => /[\\/]\.env$/.test(p));
+  it.each([
+    ...['> .env', ': > .env', 'echo x > .env', 'echo x>.env', 'echo x >> .env', 'echo x >| .env', 'ls &> .env', 'ls &>> .env', 'ls 2> .env', 'exec 3> .env', `echo x > '.env'`, 'echo x > "$PWD/.env"', 'echo x > "$ROOT/.env"', 'cp a "$(dirname "$0")/.env"', 'python a.py > .env 2>&1', 'ls & echo x > .env'],
+    ...['cd packages/pa && echo x > .env', '(echo x > .env)', '{ echo a; echo b; } > .env', 'for i in 1; do echo $i >> .env; done', 'echo "$(echo x > .env)"', 'bash -c "echo x > .env"', `cmd /c "echo x>.env"`, `echo it's; echo x > .env`, '"x" *> .env'],
+    ...['cat > .env <<EOF\nA=1\nEOF', 'cat <<EOF >> .env\nA=1\nEOF', 'cat > src/a.ts <<EOF\nx\nEOF\necho x > .env', 'bash <<EOF\necho x > .env\nEOF', 'cat <<EOF | sh\necho x > .env\nEOF'],
+    ...['cp src/a.ts .env', 'cp -f src/a.ts ./.env', 'cp .env.example .env', 'cp src/a.ts .env 2>/dev/null', 'cp a b packages/pa/.env', 'mv src/a.ts .env', 'copy /y a .env', 'Copy-Item src/a.ts .env -Force', 'Copy-Item -Destination .env -Path src/a.ts', 'mi src/a.ts -Destination:.env', 'env X=1 cp a .env', 'find . -name x | xargs cp a .env'],
+  ])('算：%s', (command) => expect(found(command)).toBe(true));
+  it.each([
+    ...['echo x > .env.example', 'echo x > notes.md', 'npm test > out.log 2>&1', 'npm test 2>/dev/null', 'cat .env > x', 'cat < .env', 'echo x > src/.env', 'echo x > "$F"', 'echo x > "$TMP/server.pem"', 'echo x > "$ROOT/notes.md"', 'echo x > *.env'],
+    ...['echo "a > .env"', `grep -n '> .env' src/a.ts`, 'git commit -m "write > .env"', 'cat > src/a.ts <<EOF\necho x > .env\nEOF', `cat > run.sh <<'EOF'\ncp a .env\nEOF`, 'cat > src/a.ts <<EOF\nEOF\nls'],
+    ...['cp .env.example src/.env', 'cp .env src/', 'mv a b', 'cp .env', 'ls -la .env', 'rm .env', 'node --env-file=.env a.mjs > out.log'],
+  ])('不算：%s', (command) => expect(found(command)).toBe(false));
 });

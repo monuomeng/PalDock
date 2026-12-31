@@ -9,15 +9,26 @@ import { statOf } from './script-check.js';
  */
 export const deletesRoot = (command: string, own: string, from: readonly string[]): boolean => deletes(command, from, (word, dir) => coversRoot(word, dir, own));
 
-/** 命令里直接点名要删真实的凭据文件（读它要用户批的那一类；样例文件不算）。通配、整个目录、变量算出来的名字看不出来（已知限制）。 */
+/** 命令里直接点名要删真实的凭据文件（读它要用户批的那一类；样例文件不算）。通配、整个目录、名字写在变量里的看不出来（已知限制）。 */
 export const deletesCredentials = (command: string, from: readonly string[], sensitive: (path: string) => boolean): boolean =>
-  deletes(command, from, (word, dir) => {
-    const path = resolve(dir, word);
-    return !/[*?$`%]/.test(word) && sensitive(path) && statOf(path)?.isFile() === true;
-  });
+  deletes(command, from, realCredential(sensitive));
 
-/** 命令里写出来的删除目标，从 from 起的哪个目录算上符合 hits 就算。 */
-function deletes(command: string, from: readonly string[], hits: (word: string, dir: string) => boolean): boolean {
+/**
+ * 命令会不会改写已有的真实凭据文件：输出重定向写到它（> .env、>> .env），cp、mv 盖掉它。和删是同一条规矩：原来的内容一般不在 git 里，找不回来。
+ * tee、sed -i、truncate、dd 这些点了名的，读凭据的规则已经会问；还没有这个文件的（第一次从样例复制出 .env）不算。
+ */
+export const overwritesCredentials = (command: string, from: readonly string[], sensitive: (path: string) => boolean): boolean =>
+  deletes(command.replace(HEREDOC_BODY, (all, head: string) => (SHELL_READS.test(head) ? all : head)).replace(REDIRECTS_ALL, '>'), from, realCredential(sensitive), true) || fedCommands(command).some((fed) => overwritesCredentials(fed, from, sensitive));
+
+const realCredential = (sensitive: (path: string) => boolean) => (written: string, dir: string): boolean => {
+  // 目录写在变量里、名字写明了的（"$ROOT/.env"）：变量可能就是这个目录，按这里的那一份看
+  const word = written.replace(/^.*[$`%][^\\/]*[\\/](?=[^\\/]+$)/, '');
+  const path = resolve(dir, word);
+  return !/[*?$`%]/.test(word) && sensitive(path) && statOf(path)?.isFile() === true;
+};
+
+/** 命令里写出来的删除目标（writes 时是改写的目标），从 from 起的哪个目录算上符合 hits 就算。 */
+function deletes(command: string, from: readonly string[], hits: (word: string, dir: string) => boolean, writes = false): boolean {
   let dirs = [...from];
   const covers = (word: string): boolean => dirs.some((dir) => hits(word, dir));
   const walk = (part: string): boolean => {
@@ -51,6 +62,10 @@ function deletes(command: string, from: readonly string[], hits: (word: string, 
         if (to !== undefined && !/[$`%*?]/.test(to) && dirs.length <= 16) dirs = [...new Set([...dirs, ...dirs.map((dir) => resolve(dir, to))])];
         continue;
       }
+      if (writes) {
+        if (COPIERS.test(program) && copiedTo(args).some(covers)) return true;
+        continue;
+      }
       if (program === 'find' && FIND_DELETES.test(args.join(' ')) && listed(program, args).some(covers)) return true;
       const code = inlineCode(program, args);
       if (code !== null && codeDeletes(code, covers)) return true;
@@ -59,15 +74,31 @@ function deletes(command: string, from: readonly string[], hits: (word: string, 
       if (targets.some(covers)) return true;
       if (source !== null && targets.every((t) => /^(?:\{\}|\$_.*|\$PSItem.*)$/i.test(t)) && programsOf(source).some((s) => listed(s.program, s.args).some(covers))) return true;
     }
+    if (writes) return [...text.matchAll(REDIRECTED)].some((m) => m[1] !== undefined && covers(m[1].replace(/["']/g, '')));
     return [...text.matchAll(DOTNET_DELETES)].some((m) => covers(m[2]!));
   };
   const text = command.replace(HERE, '.');
   if (walk(text)) return true;
+  if (writes) return false;
   // 喂给解释器的正文：代码里的删除，和它去跑的命令
   return fedText(text, programsOf).some((fed) => fed.kind === 'code' && codeDeletes(fed.text, covers)) || fedCommands(text).some(walk);
 }
 
 const DELETERS = /^(?:rm|rmdir|rd|del|erase|remove-item|ri|rimraf|del-cli|trash|unlink|shred)$/;
+const COPIERS = /^(?:cp|copy|copy-item|cpi|mv|move|move-item|mi)$/;
+/** cp、mv 写到哪：PowerShell 点明的 -Destination，否则是最后一个操作数。 */
+function copiedTo(args: readonly string[]): string[] {
+  const named = args.flatMap((a, i) => (/^-Dest\w*$/i.test(a) ? [args[i + 1] ?? ''] : (/^-Dest\w*:(.+)$/i.exec(a)?.[1] ?? [])));
+  const redirected = args.findIndex((a) => /^(?:\d|&)?[<>]/.test(a));
+  return named.length > 0 ? named : operands(args.slice(0, redirected < 0 ? undefined : redirected)).slice(1).slice(-1);
+}
+/** 引号外面的输出重定向写到的文件（m[1]）；双引号里有 $(…) 的，里面也看。 */
+const REDIRECTED = /"(?:[^"\\$`]|\\.|\$(?!\())*"|'[^']*'|>>?\s*((?:"[^"]*"|'[^']*'|[^\s;|&()<>"'])+)/g;
+/** &>、>|、PowerShell 的 *>：按普通的重定向看，免得里面的 & 和 | 被当成分隔符。 */
+const REDIRECTS_ALL = /&>>?|\*>>?|>\|/g;
+/** heredoc：打开它的那一行和正文。写进文件的正文不是命令，喂给 shell 的是。 */
+const HEREDOC_BODY = /^(.*(?<!<)<<-?[ \t]*(["']?)([\w.-]+)\2.*\r?\n)(?:[\s\S]*?\n)??[ \t]*\3(?=[ \t]*(?:\r?\n|$(?![\s\S])))/gm;
+const SHELL_READS = /(?:^|[\s|;&(])(?:\S*\/)?(?:ba|z|da|k)?sh(?=\s|$)/;
 /** 现在所在的目录，几种写法。 */
 const HERE = /\$\(\s*pwd\s*\)|`pwd`|\$\{PWD\}|\$PWD(?:\.Path)?\b|\(\s*(?:Get-Location|gl|pwd)\s*\)(?:\.Path)?|%CD%/gi;
 const FIND_DELETES = /(?:^|\s)-(?:delete|(?:exec|execdir|ok|okdir)\s+(?:\S*\/)?(?:rm|rmdir|unlink|shred))(?=\s|$)/;

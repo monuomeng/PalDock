@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { CD_WORD, cdTarget, commandWords, fedCommands, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 import { dynamicNames, isComputed } from './dynamic-names.js';
-import { deletesRoot } from './deletes.js';
+import { deletesCredentials, deletesRoot, overwritesCredentials } from './deletes.js';
 
 /**
  * npm / pnpm / yarn 跑的脚本现在写的是什么（2026-12-31 Willem 补充二：测试和构建入口看实际脚本和它的变化，不能只信命令名）。
@@ -21,6 +21,8 @@ export interface ScriptLook {
   prints: { text: string; dir: string }[];
   /** 正文里有删整个项目的。 */
   deletesRoot: boolean;
+  /** 正文里有点名删掉或改写真实凭据文件的。 */
+  losesCredentials: boolean;
   /** 会跑到的正文，给代批的人看。 */
   bodies: readonly ScriptBody[];
   /** 正文的哈希：「本任务内同范围」绑定它。 */
@@ -180,7 +182,7 @@ export const realPath = (base: string, path: string): string | null => {
  * 命令里跑了哪些脚本；一个都没有返回 null。hint 是记下的目录，lost 是它不能当真（有过认不出的 cd）。
  * 换了包（--prefix、-C、--filter、-w、yarn workspace）或目录不能当真时，项目里每一份有同名脚本的 package.json 都看，按最严的一份判。
  */
-export function lookAtScripts(command: string, own: string, cwd: string | undefined, shell: CommandContext['shell'], hint: string = own, lost = false): ScriptLook | null {
+export function lookAtScripts(command: string, own: string, cwd: string | undefined, shell: CommandContext['shell'], hint: string = own, lost = false, sensitive: (path: string) => boolean = () => false): ScriptLook | null {
   let dir = cwd ?? hint;
   let known = cwd !== undefined;
   const bodies: ScriptBody[] = [];
@@ -188,6 +190,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   const prints: ScriptLook['prints'] = [];
   let unclear: string | undefined;
   let wipes = false;
+  let loses = false;
   const visited = new Set<string>();
   /** 写在括号、循环里的 cd 可能换到的目录。 */
   let reach: string[] = [];
@@ -205,6 +208,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     // 正文里又去跑别的脚本：换了包的、交给 turbo 这类去跑的，接着看
     for (const { body } of read) {
       wipes ||= deletesRoot(body, own, [at]);
+      loses ||= deletesCredentials(body, [at], sensitive) || overwritesCredentials(body, [at], sensitive);
       inside(body, at);
       const dynamic = dynamicNames(body);
       if (dynamic) withNames(dynamic.expand, () => inside(dynamic.command, at));
@@ -373,6 +377,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     ...(unclear ? { unclear } : {}),
     prints,
     deletesRoot: wipes,
+    losesCredentials: loses,
     bodies,
     sha256: createHash('sha256').update(JSON.stringify(bodies)).digest('hex'),
   };
