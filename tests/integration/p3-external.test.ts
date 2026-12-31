@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import {
   ChannelService,
   CoordinatorService,
+  DeliveryService,
   IntegrationService,
   McpGateway,
   PlanService,
@@ -180,6 +181,8 @@ let tasks: TaskService;
 let integration: IntegrationService;
 let stopper: StopService;
 let gatewayRef: McpGateway;
+/** 只有要用免打扰的用例才接上。 */
+let delivery: DeliveryService | undefined;
 const gatewayOf = () => gatewayRef;
 let workspaceId: string;
 let credentials: MemoryCredentials;
@@ -210,7 +213,8 @@ beforeEach(async () => {
     stopper.onEvents(batch);
   };
   const log = (message: string) => logs.push(message);
-  const gateway = new McpGateway({ store, publish, plans: () => plans, coordinator: () => coordinator });
+  delivery = undefined;
+  const gateway = new McpGateway({ store, publish, plans: () => plans, coordinator: () => coordinator, delivery: () => delivery });
   runtime.gateway = gateway;
   gatewayRef = gateway;
   supervisor = new RunSupervisor({
@@ -990,6 +994,81 @@ describe('P3 外部消息进主会话', () => {
     expect(store.plans.getPlan(planId)!.status).toBe('proposed');
     adapter.click('wang', now.buttons.find((b) => b.label === '确认')!.token);
     await until(() => store.plans.getPlan(planId)!.status, (s) => s === 'confirmed', '新按钮确认');
+  });
+
+  /** 群里说一句 /sessions 让这个群出现，放行它；project：设成这个群的项目（不给就还没设）。 */
+  async function openGroup(project: string | null) {
+    adapter.groupSay('wang', '/sessions');
+    const [group] = await until(() => channels.listGroups(), (g) => g.length === 1, '群会话');
+    store.channels.setConversation(group!.id, group!.version, { groupAllowed: true, defaultWorkspaceId: project });
+    return () => store.channels.getConversation(group!.id)!;
+  }
+
+  it('群里说一句、助手用 set_focus(0) 结束免打扰：拿回的、发回群里的都只有这个项目的；别处的只有件数，全文只在个人空间', async () => {
+    const personal = store.tasks.ensurePersonalSpace(join(root, 'personal'));
+    const far = store.tasks.ensureWorkspace('别的项目', join(root, 'far')).id;
+    const shown: string[] = [];
+    delivery = new DeliveryService({ store, publish: () => {}, publishEphemeral: (e) => void (e.type === 'delivery.interrupt' && shown.push(e.body)), log: () => {}, presence: () => ({ uiRunning: true, locked: false, idle: false }), sessionOfTask: () => undefined, toPhone: () => false });
+    delivery.set({ minutes: 60, mode: 'silent', exceptions: [] });
+    for (const [key, where, title] of [['inspect:1', workspaceId, '本项目的甲'], ['inspect:2', far, '别处的乙'], ['todo:3', personal.id, '私事丙']] as const) {
+      store.focus.track({ matterKey: key, class: 'result', workspaceId: where, taskId: null, sessionId: null, title });
+      store.focus.markHeld(key);
+    }
+    const group = await openGroup(workspaceId);
+    adapter.groupSay('wang', '不用拦着了，都放出来吧');
+    const run = await coordRun(1);
+    const told = run.call('set_focus', { minutes: 0 }) as { active: boolean; summary: string };
+    expect(told).toMatchObject({ active: false });
+    expect(told.summary).toMatch(/结束。\n巡检 1 条：本项目的甲\n别的项目的和个人的还有 2 件，全文在个人空间的对话里。$/);
+    run.succeed(told.summary);
+    await until(() => adapter.groupCards().find((c) => c.lines.join('').includes('本项目的甲')), (c) => c !== undefined, '群里的回复');
+    const inGroup = JSON.stringify([told, adapter.groupCards(), store.coordinator.recentMessages(group().mainSessionId!, 50)]);
+    expect(inGroup).not.toMatch(/别处的乙|私事丙/);
+    // 全文他自己看得到：个人空间的对话里一份，通知一份
+    const [own] = store.coordinator.mainSessions(personal.id);
+    expect(store.coordinator.recentMessages(own!.sessionId, 5).at(-1)!.body).toMatch(/私事丙[^]*本项目的甲；别处的乙/);
+    expect(shown.at(-1)).toMatch(/私事丙[^]*本项目的甲；别处的乙/);
+  });
+
+  it('群接不进个人空间：没设项目时说话、/use、/sessions、/switch 都到不了，回话里也不提；设了项目以后也一样', async () => {
+    const personal = store.tasks.ensurePersonalSpace(join(root, 'personal'));
+    // 有两个项目时，没设项目的群才不会默认用唯一的那个
+    store.tasks.ensureWorkspace('别的项目', join(root, 'far'));
+    coordinator.newSession(personal.id, '家里的事');
+    const group = await openGroup(null);
+    const tried = async (texts: readonly string[]) => {
+      for (const text of texts) {
+        const n = adapter.groupCards().length;
+        adapter.groupSay('wang', text);
+        await until(() => adapter.groupCards().length, (now) => now > n, `群里「${text}」有回话`);
+        const bound = group().mainSessionId;
+        expect(bound === null || store.coordinator.getMainSession(bound)!.workspaceId === workspaceId, text).toBe(true);
+        expect(group().defaultWorkspaceId, text).not.toBe(personal.id);
+      }
+    };
+    const ways = ['提醒我交房租', `/use ${personal.name}`, '/use 1', '/sessions', `/switch ${personal.name} 1`, '/switch 1'];
+    await tried(ways);
+    expect(group()).toMatchObject({ mainSessionId: null, defaultWorkspaceId: null });
+    expect(runtime.of('协调')).toEqual([]);
+    await tried(['/use repo', ...ways.slice(1), `/switch repo 1`, '改一下登录页']);
+    (await coordRun(1)).succeed('好');
+    expect(JSON.stringify(adapter.groupCards())).not.toMatch(/家里的事/);
+    expect(store.coordinator.mainSessions(personal.id).map((s) => store.channels.conversationOfMainSession(s.sessionId))).toEqual(store.coordinator.mainSessions(personal.id).map(() => undefined));
+  });
+
+  it('一段对话最多接一个外部聊天：单聊接着个人空间的那段，群再接不上去，查出来的始终是单聊', async () => {
+    const personal = store.tasks.ensurePersonalSpace(join(root, 'personal'));
+    const own = coordinator.newSession(personal.id, '家里的事').sessionId;
+    adapter.say('wang', '/sessions');
+    await until(() => store.channels.activeDirectConversations()[0], (c) => c !== undefined, '单聊');
+    adapter.say('wang', `/switch ${coordinator.overview().findIndex((s) => s.session.sessionId === own) + 1}`);
+    await cardTitled(/^已切换到 .*家里的事$/);
+    const group = await openGroup(workspaceId);
+    // 命令走不到这里，直接在库这一层试：换过去的不换，头一次接的由唯一索引拒掉
+    expect(store.channels.switchMainSession(group().id, own, personal.id)).toBeUndefined();
+    expect(() => store.channels.setMainSession(group().id, own)).toThrow('对象已存在');
+    expect(group().mainSessionId).toBeNull();
+    expect(store.channels.conversationOfMainSession(own)).toMatchObject({ kind: 'dm' });
   });
 
   it('群里 @ 它提的简单计划：不自动开始，卡片等他确认；单聊里说的照常排', async () => {
