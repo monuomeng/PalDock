@@ -22,8 +22,13 @@ const code = (command: string) => command.replace(/'[^']*'/g, "''").replace(/"(?
 
 /** 引号里的字换成等长的占位，位置和原文对得上。 */
 const masked = (command: string) => command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => q[0] + '_'.repeat(q.length - 2) + q[0]);
-/** 整个词都是普通的字、只是加了引号（"sudo"、s""udo）：和不加一样。转义过的引号（\"）不算。 */
-const plainQuotes = (command: string) => command.replace(/(?<=^|[\s;&|({])(?:[\w./-]|\\(?!["'])|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g, (word) => word.replace(/["']/g, ''));
+/**
+ * 整个词都是普通的字、只是加了引号（"sudo"、s""udo）：和不加一样。引号前面有反斜杠的有两种读法，都给：
+ * cmd 和 PowerShell 里是路径分隔符（bin\"runas" 就是 bin\runas），bash 里是转义，那个引号不能去。
+ */
+const plainQuotes = (command: string): string[] => [...new Set([UNQUOTED, UNESCAPED].map((word) => command.replace(word, (w) => w.replace(/["']/g, ''))))];
+const UNQUOTED = /(?<=^|[\s;&|({])(?:[\w./\\-]|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
+const UNESCAPED = /(?<=^|[\s;&|({])(?:[\w./-]|\\(?!["'])|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
 
 /** 外壳带着一段脚本：bash -c '…'、bash -euo pipefail -c '…'、eval '…'、powershell -Command …、iex '…'、cmd /c "…"。 */
 const WRAPPED = new RegExp(
@@ -35,7 +40,11 @@ const SHELL_PATH = /(?<=^|[\s;&|({])(["'])[^"']*[\\/]((?:(?:ba|z|da)?sh|powershe
 
 /** 外壳带着的每一段脚本，和解释它的 shell（看不出是 bash 还是别的时不给）。 */
 export function wrappedScripts(command: string): { script: string; shell: CommandShell | undefined }[] {
-  const text = plainQuotes(command.replace(SHELL_PATH, '$2'));
+  const found = plainQuotes(command.replace(SHELL_PATH, '$2')).flatMap(scriptsIn);
+  return found.filter((one, i) => found.findIndex((o) => o.script === one.script && o.shell === one.shell) === i);
+}
+
+function scriptsIn(text: string): { script: string; shell: CommandShell | undefined }[] {
   const mask = masked(text);
   return [...mask.matchAll(WRAPPED)].flatMap((m) => {
     const at = m.index + m[0].length;
@@ -68,9 +77,9 @@ export function userOnly(command: string, shell?: CommandShell, windows = false,
   // bash 里 \\ 是转义出来的一个反斜杠，//a/b 只有在 Windows 上才是网络路径
   const found = network && (shell !== 'posix' || windows) ? networkIn(command, shell) : undefined;
   if (found) return networkNote(found);
-  const bare = code(plainQuotes(command));
-  if (CLIPBOARD.test(bare)) return { kind: 'clipboard', note: '要读你的剪贴板，里面可能是刚复制的口令。' };
-  if (ELEVATED.test(bare) || /(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b/i.test(command)) return { kind: 'elevated', note: '要换成管理员身份运行。' };
+  const readings = plainQuotes(command).map(code);
+  if (readings.some((bare) => CLIPBOARD.test(bare))) return { kind: 'clipboard', note: '要读你的剪贴板，里面可能是刚复制的口令。' };
+  if (readings.some((bare) => ELEVATED.test(bare)) || /(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b/i.test(command)) return { kind: 'elevated', note: '要换成管理员身份运行。' };
   if (depth >= 2) return null;
   for (const inner of wrappedScripts(command)) {
     const hit = userOnly(inner.script, inner.shell, windows, network, depth + 1);
