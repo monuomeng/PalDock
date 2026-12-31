@@ -1,5 +1,6 @@
 import type { CommandShell } from './filter-patterns.js';
 import { maskFilterPatterns } from './filter-patterns.js';
+import { startsAsOther } from './start-options.js';
 
 /** 不管哪一轮、哪种写法都只能由用户批的几类命令（2026-12-31）：连网络路径、读剪贴板、换成管理员身份。只看文字，不碰文件系统。 */
 export type UserOnly = { kind: 'network_path' | 'clipboard' | 'elevated'; note: string };
@@ -29,6 +30,13 @@ const masked = (command: string) => command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g
 const plainQuotes = (command: string): string[] => [...new Set([UNQUOTED, UNESCAPED].map((word) => command.replace(word, (w) => w.replace(/["']/g, ''))))];
 const UNQUOTED = /(?<=^|[\s;&|({])(?:[\w./\\-]|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
 const UNESCAPED = /(?<=^|[\s;&|({])(?:[\w./-]|\\(?!["'])|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
+
+const STARTS = new RegExp(String.raw`${AT}(saps|start|Start-Process)(?:\.exe)?(?=\s)`, 'gi');
+/** Start-Process 换一个身份去跑。start 在 cmd、bash 里是另一条命令，选项不一样，只看点明换身份的。 */
+const startedAsOther = (command: string, shell: CommandShell | undefined): boolean => {
+  const text = command.replace(/(["'])(saps|start|Start-Process)\1/gi, '$2').replace(/"(?:[^"\\]|\\.)*"/g, (q) => (/\$\(/.test(q) ? q.replace(/"/g, ' ') : q));
+  return [...masked(text).matchAll(STARTS)].some((m) => startsAsOther(text.slice(m.index + m[0].length), shell === 'powershell' || !/^start$/i.test(m[1]!)));
+};
 
 /** 外壳带着一段脚本：bash -c '…'、bash -euo pipefail -c '…'、eval '…'、powershell -Command …、iex '…'、cmd /c "…"。 */
 const WRAPPED = new RegExp(
@@ -80,6 +88,7 @@ export function userOnly(command: string, shell?: CommandShell, windows = false,
   const readings = plainQuotes(command).map(code);
   if (readings.some((bare) => CLIPBOARD.test(bare))) return { kind: 'clipboard', note: '要读你的剪贴板，里面可能是刚复制的口令。' };
   if (readings.some((bare) => ELEVATED.test(bare)) || /(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b/i.test(command)) return { kind: 'elevated', note: '要换成管理员身份运行。' };
+  if (startedAsOther(command, shell)) return { kind: 'elevated', note: '要换一个身份去跑，或者带了认不出的启动选项。' };
   if (depth >= 2) return null;
   for (const inner of wrappedScripts(command)) {
     const hit = userOnly(inner.script, inner.shell, windows, network, depth + 1);

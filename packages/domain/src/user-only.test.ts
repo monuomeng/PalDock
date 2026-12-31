@@ -28,6 +28,19 @@ describe('只能由用户批的几类', () => {
     expect(userOnly('bash -c "cat //nas/a/b"', 'posix', true)?.kind).toBe('network_path');
     expect(userOnly(`bash -c "npm test; node -e \\"require('child_process').execSync('pbpaste')\\""`)?.kind).toBe('clipboard');
   });
+  it('Start-Process 换一个身份去跑的，每种写法都算；清单里的选项不算', () => {
+    const asOther = [
+      ...['-Verb RunAsUser', '-Verb Print', '-Verb:RunAsUser', '-Ver runasuser', '-Verb "RunAsUser"', '-Verb', '–Verb RunAsUser', '-Verb $v', '-Credential admin', '-Cr admin', '-Cred:$c', '-V`erb RunAsUser', '-ea Stop -Verb RunAsUser', '-What x -Nope y', '@options'].map((x) => `Start-Process git status ${x}`),
+      ...['saps -Cr admin git status', 'start git status -Credential admin', 'a; Start-Process git status -Verb Print', "Start-Process git @('status') -Verb Print", 'Start-Process git status `\n -Verb RunAsUser', '& "Start-Process" git status -Verb Print'],
+      ...['powershell -Command "Start-Process git status -Verb RunAsUser"', "iex 'saps git status -Cr admin'", 'powershell Start-Process git status -Verb Print', '& { Start-Process git status -Verb Print }', 'echo "$(Start-Process git status -Verb Print)"'],
+    ];
+    for (const c of asOther) expect(userOnly(c, 'powershell')?.kind, c).toBe('elevated');
+    const plain = ['', '-Verb open', '-Verb:Open', '-Wait -NoNewWindow', '-NNW -PassThru', '-wa 0 -ea Stop', '-Wi Hidden', '-Wo src', '-RSO out.txt', '-LoadUserProfile', '-Confirm:$false', '-ov o; git log -Verb x'].map((x) => `Start-Process git status ${x}`);
+    for (const c of [...plain, "Start-Process git -ArgumentList '-C','a' -Wait", 'Start-Process git "-credential x"', 'echo "Start-Process git status -Verb Print"', 'git log --grep Start-Process -Verb']) expect(userOnly(c, 'powershell'), c).toBeNull();
+    // cmd 的 start、macOS 上叫 start 的程序，选项是另一套
+    for (const c of ['start npm run dev -p 3000', 'start "" -x a.txt']) expect(userOnly(c, 'posix'), c).toBeNull();
+  });
+
   it('剪贴板、提权只看命令的位置', () => {
     for (const c of ['git log | xclip -o', 'a; Get-Clipboard', '[Windows.Forms.Clipboard]::GetText()']) expect(userOnly(c)?.kind, c).toBe('clipboard');
     for (const c of ['echo a | xclip -selection c', 'echo a | xsel -ib', 'cat docs/pbpaste.md', 'git log --grep=sudo', 'cat sudo.md', "echo '; sudo x'"]) expect(userOnly(c), c).toBeNull();
