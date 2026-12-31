@@ -673,7 +673,7 @@ export class TodoService {
   toolUpdate(args: PersonalToolArgs<'todo_update'>, { mayEdit, mayConfirm }: { mayEdit: boolean; mayConfirm: boolean }, sessionId: string | null, runId: string | null = null): ToolUpdateResult {
     const todo = this.store.todos.get(args.id);
     if (!todo || !this.visibleToPersonal(todo)) throw new CodedError('not_found', '没有这条待办');
-    if (args.repeat) return this.toolReminder(todo, args, mayConfirm, sessionId, runId);
+    if (args.repeat || args.stopRemind) return this.toolReminder(todo, args, mayConfirm, sessionId, runId);
     const settling = settlingOf(args, todo);
     // 带周期提醒的改完成：说不清是今天这次还是以后都不用（监督复审 3d3b85e 第 A 条），不改、问他
     const recurring = settling === 'done' ? this.liveRecurring(todo.id) : undefined;
@@ -681,7 +681,7 @@ export class TodoService {
       return {
         applied: false,
         ask: `「${todo.title}」是${recurrenceText(recurring.rule!)} 的周期提醒。是今天这次做完了，还是以后都不用提醒了？`,
-        note: '把 ask 原样问他。今天这次做完了就不用改；以后都不用提醒了用 status cancelled（同样要他这一轮亲口说）。',
+        note: '把 ask 原样问他。今天这次做完了就不用改；以后都不用提醒了用 stopRemind（同样要他这一轮亲口说）。',
       };
     }
     if (settling && !mayConfirm) return { applied: false, ask: SETTLE_ASK[settling](todo.title), note: ASK_OWNER };
@@ -718,31 +718,43 @@ export class TodoService {
   }
 
   /**
-   * todo_update 的 repeat（换掉周期提醒的时间）：只认你本人那一轮，改成了宿主在对话里点名说一句。
+   * todo_update 的 repeat（换掉周期提醒的时间）和 stopRemind（不用再提醒了）：只认你本人那一轮，改成了宿主在对话里点名说一句。
+   * 停提醒：周期的整条取消（待办页能重新打开），一次性的只停提醒、待办留着。
    */
-  private toolReminder(todo: TodoRecord, { id: _id, version, repeat, ...rest }: PersonalToolArgs<'todo_update'>, mayConfirm: boolean, sessionId: string | null, runId: string | null): ToolUpdateResult {
-    if (Object.values(rest).some((v) => v !== undefined)) throw new CodedError('bad_request', 'repeat 一次只给一个，不和别的改动一起给');
+  private toolReminder(todo: TodoRecord, { id: _id, version, repeat, stopRemind, ...rest }: PersonalToolArgs<'todo_update'>, mayConfirm: boolean, sessionId: string | null, runId: string | null): ToolUpdateResult {
+    if (Object.values(rest).some((v) => v !== undefined) || (repeat && stopRemind)) throw new CodedError('bad_request', 'repeat、stopRemind 一次只给一个，也不和别的改动一起给');
     if (!OPEN_TODO_STATUSES.includes(todo.status)) throw new CodedError('conflict', `「${todo.title}」已经了结了，要改提醒先重新打开`);
-    const rule = ruleOf(repeat!);
-    const problem = recurrenceProblem(rule);
+    const rule = repeat ? ruleOf(repeat) : null;
+    const problem = rule && recurrenceProblem(rule);
     if (problem) throw new CodedError('bad_request', `repeat 不对：${problem}`);
     const now = this.now();
     const ask = (text: string, note: string): ToolUpdateResult => ({ applied: false, ask: text, note });
-    if (!mayConfirm) return ask(`要把「${todo.title}」改成${recurrenceText(rule)} 提醒吗？`, ASK_OWNER);
+    if (!mayConfirm) return ask(rule ? `要把「${todo.title}」改成${recurrenceText(rule)} 提醒吗？` : `「${todo.title}」以后都不用提醒了，对吗？`, ASK_OWNER);
     const recurring = this.liveRecurring(todo.id);
     const once = this.store.todos.triggersOf(todo.id).find((t) => t.kind === 'once' && t.nextFireAt !== null);
+    if (stopRemind && !recurring && !once) return ask(`「${todo.title}」现在没有要响的提醒，什么都没改。是要把这条待办取消吗？`, ASK_OWNER);
     const same = this.sameTitle(todo, sessionId, runId, now);
     if (same) return ask(same, '说的是哪一条要他挑：把 ask 原样问他，不要自己选；他挑了，在那一轮再改。');
     if (todo.version !== version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
     const held = this.heldFires(todo.id);
-    const next = nextFire(rule, now, recurring?.activeFrom, recurring?.activeTo);
-    if (!next) throw new CodedError('bad_request', '这样改以后没有要响的了');
-    this.deps.publish(this.store.todos.resetReminders(todo.id, { rule, nextFireAt: next.toISOString() }).events);
-    const from = recurring ? `从${recurrenceText(recurring.rule!)} 改成${recurrenceText(rule)}` : `改成${recurrenceText(rule)}`;
-    const dropped = once ? `原来 ${whenText(new Date(once.nextFireAt!), now)} 那一次不再响。` : '';
-    const late = held.length ? `${held.map((d) => whenText(d, now)).join('、')} 那一次正压在免打扰里，结束时还会补响。` : '';
-    const text = `按你说的，「${todo.title}」的提醒${from}，下次 ${whenText(next, now)}。${dropped}${late}不对就直接说。${this.heldNote(todo, now, 'reply', sessionId)}`;
-    this.store.audit.append('assistant', 'todo.repeat_by_user_round', todo.id, 'ok');
+    let text: string;
+    if (rule) {
+      const next = nextFire(rule, now, recurring?.activeFrom, recurring?.activeTo);
+      if (!next) throw new CodedError('bad_request', '这样改以后没有要响的了');
+      this.deps.publish(this.store.todos.resetReminders(todo.id, { rule, nextFireAt: next.toISOString() }).events);
+      const from = recurring ? `从${recurrenceText(recurring.rule!)} 改成${recurrenceText(rule)}` : `改成${recurrenceText(rule)}`;
+      const dropped = once ? `原来 ${whenText(new Date(once.nextFireAt!), now)} 那一次不再响。` : '';
+      const late = held.length ? `${held.map((d) => whenText(d, now)).join('、')} 那一次正压在免打扰里，结束时还会补响。` : '';
+      text = `按你说的，「${todo.title}」的提醒${from}，下次 ${whenText(next, now)}。${dropped}${late}不对就直接说。${this.heldNote(todo, now, 'reply', sessionId)}`;
+    } else if (recurring) {
+      this.update(todo, { status: 'cancelled' });
+      text = `按你说的，「${todo.title}」不再提醒了：${recurrenceText(recurring.rule!)} 的周期提醒停掉，这条待办也取消了。要恢复，在待办页这一条点「重新打开」，或者直接说。`;
+    } else {
+      this.deps.publish(this.store.todos.resetReminders(todo.id, null).events);
+      this.store.focus.resolveMatching(this.store.todos.triggersOf(todo.id).map((t) => `todo:${t.id}:`));
+      text = `按你说的，「${todo.title}」${whenText(new Date(once!.nextFireAt!), now)} 不提醒了；待办还留着${todo.dueAt ? `，截止还是 ${whenText(new Date(todo.dueAt), now)}` : ''}。不对就直接说。`;
+    }
+    this.store.audit.append('assistant', rule ? 'todo.repeat_by_user_round' : 'todo.stop_remind_by_user_round', todo.id, 'ok');
     if (sessionId) this.reply(sessionId, text, this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group');
     return { applied: true, id: todo.id, version: this.store.todos.get(todo.id)!.version, receipt: text };
   }

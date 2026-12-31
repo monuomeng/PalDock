@@ -39,7 +39,7 @@ export const PERSONAL_TOOLS = {
   },
   todo_update: {
     description:
-      '改一条待办：字段、状态、置顶（pinned）、稍后提醒（remindAt，只另提醒一次、不改截止）、周期提醒换时间（repeat）、今天的次序（todayOrder，整天的次序换成这一份）。先用 todo_list 拿到编号和版本。完成、取消、不用他验收、换周期这几种只有他这一轮亲口说了才改，说了就直接改、不要反问；没改时结果里 applied 为 false，把 ask 原样问他。改成了的照 receipt 回他。',
+      '改一条待办：字段、状态、置顶（pinned）、稍后提醒（remindAt，只另提醒一次、不改截止）、周期提醒换时间（repeat）、不用再提醒（stopRemind）、今天的次序（todayOrder，整天的次序换成这一份）。先用 todo_list 拿到编号和版本。完成、取消、不用他验收、换周期、停提醒这几种只有他这一轮亲口说了才改，说了就直接改、不要反问；没改时结果里 applied 为 false，把 ask 原样问他。改成了的照 receipt 回他。',
     args: z
       .object({
         id: z.string().min(1),
@@ -54,7 +54,8 @@ export const PERSONAL_TOOLS = {
         nextStep: z.string().trim().max(500).nullable().optional(),
         waitingOn: z.string().trim().max(200).nullable().optional(),
         remindAt: LocalMinute.optional().describe('到这时再提醒一次（要晚于现在）'),
-        repeat: Repeat.optional().describe('换掉周期提醒的时间（不另加一条）；原来是一次性提醒的，改成周期。和 remindAt 只给一个'),
+        repeat: Repeat.optional().describe('换掉周期提醒的时间（不另加一条）；原来是一次性提醒的，改成周期。和 remindAt、stopRemind 只给一个'),
+        stopRemind: z.literal(true).optional().describe('他说不用再提醒了：周期提醒的整条取消，一次性的只停提醒、待办留着'),
         pinned: z.boolean().optional().describe('置顶 / 取消置顶'),
         todayOrder: z.array(z.string().min(1)).max(50).optional().describe('今天的次序：待办编号，先做的在前'),
       })

@@ -233,9 +233,62 @@ describe('1 改周期提醒的时间', () => {
     const edit = (args: object) => () => run.call('todo_update', { id: pills.id, version: pills.version, ...args });
     expect(edit({ repeat: { every: 'week', at: '20:00' } })).toThrow('repeat 不对：只有每周的要写 weekday');
     expect(edit({ repeat: { every: 'day', at: '22:00' }, remindAt: '2026-12-18 09:00' })).toThrow('一次只给一个');
+    expect(edit({ repeat: { every: 'day', at: '22:00' }, stopRemind: true })).toThrow('一次只给一个');
+    expect(edit({ stopRemind: false })).toThrow();
     expect(edit({ version: pills.version + 1, repeat: { every: 'day', at: '22:00' } })).toThrow('刚被改过');
     expect(rulesOf(pills.id)).toEqual([{ every: 'day', at: '21:00' }]);
     store.todos.update(pills.id, pills.version, { status: 'done' });
     expect(edit({ repeat: { every: 'day', at: '22:00' } })).toThrow('先重新打开');
+  });
+});
+
+describe('2 停提醒', () => {
+  it('「不用再提醒我吃药了」：周期的当场整条取消，不反问；回执说怎么恢复，重新打开接着响', async () => {
+    const pills = daily('吃药', '21:00');
+    const other = daily('喝水', '15:00');
+    const run = await say('不用再提醒我吃药了');
+    run.call('todo_list');
+    const done = run.call('todo_update', { id: pills.id, version: pills.version, stopRemind: true });
+    expect(done).toMatchObject({ applied: true, receipt: '按你说的，「吃药」不再提醒了：每天 21:00 的周期提醒停掉，这条待办也取消了。要恢复，在待办页这一条点「重新打开」，或者直接说。' });
+    expect(lastSystem()).toBe(done.receipt);
+    expect(store.todos.get(pills.id)!.status).toBe('cancelled');
+    expect(go(at(18, 22)).filter((b) => !b.startsWith('喝水'))).toEqual([]);
+    expect(rulesOf(other.id)).toHaveLength(1);
+    todos.act({ todoId: pills.id, expectedVersion: store.todos.get(pills.id)!.version, action: 'reopen' });
+    expect(rulesOf(pills.id)).toEqual([{ every: 'day', at: '21:00' }]);
+  });
+
+  it('一次性的只停提醒、待办和截止都留着；了结后重新打开，停掉的提醒不会自己回来', async () => {
+    const report = once('交报告', at(18, 10));
+    store.todos.update(report.id, report.version, { dueAt: at(18, 18).toISOString() });
+    const run = await say('交报告不用提醒我了');
+    expect(run.call('todo_update', { id: report.id, version: report.version + 1, stopRemind: true }).receipt).toBe('按你说的，「交报告」12 月 18 日（周五）10:00 不提醒了；待办还留着，截止还是 12 月 18 日（周五）18:00。不对就直接说。');
+    expect(store.todos.get(report.id)!.status).toBe('todo');
+    expect(live(report.id)).toEqual([]);
+    const { version } = store.todos.get(report.id)!;
+    store.todos.update(report.id, version, { status: 'done' });
+    todos.act({ todoId: report.id, expectedVersion: version + 1, action: 'reopen' });
+    expect(go(at(18, 10, 5))).toEqual([]);
+  });
+
+  it('压在免打扰里的那一次也不再补响；本来就没有提醒的不改，问是不是要取消待办', async () => {
+    const pills = daily('吃药', '21:00');
+    const plain = store.todos.create({ workspaceId: personal, title: '买牛奶', source: 'desk' }, null).record;
+    go(at(17, 20, 0));
+    delivery.set({ minutes: 180, mode: 'silent', exceptions: [] });
+    go(at(17, 21, 10));
+    const run = await say('吃药和买牛奶都不用再提醒我了');
+    expect(run.call('todo_update', { id: plain.id, version: plain.version, stopRemind: true })).toMatchObject({ applied: false, ask: '「买牛奶」现在没有要响的提醒，什么都没改。是要把这条待办取消吗？' });
+    expect(store.todos.get(plain.id)!.status).toBe('todo');
+    run.call('todo_update', { id: pills.id, version: pills.version, stopRemind: true });
+    delivery.end();
+    expect(go(at(18, 22))).toEqual([]);
+    expect(delivery.view().lastSummary ?? '').not.toContain('吃药');
+  });
+
+  it('不是本人直接说的都不停，返回问句', async () => {
+    const pills = daily('吃药', '21:00');
+    await notHisWords((run) => expect(run.call('todo_update', { id: pills.id, version: pills.version, stopRemind: true })).toMatchObject({ applied: false, ask: '「吃药」以后都不用提醒了，对吗？' }));
+    expect(rulesOf(pills.id)).toHaveLength(1);
   });
 });

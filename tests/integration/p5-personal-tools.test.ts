@@ -378,7 +378,7 @@ describe('监督 12-18 复审 3d3b85e', () => {
     expect(run.call('todo_update', { id: pills.id, version: pills.version, status: 'done' })).toEqual({
       applied: false,
       ask: '「吃药」是每天 08:00 的周期提醒。是今天这次做完了，还是以后都不用提醒了？',
-      note: '把 ask 原样问他。今天这次做完了就不用改；以后都不用提醒了用 status cancelled（同样要他这一轮亲口说）。',
+      note: '把 ask 原样问他。今天这次做完了就不用改；以后都不用提醒了用 stopRemind（同样要他这一轮亲口说）。',
     });
     expect(store.todos.get(pills.id)!.status).toBe('todo');
     const cancelled = run.call('todo_update', { id: pills.id, version: pills.version, status: 'cancelled' }) as { applied: boolean; receipt: string };
