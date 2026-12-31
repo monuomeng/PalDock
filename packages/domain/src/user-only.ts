@@ -56,15 +56,17 @@ export interface WrappedScript {
   script: string;
   shell: CommandShell | undefined;
   started?: true;
+  /** bash 双引号里没去转义的原样。外面确定是 bash 时跑的不是它，另有去掉转义的那一份。 */
+  raw?: true;
 }
 
 /** 外壳带着的每一段脚本（Start-Process 起的那条命令也算），和解释它的 shell（看不出是 bash 还是别的时不给）。 */
 export function wrappedScripts(command: string): WrappedScript[] {
   const found: WrappedScript[] = [...plainQuotes(command.replace(SHELL_PATH, '$2')).flatMap(scriptsIn), ...startedIn(command).map((script) => ({ script, shell: undefined, started: true as const }))];
-  return found.filter((one, i) => found.findIndex((o) => o.script === one.script && o.shell === one.shell && o.started === one.started) === i);
+  return found.filter((one, i) => found.findIndex((o) => o.script === one.script && o.shell === one.shell && o.started === one.started && o.raw === one.raw) === i);
 }
 
-function scriptsIn(text: string): { script: string; shell: CommandShell | undefined }[] {
+function scriptsIn(text: string): WrappedScript[] {
   const mask = masked(text);
   return [...mask.matchAll(WRAPPED)].flatMap((m) => {
     const at = m.index + m[0].length;
@@ -77,7 +79,7 @@ function scriptsIn(text: string): { script: string; shell: CommandShell | undefi
     // cmd、PowerShell 的双引号外壳里又有引号：里面那段到最后一个引号为止，写成两个的、`" 的就是一个引号
     const whole = !shell && word?.startsWith('"') ? /^"([^\n]*)"/.exec(text.slice(at))?.[1] : undefined;
     const inner = whole !== undefined && (/^[^\s;|&)}]/.test(rest.slice(word!.length)) || whole.includes('`"')) ? [whole, whole.replace(/""|`"/g, '"')] : [];
-    return [...new Set([plain, script, ...inner])].map((s) => ({ script: s, shell }));
+    return [...new Set([plain, script, ...inner])].map((s) => ({ script: s, shell, ...(s === script && s !== plain ? { raw: true as const } : {}) }));
   });
 }
 

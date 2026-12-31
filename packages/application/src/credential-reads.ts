@@ -80,7 +80,7 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
 
   for (const [i, written] of texts.entries()) {
     // 当前目录的变量写法（cat "$PWD/.env"）、前面刚写明的值（f=.env; cat "$f"）和直接写路径一样
-    const text = written.replace(/\$\{PWD\}|\$PWD(?!\w)|\$\(pwd\)/g, () => dir).replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a?: string, b?: string) => vars.get(a ?? b!) ?? all);
+    let text = written.replace(/\$\{PWD\}|\$PWD(?!\w)|\$\(pwd\)/g, () => dir).replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a?: string, b?: string) => vars.get(a ?? b!) ?? all);
     const set = /^(?:export\s+)?([A-Za-z_]\w*)=("[^"$`]*"|'[^']*'|[^\s"'$`]*)$/.exec(text);
     if (set) vars.set(set[1]!, unquote(set[2]!));
     const cd = text.match(/^(?:cd|pushd|chdir|sl|Set-Location)\s+(?:\/d\s+)?("[^"]*"|'[^']*'|\S+)$/i);
@@ -91,7 +91,13 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
       continue;
     }
     // 套了一层外壳的（bash -c "cat \\".env\\""）：里面那一段去掉转义再看一遍
-    for (const { script, shell } of wrappedScripts(text)) {
+    for (const { script, shell, raw } of wrappedScripts(text)) {
+      // 没去转义的原样不是真的要跑的：Windows 上转义用的反斜杠会当成目录分隔符，只看名字的（ls -la \".env\"）就成了读。去掉转义的那一份另外看
+      // 只在整行由 bash 解析、那一段前面的引号都配好对时才算数：PowerShell 里反斜杠不是转义，字符串到 \" 就结束了
+      if (raw && ctx.shell === 'posix' && segments(text.slice(0, text.indexOf(script) - 1)) !== null) {
+        text = text.replace(script, () => '');
+        continue;
+      }
       const inner = credentialRead(script, { ...ctx, cwd: known ? dir : undefined, hint: dir, shell: shell ?? ctx.shell });
       if (inner?.kind === 'read') for (const file of inner.files) read.add(file);
       else sweep ??= inner;

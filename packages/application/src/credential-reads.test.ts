@@ -31,7 +31,13 @@ describe('命令会不会把凭据读进来', () => {
 
   it('外面套一层 bash -c、cmd /c：里面再加一层引号也认得，只看名字的还是不算', () => {
     for (const c of ['bash -c "cat .env"', 'bash -c "cat \\".env\\""', 'bash -c "grep KEY \\".env\\" | head -2"', 'bash -euo pipefail -c "cat ./\\".env\\""', 'npm test && sh -c "head -3 \\".env\\""', `bash -c "bash -c 'cat \\".env\\"'"`]) expect.soft(kind(c), c).toBe('read');
-    for (const c of ['bash -c "ls -la \\".env\\""', 'bash -c "echo \\".env\\" >> .gitignore"', 'bash -c "cat \\"README.md\\""', 'bash -c "npm test 2>&1 | tail -5"']) expect.soft(kind(c), c).toBeNull();
+    for (const c of ['bash -c "ls -la \\".env\\""', 'bash -c "echo \\".env\\" >> .gitignore"', 'bash -c "cat \\"README.md\\""', 'bash -c "npm test 2>&1 | tail -5"', 'bash -c "ls -la \\"$DIR/.env\\""', 'bash -c "test -f \\"$DIR/.env\\" && echo yes"']) expect.soft(kind(c), c).toBeNull();
+  });
+
+  it('整行由 PowerShell 解析时反斜杠不是转义：字符串到 \\" 就结束，后面那句照样看', () => {
+    for (const c of ['bash -c "echo \\"; cat .env; echo \\""', 'cmd /c "echo \\"; cat .env; echo \\""', 'bash -c "echo \\"; Get-Content .env; echo \\""']) expect.soft(kind(c, root, 'powershell'), c).toBe('read');
+    // 外壳的字样自己就在一段引号里：引号没配好对，原文照旧看
+    expect.soft(kind(`grep 'bash -c "' .env \\"x\\" "y"`)).toBe('read');
   });
 
   it('不知道执行器在哪个目录：项目里有同名的就算', () => {
