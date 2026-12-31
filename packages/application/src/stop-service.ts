@@ -1,6 +1,6 @@
 import { CodedError, noticeRef, type PersistentEvent, type StorePort, type SubtaskRecord, type TaskRecord } from '@paldock/contracts';
 import { approvalRef, lateNote, taskIdPrefix, taskMachine, taskRef } from '@paldock/domain';
-import { titleForModel } from './handover.js';
+import { clientSinceHeSpoke, titleForModel } from './handover.js';
 import { isSolo } from './project-policy.js';
 import { nodeTitle } from './task-graph-scheduler.js';
 import { roleName } from './task-service.js';
@@ -170,6 +170,8 @@ export class StopService {
     const wake = store.coordinator.runningWake(session.sessionId);
     const trigger = wake?.messageId ? store.messages.get(wake.messageId) : undefined;
     if (trigger?.source) throw new CodedError('bad_request', `这一轮是外部客户端「${trigger.source}」的消息触发的，不能替用户结束任务；要结束的话请问他，他自己说了再办`);
+    const client = wake?.trigger === 'task_event' ? clientSinceHeSpoke(store, session.sessionId) : undefined;
+    if (client) throw new CodedError('bad_request', `用户上次说话之后，外部客户端「${client}」又发过话，这一轮不能替用户结束任务；要结束的话请问他，他自己说了再办`);
     if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束');
     const stopped = this.stop(session.sessionId, [task.id], 'coordinator');
     return { status: stopped ? 'stopped' : 'stopping', taskId: task.id, next: stopped ? '任务已停止，已告诉用户' : '正在停止，执行器退出后 PalDock 会告诉用户「已停止」' };

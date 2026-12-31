@@ -177,7 +177,7 @@ async function setup(options: { roundTimeoutMs?: number; db?: string } = {}) {
     kickoffs.onEvents(batch);
   };
   const log = (message: string) => logs.push(message);
-  gateway = new McpGateway({ store, publish, plans: () => plans, kickoff: () => kickoffs });
+  gateway = new McpGateway({ store, publish, plans: () => plans, coordinator: () => coordinator, kickoff: () => kickoffs });
   const approve = (caller: McpCaller) => void gateway.call(caller, 'submit_review', { decision: 'accept', requirementMet: true, reason: '看过了' });
   // 重启时上一套服务已停：它的回调不再算
   if (runtime) runtime.closed = true;
@@ -255,10 +255,21 @@ const node = (taskId: string, key: string): SubtaskRecord => store.tasks.listSub
 const started = (title: string, count = 1) => until(() => runs.filter((r) => r.title === title)[count - 1], (r) => r !== undefined, `${title} 第 ${count} 次`).then((r) => r!);
 const kickoffOf = (taskId: string) => store.kickoffs.latestOfTask(taskId)!;
 const statusOf = (taskId: string, status: string) => until(() => kickoffOf(taskId)?.status, (s) => s === status, `开工会 ${status}`);
-/** 主对话里的协调助手调用 answer_kickoff。 */
-function coordinatorCall(tool: 'answer_kickoff', args: unknown) {
+let rounds = 0;
+/** 主对话里的协调助手调用 answer_kickoff：缺省是任务事件开的那一轮；client 是外部客户端的话开的。 */
+function coordinatorCall(tool: 'answer_kickoff', args: unknown, client?: string) {
   const run = store.runs.createRun({ subtaskId: main.subtaskId, sessionId: main.sessionId, runtime: 'claude' }).record;
-  return gateway.call(gateway.authenticate(gateway.issue(run.id, 'coordinator', 60_000))!, tool, args) as { status: string; question?: string };
+  const wake = store.coordinator.addWake({ sessionId: main.sessionId, trigger: client ? 'user_message' : 'task_event', dedupeKey: `kickoff-round:${++rounds}`, summary: '开工会' })!.record;
+  if (client) store.coordinator.setWakeMessage(wake.id, store.messages.append(main.sessionId, 'user', '开工会', null, null, client).record.id);
+  store.coordinator.setWake(wake.id, 'running', { runId: run.id });
+  try {
+    return answerIn(run.id, tool, args);
+  } finally {
+    store.coordinator.setWake(wake.id, 'done');
+  }
+}
+function answerIn(runId: string, tool: 'answer_kickoff', args: unknown) {
+  return gateway.call(gateway.authenticate(gateway.issue(runId, 'coordinator', 60_000))!, tool, args) as { status: string; question?: string };
 }
 /** 改项目设置（带当前版本）。 */
 const settings = (patch: Parameters<Store['projectSettings']['set']>[2]) => store.projectSettings.set(workspaceId, store.projectSettings.get(workspaceId).version, patch);
@@ -297,7 +308,16 @@ describe('AU-13 开工会', () => {
     expect(wake.summary).toMatch(/^【进度.*】开工会 kick_/);
     expect(kickoffs.wakeDetail(wake.summary)).toContain(`${q!.id}. 开发助手：记住几天？`);
 
-    expect(coordinatorCall('answer_kickoff', { kickoffId: kickoff.id, brief: BRIEF, answers: [{ questionId: q!.id, answer: '30 天' }] }).status).toBe('started');
+    const reply = { kickoffId: kickoff.id, brief: BRIEF, answers: [{ questionId: q!.id, answer: '30 天' }] };
+    // 外部客户端的话开的那一轮不能替他答
+    expect(() => coordinatorCall('answer_kickoff', reply, 'Outside')).toThrow(/不能替他答开工会的问题.*notify_user/);
+    expect(store.kickoffs.get(kickoff.id)!.status).toBe('answering');
+    // 那以后他还没说过话：任务事件那一轮也不行
+    expect(() => coordinatorCall('answer_kickoff', reply)).toThrow(/不能替他答开工会的问题/);
+    store.db.run(`DELETE FROM wakes WHERE message_id IN (SELECT id FROM messages WHERE source = 'Outside')`);
+    store.db.run(`DELETE FROM messages WHERE source = 'Outside'`);
+
+    expect(coordinatorCall('answer_kickoff', reply).status).toBe('started');
     const dev = await started('dev');
     // 续用开工会那一轮的原生会话；回答和开工说明都在任务包里
     expect(dev.request.resumeThreadId).toBe(`thr_${devKickoff.request.runId}`);

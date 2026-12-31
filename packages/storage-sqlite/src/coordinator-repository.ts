@@ -124,6 +124,12 @@ const SQL = {
   doneWakes: `SELECT count(*) AS n FROM wakes WHERE session_id = ? AND status = 'done'`,
   // wakes_by_run
   wakesOfRun: `SELECT ${COLUMNS.wake()} FROM wakes WHERE run_id = ? ORDER BY id`,
+  // 走 messages_by_session
+  lastFromClient: `SELECT id, source FROM messages WHERE session_id = ? AND role = 'user' AND source IS NOT NULL ORDER BY id DESC LIMIT 1`,
+  // 走 wakes_by_session，runs 按主键核；开起来了 = 执行器报过 turn
+  startedAfter: `
+    SELECT w.message_id AS id FROM wakes w JOIN runs r ON r.id = w.run_id
+     WHERE w.session_id = ? AND w.trigger = 'user_message' AND w.message_id > ? AND r.native_turn_id IS NOT NULL ORDER BY w.id`,
   eventWakeKeysOfRun: `SELECT dedupe_key AS key FROM wakes WHERE run_id = ? AND trigger = 'task_event'`,
   listWakes: `SELECT ${COLUMNS.wake()} FROM wakes WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
   // 正在处理的那次说的是已经叫停的任务：不再重开一轮（叫停不能撤回，P4-21）；没跑完的唤醒只有几条
@@ -363,6 +369,14 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   wakesOfRun(runId: string): WakeRecord[] {
     return this.db.all<WakeRecord>(SQL.wakesOfRun, runId);
+  }
+
+  lastFromClient(sessionId: string): { id: number; source: string } | null {
+    return this.db.get<{ id: number; source: string }>(SQL.lastFromClient, sessionId) ?? null;
+  }
+
+  startedAfter(sessionId: string, messageId: number): number[] {
+    return this.db.all<{ id: number }>(SQL.startedAfter, sessionId, messageId).map((r) => r.id);
   }
 
   eventWakeKeysOfRun(runId: string): string[] {

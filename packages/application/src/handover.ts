@@ -52,6 +52,17 @@ export function openHandOvers(store: StorePort, sessionId: string, subtaskId: st
   return handOvers.filter((h) => h.attempt > spoke).map((h) => h.runId);
 }
 
+/**
+ * 他最后一次亲口说话之后，又往这个对话里发过话的外部客户端；没有为 undefined。
+ * 任务事件开的那一轮接着同一个会话，读得到那句，所以要办他的事时按「不是他本人」算；他再说话、那一轮开起来了就恢复。从库里现算，重启后一样。
+ */
+export function clientSinceHeSpoke(store: StorePort, sessionId: string): string | undefined {
+  const last = store.coordinator.lastFromClient(sessionId);
+  if (!last) return undefined;
+  const spoke = store.coordinator.startedAfter(sessionId, last.id).some((id) => isOwnWords(store, sessionId, store.messages.get(id)));
+  return spoke ? undefined : last.source;
+}
+
 /** 这份计划能不能不等你点就开始：交接那一轮提的、那个任务的新一版、交接之后你还没说过话时提的，都不行。 */
 export function handOverHoldsPlan(store: StorePort, plan: { taskId: string; proposedByRunId: string | null }): boolean {
   if (store.inspection.isUnconfirmedHandOverTask(plan.taskId)) return true;

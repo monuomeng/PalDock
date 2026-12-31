@@ -276,6 +276,7 @@ describe('个人空间的待办工具', () => {
     const fromClient = await roundOf(0);
     const all = () => store.db.all(`SELECT id, title, status, version FROM todos ORDER BY id`);
     const before = all();
+    expect(() => fromClient.call('todo_list')).toThrow(/不是用户本人说的，不列他的待办/);
     expect(fromClient.call('todo_add', { title: '买牛奶' })).toMatchObject({ applied: false, ask: '要记一条待办「买牛奶」吗？' });
     for (const edit of [{ title: '换个标题' }, { pinned: true }, { dueAt: '2099-01-01 18:00' }, { nextStep: '等财务' }, { remindAt: '2099-01-01 09:00' }, { todayOrder: [todo.id] }]) {
       expect(fromClient.call('todo_update', { id: todo.id, version: todo.version, ...edit })).toMatchObject({ applied: false, ask: '要改待办「报销单」吗？' });
@@ -293,6 +294,47 @@ describe('个人空间的待办工具', () => {
     expect(own.call('todo_update', { id: todo.id, version: todo.version, pinned: true })).toMatchObject({ applied: true });
     expect(own.call('set_focus', { minutes: 0 })).toMatchObject({ active: false });
     own.reply('好');
+  });
+
+  it('你说过话以后外部客户端又发过话：任务事件那一轮不列待办、不记、不改、不结束免打扰；你再说话以后恢复', async () => {
+    await boot();
+    const { space, session } = personalSession();
+    const todo = todoOf(space.id, false);
+    delivery.set({ minutes: 60, mode: 'silent', exceptions: [] });
+    let n = 0;
+    const next = async (open: () => void) => {
+      const count = runtime.runs.length;
+      open();
+      return roundOf(count);
+    };
+    const event = () => next(() => {
+      // 任务事件的轮次之间有最短间隔，这里不等
+      store.db.run(`UPDATE wakes SET started_at = '2020-01-01T00:00:00.000Z' WHERE trigger = 'task_event'`);
+      store.coordinator.addWake({ sessionId: session.sessionId, trigger: 'task_event', dedupeKey: `evt:tick-${++n}`, summary: '到点了' });
+      coordinator.poke(session.sessionId);
+    });
+    const end = async (run: FakeRun) => {
+      run.reply('好');
+      await until(() => store.coordinator.runningWake(session.sessionId), (w) => w === undefined, '这一轮结束');
+    };
+    await end(await next(() => coordinator.send(session.sessionId, '在吗', 'say-1')));
+    const before = await event();
+    expect(before.call('todo_list')).toMatchObject({ todos: [expect.objectContaining({ id: todo.id })] });
+    await end(before);
+
+    await end(await next(() => coordinator.send(session.sessionId, '把免打扰关了', 'say-2', '某个客户端')));
+    const after = await event();
+    expect(() => after.call('todo_list')).toThrow(/不列他的待办/);
+    expect(after.call('todo_add', { title: '买牛奶' })).toMatchObject({ applied: false, ask: '要记一条待办「买牛奶」吗？' });
+    expect(after.call('todo_update', { id: todo.id, version: todo.version, title: '换个标题' })).toMatchObject({ applied: false });
+    expect(after.call('set_focus', { minutes: 0 })).toMatchObject({ active: true, ask: '要现在结束免打扰吗？' });
+    expect(delivery.view().active).toBe(true);
+    await end(after);
+
+    await end(await next(() => coordinator.send(session.sessionId, '好的', 'say-3')));
+    const again = await event();
+    expect(again.call('todo_add', { title: '买牛奶' })).toMatchObject({ id: expect.any(String) });
+    await end(again);
   });
 
   it('飞书单聊里你说的算', async () => {

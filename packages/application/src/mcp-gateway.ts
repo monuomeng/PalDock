@@ -356,6 +356,8 @@ export class McpGateway {
       case 'todo_add':
         return todos.toolAdd(args as PersonalToolArgs<'todo_add'>, this.userOrTaskRound(caller), this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null);
       case 'todo_list':
+        // 外部客户端的话开的那一轮不列：待办是他的私事
+        this.requireUserOrTask(caller, '不列他的待办；他要看，请他自己在对话里说或看待办页');
         return todos.toolList();
       case 'todo_update':
         // 改成了的那句点名回执写进这一轮所在的对话
@@ -434,9 +436,14 @@ export class McpGateway {
     return this.deps.coordinator?.()?.ownWordsRound(caller.runId) ?? false;
   }
 
-  /** 这一轮是他本人的话或任务事件开的（读没读过别的不管）：记待办、改待办、提前结束免打扰要它。 */
+  /** 这一轮是他本人的话或任务事件开的（读没读过别的不管）：记待办、改待办、列待办、提前结束免打扰、替他回复成员要它。 */
   private userOrTaskRound(caller: McpCaller): boolean {
     return this.deps.coordinator?.()?.userOrTaskRound(caller.runId) ?? false;
+  }
+
+  /** 不是他本人的话、也不是任务事件开的那一轮不做这件事：照 instead 说的去问他。 */
+  private requireUserOrTask(caller: McpCaller, instead: string): void {
+    if (!this.userOrTaskRound(caller)) throw new CodedError('unauthorized', `这一轮不是用户本人说的，${instead}`);
   }
 
   /** 返回里只有宿主写的字和他自己起的名字的两个工具，逐个点名：project_watch；set_focus（拿回过摘要、点名过任务的除外）。 */
@@ -458,6 +465,7 @@ export class McpGateway {
       case 'kickoff_questions':
         return this.kickoffService().submitQuestions(caller.runId, (args as McpToolArgs<'kickoff_questions'>).questions);
       case 'answer_kickoff':
+        this.requireUserOrTask(caller, '不能替他答开工会的问题；要他拿主意的用 notify_user 问他，他答了在那一轮再办');
         return this.kickoffService().answer(caller.runId, args as McpToolArgs<'answer_kickoff'>);
       case 'reply_in_group':
       {
@@ -645,6 +653,7 @@ export class McpGateway {
     const { store } = this.deps;
     const request = this.ownRequest(caller, requestId);
     if (request.escalatedAt) throw new CodedError('conflict', '这条请示已经转给用户，等用户的答复');
+    if (request.status === 'open') this.requireUserOrTask(caller, '不能回复成员的请示；要回复就用 toUser=true 把问题转给他，由他答');
     const change = store.agentRequests.answer(requestId, answer, caller.runId);
     if (!change) throw new CodedError('conflict', request.status === 'answered' ? '这条请示已经回复过了' : '这条请示已经结束（任务叫停或结束）');
     this.deps.publish(change.events);

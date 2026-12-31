@@ -337,6 +337,10 @@ export interface CoordinatorStorePort {
   dropTaskWakes(taskId: string, note: string): PersistentEvent[];
   /** 这次协调助手 Run 处理的任务事件唤醒的去重键（AU-00 核对它的说法用）。 */
   eventWakeKeysOfRun(runId: string): string[];
+  /** 这个对话里最后一条外部客户端发来的话；没有为 null。 */
+  lastFromClient(sessionId: string): { id: number; source: string } | null;
+  /** 这个对话里，这条消息之后的哪几句话真的开起来了一轮（执行器报了 turn），按先后。 */
+  startedAfter(sessionId: string, messageId: number): number[];
   /** 哪几次唤醒开的这一轮，按先后。 */
   wakesOfRun(runId: string): WakeRecord[];
   /** 一天内跑过的任务事件唤醒（频率限制用）；excludePrefix 开头的（进度唤醒）不算。 */

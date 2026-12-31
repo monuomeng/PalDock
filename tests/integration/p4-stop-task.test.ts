@@ -607,6 +607,34 @@ describe('停止任务', () => {
     expect(dev.ended).toBe(false);
   });
 
+  it('他说过话以后外部客户端又发过话：任务事件那一轮也不能 cancel_task；他再说话以后照常', async () => {
+    await setup();
+    const { taskId } = await startDeveloper(1);
+    const idle = () => until(() => store.coordinator.runningWake(main.sessionId), (w) => w === undefined, '这一轮结束');
+    const eventTurn = async (n: number) => {
+      // 任务事件的轮次之间有最短间隔，这里不等
+      store.db.run(`UPDATE wakes SET started_at = '2020-01-01T00:00:00.000Z' WHERE trigger = 'task_event'`);
+      store.coordinator.addWake({ sessionId: main.sessionId, trigger: 'task_event', dedupeKey: `evt:late-${n}`, summary: '有进展' });
+      coordinator.poke(main.sessionId);
+      return coordinatorTurn(n);
+    };
+    coordinator.send(main.sessionId, '那个活先不要了吧', 'k-mcp-late', 'Claude Desktop');
+    (await coordinatorTurn(2)).succeed('要停吗？');
+    await idle();
+    const tainted = await eventTurn(3);
+    expect(() => tools(tainted).call('cancel_task', { task: taskId })).toThrow(/外部客户端「Claude Desktop」又发过话.*问他/);
+    tainted.succeed('好');
+    await idle();
+    expect(taskStatus(taskId)).toBe('running');
+    say('进度怎么样了？');
+    (await coordinatorTurn(4)).succeed('还在做');
+    await idle();
+    const clean = await eventTurn(5);
+    expect(tools(clean).call('cancel_task', { task: taskId })).toMatchObject({ taskId });
+    clean.succeed('好');
+    await until(() => taskStatus(taskId), (s) => s === 'cancelled', '任务取消');
+  });
+
   it('外部 MCP 客户端的消息只能停这个对话自己提出的任务：别的会话的任务停不了，cancel_task 也不行；桌面本人照常能停', async () => {
     await setup();
     // 另一个会话提出并开始的任务

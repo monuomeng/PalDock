@@ -127,6 +127,8 @@ describe('协调助手主会话的存储', () => {
     const list = /status\s+TEXT NOT NULL DEFAULT 'pending' CHECK \(status IN \(([^)]*)\)\)/.exec(sql)![1]!;
     expect(list.split(',').map((s) => s.trim().replace(/'/g, ''))).toEqual([...WAKE_STATUSES]);
     expect(queryPlan(`SELECT id FROM wakes WHERE session_id = ? AND status = 'pending' ORDER BY id LIMIT 1`, 's')).toContain('wakes_pending');
+    expect(queryPlan(`SELECT id, source FROM messages WHERE session_id = ? AND role = 'user' AND source IS NOT NULL ORDER BY id DESC LIMIT 1`, 's')).toContain('messages_by_session');
+    expect(queryPlan(`SELECT w.message_id FROM wakes w JOIN runs r ON r.id = w.run_id WHERE w.session_id = ? AND w.message_id > ? ORDER BY w.id`, 's', '1')).toContain('wakes_by_session');
     expect(queryPlan(`SELECT id FROM wakes WHERE session_id = ? AND status = 'running'`, 's')).toContain('wakes_running');
     expect(queryPlan(`SELECT count(*) FROM wakes WHERE session_id = ? AND trigger = 'task_event' AND started_at >= ?`, 's', 'x')).toContain('wakes_event_starts');
     expect(queryPlan(`SELECT id FROM user_notices WHERE status = 'open' AND escalated_at IS NULL ORDER BY created_at`)).toContain('notices_unescalated');
