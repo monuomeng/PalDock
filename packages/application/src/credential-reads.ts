@@ -97,7 +97,8 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
     if (names) continue;
     if (readsListed(texts.slice(to).join(' ; '), next, ctx)) for (const file of listedFiles(text, dir, ctx)) read.add(file);
     // findstr /s 的 *.* 是「搜哪些文件」，按递归搜索另判
-    for (const file of namedFiles(sweeps(text, next) === 'findstr' ? readable(text).replace(/[*?]/g, '') : readable(text), dir, known, ctx, all)) read.add(file);
+    const reads = sweeps(text, next) === 'findstr' ? readable(text).replace(/[*?]/g, '') : readable(text);
+    for (const from of [dir, ...(findstrDirs(text, dir) ?? [])]) for (const file of namedFiles(reads, from, known, ctx, all)) read.add(file);
     const found = sweepOf(text, next, parts?.[i]?.piped ?? false, dir, ctx, all);
     if (found) sweep ??= found;
   }
@@ -165,6 +166,12 @@ function firstOperand(words: readonly string[], program: string): number {
     else if (!/^(?:-|\/[a-z]+$)/i.test(w) && !(/^findstr$/i.test(program) && /^\/\/?[a-z]+(?::|$)/i.test(w))) return i;
   }
   return -1;
+}
+
+/** findstr /d:a;b 先进到那几个目录里再找文件；没写返回 null。 */
+function findstrDirs(text: string, dir: string): string[] | null {
+  const given = /(?:^|[\s"'])findstr(?:\.exe)?\s(?:.*\s)?["']?\/\/?d:("[^"]*"|'[^']*'|[^\s"']+)/i.exec(text)?.[1];
+  return given ? unquote(given).split(';').filter(Boolean).map((d) => resolve(dir, d)) : null;
 }
 
 /** path 的结尾是不是 tail 这几段；不区分大小写的系统上大小写不同也算。 */

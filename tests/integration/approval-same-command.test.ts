@@ -80,16 +80,16 @@ describe.each(ROUNDS)('%s（%s）', (who, runtime) => {
     for (const ask of process.platform === 'win32' ? [bash, powershell] : [powershell]) expect.soft(await ask('grep "//server/share/a.txt" -e x')).toBe('问你:null');
   });
 
-  it('PowerShell：文件写在选项里、要找的内容写在最后，和内容写在前面判得一样', async () => {
+  it('PowerShell：文件写在选项里、要找的内容写在最后，和内容写在前面判得一样；findstr /d: 进到那个目录里找', async () => {
     const ask = asker(await start(who, runtime), runtime, 'powershell');
     for (const c of [
       'Select-String -Path conf\\.env KEY', 'Select-String -Path .env KEY', 'Select-String -Path:conf\\.env KEY', 'Select-String -LiteralPath conf\\.env KEY', 'sls -Path conf\\.env KEY', 'Select-String -Path conf\\.env -SimpleMatch KEY', 'Select-String -CaseSensitive -Path conf\\.env KEY',
       'Select-String -Path conf\\.env, src\\a.ts KEY', 'Select-String -Path src\\a.ts,conf\\.env KEY', 'Select-String -Path src\\a.ts , conf\\.env KEY', 'Select-String -Context 2 -Path conf\\.env KEY', 'Select-String -Path keys\\id_rsa x',
-      'Select-String -Lit conf\\.env KEY',
+      'Select-String -Lit conf\\.env KEY', 'findstr /d:keys x id_rsa', 'cmd /c "findstr /d:keys x id_rsa"', 'findstr x /d:keys id_rsa', 'findstr /d:"src;keys" x id_rsa', 'findstr /s /d:conf KEY .env',
     ]) expect.soft(await ask(c), c).toMatch(GUARDED);
     for (const c of ['Select-String -Path src\\a.ts TODO', 'Select-String -Path src\\a.ts, README.md TODO', 'Select-String -Path:src\\a.ts -SimpleMatch TODO']) expect.soft(await ask(c), c).toMatch(/^放行/);
     // 要找的内容就叫 .env 或 id_rsa：不是在读那个文件
-    for (const c of ['Select-String -Path src\\a.ts id_rsa']) expect.soft(await ask(c), c).not.toMatch(GUARDED);
+    for (const c of ['Select-String -Path src\\a.ts id_rsa', 'findstr /d:src x a.ts']) expect.soft(await ask(c), c).not.toMatch(GUARDED);
   });
 
   it('PowerShell：列目录接着读，和点名那个目录里的文件一样', async () => {
