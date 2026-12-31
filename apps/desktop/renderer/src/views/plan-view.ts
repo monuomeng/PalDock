@@ -299,6 +299,7 @@ function reworkControl(subtaskId: string, title: string, send: (note: string) =>
  * 计划表、任务群发言流里「等你决定」的卡片和待我处理的卡片共用（AU-02 b 段、AU-18）。
  * 结论是未达成时不把放行做成最顺手的一下（P4-08 没过验收就是失败被放行）：接受写「接受并关闭」、不做实心；
  * 有「重新开始」时它是实心的主按钮，没有就不放主按钮。
+ * 停在半路、会话还在的，主按钮是「继续」；审阅没做成的，主按钮是「再审一次」，放行写「不审了，直接通过」、不做实心（0.6.0-p6.2）。
  */
 export function nodeDecisions(view: Pick<PlanNodeView, 'subtask' | 'actions' | 'merge'> & { node: { title: string } }, act: Act): HTMLElement[] {
   const { node, subtask, actions: allowed, merge } = view;
@@ -307,8 +308,16 @@ export function nodeDecisions(view: Pick<PlanNodeView, 'subtask' | 'actions' | '
   const decide = (decision: 'accept' | 'rework', note?: string) => call('review.decide', { subtaskId: subtask.id, expectedVersion: subtask.version, decision, ...(note ? { note } : {}) });
   // 合进集成分支失败（冲突或集成检查没过）：交回开发助手在集成分支最新提交上重做，或你自己改好后重试合并
   const mergeFailed = allowed.review && merge && (merge.phase === 'conflict' || merge.phase === 'check_failed');
+  // 停在半路、会话还在的（退出 PalDock、额度用完）：接着原来的会话做，比从头来顺手
+  const resume = allowed.resume
+    ? h('button', { type: 'button', class: 'primary', 'data-e2e': 'resume', title: '接着原来的会话做，已经改的都在', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'resume' })) }, '继续')
+    : null;
   const restart = allowed.restart
-    ? h('button', { type: 'button', class: unmet ? 'primary' : undefined, 'data-e2e': 'restart', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'restart' })) }, '重新开始')
+    ? h('button', { type: 'button', title: '开一个新会话，这一步从头做', class: unmet && !resume ? 'primary' : undefined, 'data-e2e': 'restart', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'restart' })) }, '重新开始')
+    : null;
+  // 审阅那一轮没做成（额度、报错、退出）：没人审过，「通过」不是最顺手的一下；再审用同一次交付，做完的不重做
+  const again = allowed.reviewAgain
+    ? h('button', { type: 'button', class: 'primary', 'data-e2e': 'review-again', title: '用同一次交付重新审，这一步做完的不重做', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'review' })) }, '再审一次')
     : null;
   const review = mergeFailed
     ? [
@@ -318,14 +327,14 @@ export function nodeDecisions(view: Pick<PlanNodeView, 'subtask' | 'actions' | '
       ]
     : allowed.review
       ? [
-          h('button', { type: 'button', class: unmet ? undefined : 'primary', 'data-e2e': 'accept', onclick: act(() => decide('accept')) }, unmet ? '接受并关闭' : '通过'),
+          h('button', { type: 'button', class: unmet || again ? undefined : 'primary', 'data-e2e': 'accept', onclick: act(() => decide('accept')) }, unmet ? '接受并关闭' : again ? '不审了，直接通过' : '通过'),
           reworkControl(subtask.id, node.title, async (note) => void (await decide('rework', note)), act),
         ]
       : [];
   // 交给你的节点也可以放弃（AU-00）：按失败处理，下游随之阻塞
   const abandon = allowed.abandon && subtask.status === 'review' ? h('button', { type: 'button', class: 'danger', onclick: act(() => call('run.recover', { subtaskId: subtask.id, expectedVersion: subtask.version, action: 'abandon' })) }, '放弃这一步') : null;
   // 未达成时「重新开始」排最前（主按钮）
-  return [...(unmet && restart ? [restart] : []), ...review, ...(abandon ? [abandon] : []), ...(!unmet && restart ? [restart] : [])];
+  return [...(unmet && restart ? [restart] : []), ...(resume ? [resume] : []), ...(again ? [again] : []), ...review, ...(abandon ? [abandon] : []), ...(!unmet && restart ? [restart] : [])];
 }
 
 /** 节点的一行：目标、路径、检查命令、依赖、状态与闸门（检查结果、越界文件、审阅结论），以及人工通过 / 退回 / 重新开始（任务群里在发言流，不在这里）。 */

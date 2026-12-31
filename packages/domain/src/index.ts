@@ -20,6 +20,7 @@ export * from './waiting-text.js';
 export * from './protected-paths.js';
 export * from './preflight.js';
 export * from './claim-check.js';
+export * from './quota-reset.js';
 export * from './reason-text.js';
 export * from './compose-target.js';
 export * from './approval-content.js';

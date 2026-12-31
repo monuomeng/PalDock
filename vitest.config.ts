@@ -45,10 +45,7 @@ export default defineConfig({
     alias: [
       ...Object.entries(packageAliases).map(([find, replacement]) => ({ find, replacement })),
       // 桌面页面引用的共享模块在构建时才复制过去（scripts/copy-shared.mjs），测试里直接指到 domain 的源码
-      { find: /^\.\/shared-redact\.js$/, replacement: root('./packages/domain/src/redact.ts') },
-      { find: /^(?:\.|\.\.)\/shared-waiting-text\.js$/, replacement: root('./packages/domain/src/waiting-text.ts') },
-      { find: /^(?:\.|\.\.)\/shared-reason-text\.js$/, replacement: root('./packages/domain/src/reason-text.ts') },
-      { find: /^(?:\.|\.\.)\/shared-role-adds\.js$/, replacement: root('./packages/domain/src/role-adds.ts') },
+      { find: /^(?:\.|\.\.)\/shared-(.+)\.js$/, replacement: `${root('./packages/domain/src/')}$1.ts` },
     ],
   },
   test: {

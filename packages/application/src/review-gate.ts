@@ -2,6 +2,7 @@ import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, Sto
 import { AgentRole, CodedError } from '@paldock/contracts';
 import { HOSTED_PENDING, type HostedProcessRecord } from '@paldock/contracts';
 import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
+import { REVIEW_AGAIN, REVIEW_AGAIN_NOTE } from './node-decisions.js';
 import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js';
 import { outputTail, readCheckOutput } from './check-output.js';
 import { checkReworkPrompt, HANDOFF_NUDGE_PROMPT, hostedReviewBlock, reviewPrompt, reviewReworkPrompt } from './prompts.js';
@@ -88,7 +89,8 @@ export class ReviewGate {
       // 这一轮起的常驻进程核实完了（AU-14）：之前先没判的交付接着判；还没交付的 afterWork 里会跳过
       else if (event.type === 'process.changed' && !(HOSTED_PENDING as readonly string[]).includes(event.payload.status)) this.batch.add({ kind: 'work', runId: event.payload.runId });
       else if (event.type === 'mention.changed') this.releaseHeld(event.payload.taskId);
-      else if (event.type === 'run.status_changed' && runMachine.isTerminal(event.payload.to)) {
+      // 审阅的执行器自己退了、被中断：没有谁替它续，一样算这次审阅结束了，不能一直停在「审阅中」
+      else if (event.type === 'run.status_changed' && (event.payload.to === 'interrupted' || runMachine.isTerminal(event.payload.to))) {
         const run = this.deps.store.runs.getRun(event.aggregateId);
         if (run?.purpose === 'review') this.batch.add({ kind: 'review', runId: run.id });
       }
@@ -187,6 +189,23 @@ export class ReviewGate {
     return true;
   }
 
+  /**
+   * 你点了「再审一次」（0.6.0-p6.2）：上次的审阅没出结论（额度、报错、退出），用同一次交付重新审，这一步做完的不重做。
+   * 要花额度，只在你点了以后才起；能不能点由 TaskService 按 actionsOf 判。
+   */
+  reviewAgain(subtask: SubtaskRecord): void {
+    const { store } = this.deps;
+    const work = store.runs.latestRun(subtask.id);
+    const result = work && store.runs.getResult(work.id);
+    if (!work || !result) throw new CodedError('conflict', '这一步找不到上次的交付，没法再审');
+    const { record, events } = store.transaction(() => {
+      store.audit.append(`subtask:${subtask.id}`, REVIEW_AGAIN, work.id, 'user');
+      return store.tasks.setGateStage(subtask.id, subtask.version, 'review', { stage: 'check', outcome: 'passed', runId: work.id, reason: REVIEW_AGAIN_NOTE });
+    });
+    this.deps.publish(events);
+    this.startReview(record, work, result);
+  }
+
   /** 每轮审阅一个新的审阅助手会话（不沿用开发助手的会话和上下文），执行器按审阅角色的设置。 */
   private startReview(subtask: SubtaskRecord, work: RunRecord, result: RunResultRecord): void {
     const { store } = this.deps;
@@ -210,7 +229,7 @@ export class ReviewGate {
     const verdict = store.runs.reviewOf(review.id);
     const decision = gateAfterReview({
       verdict,
-      failure: review.status === 'succeeded' ? undefined : (review.failureReason ?? review.status),
+      failure: review.status === 'succeeded' ? undefined : review.endCode === 'interrupted' ? '审阅那一轮被中断了' : (review.failureReason ?? review.status),
       // 这次的退回已经记进去了，之前的轮数要减掉它
       ...this.reworkHistory(subtask.id, verdict?.decision === 'rework'),
       deniedByHost: this.deniedByHost(subtask.id),

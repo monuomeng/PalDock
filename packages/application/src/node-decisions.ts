@@ -1,5 +1,5 @@
 import type { StorePort, SubtaskRecord } from '@paldock/contracts';
-import { headline } from '@paldock/domain';
+import { headline, reviewUnfinished } from '@paldock/domain';
 import { nodeTitle } from './task-graph-scheduler.js';
 
 /**
@@ -15,7 +15,17 @@ export interface NodeDecision {
   why: string | null;
   /** 合进集成分支没成（冲突、集成检查没过）：要你在电脑上处理，外面只说一句。 */
   mergeFailed: boolean;
+  /** 审阅那一轮没出结论：可以用同一次交付再审一次，不用重做。 */
+  reviewAgain: boolean;
 }
+
+/** 你点过「再审一次」：记在审计里，目标是被审的那次工作 Run。 */
+export const REVIEW_AGAIN = 'review.again';
+/** 重新审时闸门事件里的说明；外部卡片据此写上你选了什么。 */
+export const REVIEW_AGAIN_NOTE = '你点了「再审一次」';
+/** 这次交付你点过几次「再审一次」。 */
+export const reviewedAgain = (store: StorePort, subtaskId: string, workRunId: string): number =>
+  store.audit.ofActor(`subtask:${subtaskId}`, REVIEW_AGAIN).filter((e) => e.target === workRunId).length;
 
 /** 这一步现在在等你决定吗：交付后闸门交给了你、还没处理。 */
 export function decisionOf(store: StorePort, subtask: SubtaskRecord | undefined): NodeDecision | undefined {
@@ -27,6 +37,7 @@ export function decisionOf(store: StorePort, subtask: SubtaskRecord | undefined)
     unmet: subtask.outcome === 'unmet',
     why: subtask.statusReason ? headline(subtask.statusReason) : null,
     mergeFailed: merge?.phase === 'conflict' || merge?.phase === 'check_failed',
+    reviewAgain: reviewUnfinished(subtask.statusReason),
   };
 }
 
@@ -34,8 +45,8 @@ export function decisionOf(store: StorePort, subtask: SubtaskRecord | undefined)
 export const decisionHead = (d: Pick<NodeDecision, 'unmet' | 'title'>): string => (d.unmet ? `这一步没有达成，要你决定：${d.title}` : `这一步卡住了，要你处理：${d.title}`);
 
 /** 能做的决定（文字，渠道卡片和给协调助手的说明共用）。 */
-export const decisionChoices = (d: Pick<NodeDecision, 'unmet' | 'mergeFailed'>): string =>
-  d.mergeFailed ? '交回开发助手重做，或你自己改好后重试合并（要在电脑上处理）' : d.unmet ? '接受（记为没达成并关掉）、换个做法、放弃' : '换个做法（写下怎么做，接着做）、放弃';
+export const decisionChoices = (d: Pick<NodeDecision, 'unmet' | 'mergeFailed'> & Partial<Pick<NodeDecision, 'reviewAgain'>>): string =>
+  d.reviewAgain ? '再审一次（这一步做完的不重做）、换个做法（写下怎么做，接着做）、放弃' : d.mergeFailed ? '交回开发助手重做，或你自己改好后重试合并（要在电脑上处理）' : d.unmet ? '接受（记为没达成并关掉）、换个做法、放弃' : '换个做法（写下怎么做，接着做）、放弃';
 
 /** 这个对话提出的任务里，在等你决定的步骤。 */
 export function openDecisions(store: StorePort, sessionId: string): NodeDecision[] {

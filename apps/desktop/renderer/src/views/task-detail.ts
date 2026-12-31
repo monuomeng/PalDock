@@ -192,7 +192,7 @@ function headActions(detail: TaskDetail, act: Act, refresh: () => void): HTMLEle
   return cancel || next ? h('div', { class: 'actions tg-head-actions' }, next, cancel) : null;
 }
 
-/** 单个子任务等你决定的事（发言流最后一张卡）：待命中时继续 / 结束，阻塞时恢复 / 重新开始 / 放弃。 */
+/** 单个子任务等你决定的事（发言流最后一张卡）：待命中时继续 / 结束，阻塞时继续 / 重新开始 / 放弃。 */
 function decidePanel({ actions: allowed }: TaskDetail, subtask: SubtaskRecord, act: Act): HTMLElement | null {
   if (allowed.review) return reviewActions(subtask, act);
   if (!allowed.restart) return null;
@@ -206,13 +206,13 @@ function decidePanel({ actions: allowed }: TaskDetail, subtask: SubtaskRecord, a
       'p',
       { class: 'hint' },
       allowed.resume
-        ? '「恢复」在同一个执行器会话里继续；「重新开始」开一个新会话从头做；两者都会保留这次的记录。'
+        ? '「继续」在同一个执行器会话里接着做；「重新开始」开一个新会话从头做；两者都会保留这次的记录。'
         : '这次执行无法续做，可以重新开始（新会话），或放弃这个任务。',
     ),
     h(
       'div',
       { class: 'actions' },
-      allowed.resume ? h('button', { type: 'button', class: 'primary', 'data-action': 'resume', onclick: recover('resume') }, '恢复') : null,
+      allowed.resume ? h('button', { type: 'button', class: 'primary', 'data-action': 'resume', onclick: recover('resume') }, '继续') : null,
       h('button', { type: 'button', onclick: recover('restart') }, '重新开始'),
       allowed.abandon ? h('button', { type: 'button', class: 'danger', onclick: recover('abandon') }, '放弃') : null,
     ),

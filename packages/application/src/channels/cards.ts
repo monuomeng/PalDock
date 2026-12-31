@@ -225,7 +225,7 @@ function instructionOf(detail: TaskDetail, index: number): string {
 function nextStep({ actions }: TaskDetail): string {
   if (actions.review) return '直接回复就是下一步指令；/done 结束任务。';
   if (actions.continueFrom) return '任务已结束。回复一句话会基于它新建任务接着做。';
-  if (actions.restart) return '任务被阻塞，请到电脑上恢复、重新开始或放弃。';
+  if (actions.restart) return '任务被阻塞，请到电脑上继续、重新开始或放弃。';
   if (!actions.cancel) return '任务已结束。回复一句话会交给协调助手。';
   return '正在执行，停下后再发指令。';
 }
@@ -293,7 +293,7 @@ export function taskProgressCard(
       return card(head, 'success', lines, buttons);
     }
     case 'blocked':
-      return card(head, 'warning', [`阻塞：${clip(reason ? headline(reason) : '原因未知', 200)}`, '请到电脑上选择恢复、重新开始或放弃。']);
+      return card(head, 'warning', [`阻塞：${clip(reason ? headline(reason) : '原因未知', 200)}`, '请到电脑上选择继续、重新开始或放弃。']);
     case 'failed':
       return card(head, 'danger', [`失败：${clip(reason ? headline(reason) : '原因未知', 200)}`]);
     case 'succeeded':

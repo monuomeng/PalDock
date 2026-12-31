@@ -491,6 +491,8 @@ export interface RunStorePort {
   /** Run 结束时记下用量（只写一次）；执行器不报告时不调用。 */
   recordUsage(runId: string, usage: RunUsageRecord): void;
   getUsage(runId: string): RunUsageRecord | undefined;
+  /** 这个任务里批准过的远程变更（决定 85），按先后：续做、再来问时看上一次有没有做成。 */
+  remoteChangesOfTask(taskId: string): ApprovalRecord[];
   /** 交接记录每次 Run 只收一份；已有时抛 conflict。 */
   submitHandoff(runId: string, summary: string, notes: string | null, goalMet: boolean | null): Change<RunHandoffRecord>;
   getHandoff(runId: string): RunHandoffRecord | undefined;

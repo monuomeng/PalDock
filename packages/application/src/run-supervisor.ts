@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { AgentRole, errorKindOf, runtimeErrorKind } from '@paldock/contracts';
+import { AgentRole, errorKindOf, REMOTE_CHANGE_PURPOSE, runtimeErrorKind } from '@paldock/contracts';
 import type {
   CheckCommand,
   McpServerSpec,
@@ -65,6 +65,7 @@ import {
   isAutoApproved, isGitWrite, outOfScope, readonlyDelegateBlock, delegableShape, type ShapeStep, testCommandOf, P1_DEFAULTS,
   commandWords,
   protectedWriteHit,
+  quotaSaid,
   readOnlyCheck,
   readOnlyPaths,
   remoteChangeOf,
@@ -133,6 +134,7 @@ import { HOST_SOURCE } from './stop-service.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
+import { repeatedChange, unclearChangesNote } from './repeated-changes.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
 
@@ -433,7 +435,7 @@ const CANCELLED = '用户取消';
 /** 打断并纠偏（AU-09 第 6 条）的几句原因。 */
 const CORRECTING = '你打断了这一轮，要按你的纠偏接着做';
 const CORRECTED = '打断后接着做：续用原会话，按你的纠偏说明';
-const correctionUnverified = (note: string | null) => `打断后没能核实上一轮的执行器已经退出${note ? `（${note}）` : ''}，没有开新一轮，免得两轮同时改同一个目录。确认它停了再点恢复或重新开始`;
+const correctionUnverified = (note: string | null) => `打断后没能核实上一轮的执行器已经退出${note ? `（${note}）` : ''}，没有开新一轮，免得两轮同时改同一个目录。确认它停了再点「继续」或「重新开始」`;
 
 /** 两段话说的是不是同一件事：去掉空白、标点和 Markdown 记号后，一段包含另一段，或字符二元组重合 80% 以上。 */
 export function nearlySame(a: string, b: string): boolean {
@@ -1129,6 +1131,9 @@ export class RunSupervisor {
     // 排着的 @ 在这一轮的开头交给它（AU-09 3b）
     const notes = this.deps.startNotes?.(live.run);
     if (notes) plan = { ...plan, prompt: `${plan.prompt}\n\n${notes}` };
+    // 上几轮批准过、没收到结果的对外操作：没有时提示词一个字不变
+    const unclear = live.mode === 'work' ? unclearChangesNote(store, live.subtask) : undefined;
+    if (unclear) plan = { ...plan, prompt: `${plan.prompt}\n\n${unclear}` };
     try {
       const runtime = await this.readyRuntime(executor);
       live.worktree = await this.ensureWorktree(live);
@@ -1152,7 +1157,7 @@ export class RunSupervisor {
           ? resumed
             ? REASON.resumeBlocked(live.run.runtime, error.message)
             : error.message
-          : (resumed ? REASON.resumeFailed : REASON.startFailed)(live.run.runtime, errorKindOf(error), errorText(error));
+          : (resumed ? REASON.resumeFailed : REASON.startFailed)(live.run.runtime, errorKindOf(error), errorText(error), quotaSaid(errorKindOf(error), errorText(error)));
       if (resumed) this.publish([store.runs.addNotice(live.run.id, 'resume_failed', reason)]);
       return this.finishFailed(live, reason, error instanceof ReasonError ? 'not_ready' : `${resumed ? 'resume' : 'start'}_${errorKindOf(error)}`);
     }
@@ -2022,6 +2027,8 @@ export class RunSupervisor {
             read: read === 'sensitive' ? 'sensitive' : read ? 'outside' : undefined,
             risk: riskLevel,
           }));
+    // 同一条远程变更之前批准过、做成了或结果不明：先说清楚再让你决定
+    const repeated = remote ? repeatedChange(this.deps.store, live.task.id, request.summary) : undefined;
     const change = this.deps.store.runs.requestApproval({
       runId: live.run.id,
       kind: request.kind,
@@ -2036,9 +2043,9 @@ export class RunSupervisor {
       groupId: live.approvalGroup.id,
       routedTo: toCoordinator ? 'coordinator' : null,
       ...(grant ? { grantOp: grant.op, purpose: grant.purpose, ...(grant.fingerprint ? { fingerprint: grant.fingerprint } : {}) } : {}),
-      ...(remote ? { purpose: `远程变更：${REMOTE_CHANGE_TEXT[remote.kind]}（${remote.what}）` } : {}),
+      ...(remote ? { purpose: `${REMOTE_CHANGE_PURPOSE}${REMOTE_CHANGE_TEXT[remote.kind]}（${remote.what}）` } : {}),
       ...(request.reason ? { reason: request.reason } : {}),
-      content,
+      content: repeated ? { ...content, background: [repeated, content.background].filter(Boolean).join('\n') } : content,
     });
     live.approvals.set(change.record.id, request.nativeRequestId);
     (live.askedBy ??= new Map()).set(request.nativeRequestId, change.record.id);
@@ -2434,8 +2441,8 @@ export class RunSupervisor {
   }
 
   /** 执行器报的失败。 */
-  private finishRunFailed(live: LiveRun, { message, kind = runtimeErrorKind(message) }: { message: string; kind?: RuntimeErrorKind }): void {
-    this.finishFailed(live, REASON.runFailed(live.run.runtime, kind, message), `run_${kind}`);
+  private finishRunFailed(live: LiveRun, { message, kind = runtimeErrorKind(message), resetsAt }: { message: string; kind?: RuntimeErrorKind; resetsAt?: string }): void {
+    this.finishFailed(live, REASON.runFailed(live.run.runtime, kind, message, quotaSaid(kind, message, { resetsAt })), `run_${kind}`);
   }
 
   /** 失败：用户已要求取消的仍记为取消，否则阻塞。 */

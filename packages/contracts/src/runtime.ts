@@ -150,8 +150,8 @@ export type RuntimeEvent =
    */
   | { type: 'approval_result'; nativeRequestId: string; ok: boolean; detail: string }
   | { type: 'completed'; finalMessage: string | null; usage?: RuntimeUsage }
-  /** kind：报错类别，适配器给（不给时应用层按原文猜）。 */
-  | { type: 'failed'; message: string; kind?: RuntimeErrorKind; usage?: RuntimeUsage }
+  /** kind：报错类别，适配器给（不给时应用层按原文猜）。resetsAt：执行器说了额度什么时候恢复（ISO）。 */
+  | { type: 'failed'; message: string; kind?: RuntimeErrorKind; resetsAt?: string; usage?: RuntimeUsage }
   /** 叫停时执行器已经回报的用量（Claude 中断后的 result、Codex 中断前的计数）也带上，不然被叫停的 Run 不算用量。 */
   | { type: 'interrupted'; usage?: RuntimeUsage }
   /** 与执行器的连接意外断开：结果未知，交给应用层核对。 */

@@ -1,4 +1,4 @@
-import { CodedError } from '@paldock/contracts';
+import { CodedError, REMOTE_CHANGE_PURPOSE } from '@paldock/contracts';
 import type {
   DecidedBy,
   ApprovalChannel,
@@ -151,6 +151,9 @@ const SQL = {
     UPDATE runs SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, cost_usd = ?
      WHERE id = ? AND input_tokens IS NULL`,
   selectUsage: `SELECT ${COLUMNS.usage()} FROM runs WHERE id = ? AND input_tokens IS NOT NULL`,
+  remoteChangesOfTask: `
+    SELECT ${COLUMNS.approval('a.')} FROM subtasks s JOIN runs r ON r.subtask_id = s.id JOIN approvals a ON a.run_id = r.id
+     WHERE s.task_id = ? AND a.status = 'approved' AND a.purpose LIKE '${REMOTE_CHANGE_PURPOSE}%' ORDER BY a.requested_at`,
   // 每次 Run 一份：主键冲突时不插入，RETURNING 为空
   insertHandoff: `
     INSERT INTO run_handoffs (run_id, summary, notes, goal_met, submitted_at) VALUES (?, ?, ?, ?, ?)
@@ -506,6 +509,10 @@ export class RunRepository implements RunStorePort {
 
   getUsage(runId: string): RunUsageRecord | undefined {
     return this.db.get<RunUsageRecord>(SQL.selectUsage, runId);
+  }
+
+  remoteChangesOfTask(taskId: string): ApprovalRecord[] {
+    return this.db.all<ApprovalRecord>(SQL.remoteChangesOfTask, taskId);
   }
 
   submitHandoff(runId: string, summary: string, notes: string | null, goalMet: boolean | null): Change<RunHandoffRecord> {

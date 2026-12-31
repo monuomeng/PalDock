@@ -260,6 +260,9 @@ export interface OldRunView extends Pick<OldRunLock, 'writes' | 'stopped' | 'res
   waiting: string[];
 }
 
+/** 远程变更（决定 85）的审批，purpose 以这几个字开头。 */
+export const REMOTE_CHANGE_PURPOSE = '远程变更：';
+
 /**
  * 审批决定后的结果（AU-06：决定和结果分两层）：pending 你已允许、等执行；succeeded / failed 收到了结果；
  * unreported 执行器没有回报（宿主看不到命令的结果时如实这样写，不把「已批准」写成「已完成」）。拒绝、过期、取消的没有结果（null）。
@@ -482,6 +485,8 @@ export interface TaskActions {
   resume: boolean;
   restart: boolean;
   abandon: boolean;
+  /** 审阅那一轮没出结论（额度、报错、退出）：可以用同一次交付再审一次，不重做。没有时不带。 */
+  reviewAgain?: true;
 }
 
 export interface TaskDetail {

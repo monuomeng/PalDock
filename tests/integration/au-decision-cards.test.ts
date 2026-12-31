@@ -2,9 +2,9 @@
  * 交给你决定的一步（AU-00 未达成、卡住；research-task-analysis.md 3.7）：桌面对话提出的任务，你不在电脑前时发一张卡片到已绑定的单聊，
  * 同一次交付只发一次；退回重做后又交给你，是新的一张。选了之后更新那一条。内容都是编的。
  */
-import { ChannelNotifier, openDecisions, withDecisions } from '@paldock/application';
+import { ChannelNotifier, openDecisions, REVIEW_AGAIN, REVIEW_AGAIN_NOTE, withDecisions } from '@paldock/application';
 import type { Card, ConversationRecord, PersistentEvent } from '@paldock/contracts';
-import { P2_DEFAULTS, withDetail } from '@paldock/domain';
+import { P2_DEFAULTS, reviewFailed, withDetail } from '@paldock/domain';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -105,6 +105,33 @@ describe('交给你决定的一步：桌面对话', () => {
     expect(cards.map((x) => x.subject)).toEqual([expect.stringMatching(/^decide:/), `decide:${subtaskId}@${second}`]);
     expect(cards[1]!.card.buttons.map((b) => b.label)).toEqual(['换个做法', '放弃']);
     expect(text(cards[1]!.card)).toContain('这一步卡住了，要你处理：导出报表');
+  });
+
+  it('审阅没做成（0.6.0-p6.2）：主按钮是「再审一次」；点了以后那张收掉，又没审成是新的一张', () => {
+    Object.assign(presence, { uiRunning: false });
+    const { subtaskId } = handedOver();
+    const session = store.tasks.getSessionOfSubtask(subtaskId)!;
+    const run = store.runs.createRun({ subtaskId, sessionId: session.id, runtime: 'claude' }).record;
+    let s = store.tasks.getSubtask(subtaskId)!;
+    if (s.status === 'queued') s = store.tasks.transitionSubtask(subtaskId, s.version, 'running').record;
+    s = store.tasks.transitionSubtask(subtaskId, s.version, 'review').record;
+    const failed = () => publish(store.tasks.setGateStage(subtaskId, store.tasks.getSubtask(subtaskId)!.version, 'human', { stage: 'review', outcome: 'human', runId: run.id, reason: reviewFailed('Claude Code 这一轮没做完：额度用完了'), kind: 'stuck' }).events);
+    failed();
+    notifier.escalate();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.card.buttons.map((b) => [b.label, b.style])).toEqual([['再审一次', 'primary'], ['换个做法', 'default'], ['放弃', 'danger']]);
+    expect(text(sent[0]!.card)).toContain('再审一次（这一步做完的不重做）');
+    // 他点了（闸门记一条审计，再回到审阅中）
+    store.audit.append(`subtask:${subtaskId}`, REVIEW_AGAIN, run.id, 'user');
+    publish(store.tasks.setGateStage(subtaskId, store.tasks.getSubtask(subtaskId)!.version, 'review', { stage: 'check', outcome: 'passed', runId: run.id, reason: REVIEW_AGAIN_NOTE }).events);
+    expect(sent.at(-1)).toMatchObject({ subject: sent[0]!.subject });
+    expect(sent.at(-1)!.card.lines).toEqual(['已处理：你选了再审一次，审阅助手在重新看']);
+    failed();
+    notifier.escalate();
+    notifier.escalate();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]!.subject).not.toBe(sent[0]!.subject);
+    expect(sent[2]!.card.buttons.map((b) => b.label)).toEqual(['再审一次', '换个做法', '放弃']);
   });
 
   it('你在对话里说话时，唤醒里带上开着的卡片；处理完就不带了', () => {

@@ -135,6 +135,13 @@ export function gateAfterWork(input: {
 /** 审阅意见里「要你来定」的说法：权限、授权、审批、工作目录或写入范围的配置、用户决定、不得绕过拒绝。 */
 const NEEDS_USER = /(权限|授权|审批|需要用户|用户决定|由用户|你来决定|工作目录.{0,6}配置|写入范围|不得绕过|不能绕过)/;
 
+/** 审阅那一轮没做成（额度、报错、退出 PalDock）、做完了却没交结论：交付本身没有被审过，不是审出了问题。 */
+const REVIEW_FAILED = '审阅没有完成：';
+const NO_VERDICT = '审阅助手没有给出结论';
+export const reviewFailed = (why: string): string => `${REVIEW_FAILED}${why}`;
+/** 等你决定的这一步是不是卡在审阅没出结论上（按原因判断，和 isResumeFailure 同一种做法）：是的话可以「再审一次」，不用重做。 */
+export const reviewUnfinished = (reason: string | null | undefined): boolean => !!reason && (reason.startsWith(REVIEW_FAILED) || reason === NO_VERDICT);
+
 /** 审阅助手明确说对照原话没做到（交 blocked 或说没做到）：未达成；没说的算卡住。 */
 const unmetIf = (verdict: { requirementMet?: boolean | null }): HumanKind => (verdict.requirementMet === false ? 'unmet' : 'stuck');
 
@@ -164,8 +171,8 @@ export function gateAfterReview(input: {
   rounds?: readonly string[];
 }): ReviewGateOutcome {
   const { verdict, failure, previousReworks, maxAutoReworks, deniedByHost, produced } = input;
-  if (failure) return { outcome: 'human', reason: `审阅没有完成：${failure}`, kind: 'stuck' };
-  if (!verdict) return { outcome: 'human', reason: '审阅助手没有给出结论', kind: 'stuck' };
+  if (failure) return { outcome: 'human', reason: reviewFailed(failure), kind: 'stuck' };
+  if (!verdict) return { outcome: 'human', reason: NO_VERDICT, kind: 'stuck' };
   if (verdict.decision === 'accept') {
     const goal = goalGate(input);
     if (goal) return goal;

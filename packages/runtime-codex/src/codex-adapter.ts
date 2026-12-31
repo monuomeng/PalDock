@@ -15,7 +15,7 @@ import type {
 import { aboveTested, MAX_RUNTIME_FRAME_BYTES } from '@paldock/platform';
 import { codexLoggedIn, codexVersion, commandEnv, meetsMinimum, MIN_CODEX_VERSION, resolveCodexCommand, TESTED_CODEX_VERSION } from './discover.js';
 import { JsonRpcStdioClient, RpcError, type RpcHandlers } from './json-rpc.js';
-import { approvalResponse, CodexUsageMeter, commandResult, errorKindOfTurn, finalTurnEvent, isReasoningDelta, itemActivityKind, toApprovalRequest, toTurnCheck, type CodexTurn } from './event-mapping.js';
+import { approvalResponse, CodexUsageMeter, commandResult, errorKindOfTurn, finalTurnEvent, isReasoningDelta, itemActivityKind, mergeRateLimits, toApprovalRequest, toTurnCheck, type CodexRateLimits, type CodexTurn } from './event-mapping.js';
 
 export interface CodexAdapterOptions {
   /** 环境变量 PALDOCK_CODEX_PATH 指定的 codex 可执行文件或 .js 入口；为空时在 PATH 上查找。 */
@@ -206,6 +206,8 @@ class CodexRun implements RuntimeRun {
   private disposing = false;
   private lastAgentMessage: string | null = null;
   private readonly usage = new CodexUsageMeter();
+  /** 账号的额度窗口，执行器推一次记一次。 */
+  private rateLimits: CodexRateLimits = {};
   /** fileChange 条目的路径，改名的两头都算（审批请求本身不带路径，要从 item/started 里取）。 */
   private readonly fileChanges = new Map<string, string[]>();
   /** 执行器请求 ID → 回复函数。 */
@@ -418,6 +420,10 @@ class CodexRun implements RuntimeRun {
         // 本连接只服务这一次 Run，子代理的 thread 也在这上面，一并计入；用量刷新不算进展（4.7 第 2 条），不发事件
         if (typeof params.threadId === 'string') this.usage.update(params.threadId, params.tokenUsage as Parameters<CodexUsageMeter['update']>[1]);
         return;
+      // 整个账号的额度窗口（不分 thread）：额度用完时据此写什么时候恢复
+      case 'account/rateLimits/updated':
+        this.rateLimits = mergeRateLimits(this.rateLimits, params.rateLimits as CodexRateLimits | undefined);
+        return;
       case 'serverRequest/resolved': {
         const id = String(params.requestId);
         // 还没答复就被收回的才算撤回；答复之后 Codex 也会发这条，那时命令还要跑，条目对应要留着等结果
@@ -438,7 +444,7 @@ class CodexRun implements RuntimeRun {
   }
 
   private complete(turn: CodexTurn): void {
-    this.end(finalTurnEvent(turn, this.lastAgentMessage, this.usage.usage()));
+    this.end(finalTurnEvent(turn, this.lastAgentMessage, this.usage.usage(), this.rateLimits));
   }
 
   private end(event: RuntimeEvent): void {

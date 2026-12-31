@@ -33,7 +33,7 @@ const KIND_TEXT: Record<RuntimeErrorKind, string> = {
   timeout: '它没有回应',
   other: '',
 };
-const withKind = (text: string, kind: RuntimeErrorKind) => (KIND_TEXT[kind] ? `${text}：${KIND_TEXT[kind]}` : text);
+const withKind = (text: string, kind: RuntimeErrorKind, quota?: string) => (quota || KIND_TEXT[kind] ? `${text}：${quota ?? KIND_TEXT[kind]}` : text);
 
 /** 暂存区变了而暂停（git-ops 按它判断卡片处理完要不要恢复写入）；老版本写的是「这一轮里暂存区变了」，一起认。 */
 export const INDEX_PAUSE = '这一轮里 git 暂存的改动变了';
@@ -45,14 +45,15 @@ export const isResumeFailure = (reason: string | null | undefined): boolean => !
 
 export const REASON = {
   // ---- 执行器报错（第四部分）----
-  runFailed: (runtime: string, kind: RuntimeErrorKind, raw: string) => withDetail(`${runtimeLabel(runtime)} 这一轮没做完：${KIND_TEXT[kind] || '它报错了'}`, raw),
-  startFailed: (runtime: string, kind: RuntimeErrorKind, raw: string) => withDetail(withKind(`没能启动 ${runtimeLabel(runtime)}`, kind), raw),
-  resumeFailed: (runtime: string, kind: RuntimeErrorKind, raw: string) => withDetail(withKind(`${runtimeLabel(runtime)} ${RESUME_PHRASE}`, kind), raw),
+  // quota：额度用完时的那半句（quota-reset.ts 的 quotaSaid，带恢复时间）；这个文件直接给页面用，不能引别的，由调用方算好
+  runFailed: (runtime: string, kind: RuntimeErrorKind, raw: string, quota?: string) => withDetail(`${runtimeLabel(runtime)} 这一轮没做完：${quota ?? (KIND_TEXT[kind] || '它报错了')}`, raw),
+  startFailed: (runtime: string, kind: RuntimeErrorKind, raw: string, quota?: string) => withDetail(withKind(`没能启动 ${runtimeLabel(runtime)}`, kind, quota), raw),
+  resumeFailed: (runtime: string, kind: RuntimeErrorKind, raw: string, quota?: string) => withDetail(withKind(`${runtimeLabel(runtime)} ${RESUME_PHRASE}`, kind, quota), raw),
   resumeBlocked: (runtime: string, reason: string) => `${runtimeLabel(runtime)} ${RESUME_PHRASE}：${reason}`,
   sessionReset: (raw: string) => withDetail('助手没能接着之前的对话，换了一个新对话继续（之前的记录还在）', raw),
   disconnected: (runtime: string, started: boolean, raw?: string) =>
     withDetail(started ? `和 ${runtimeLabel(runtime)} 的连接断了，不确定这一轮做完没有` : `${runtimeLabel(runtime)} 还没开始就断开了`, raw),
-  interrupted: '这一轮被中断了，可以恢复或重新开始',
+  interrupted: '这一轮被中断了，可以继续或重新开始',
   // 重启恢复时交付还没过闸门、重走判定也没结论（AU-18 监督线程第 2 条）
   gateLost: 'PalDock 重启后重新判定这次交付，没能得出结论，交给你看一下',
   resultLost: '这一步交付了，但 PalDock 重启后找不到这次交付的结果，交给你看一下',

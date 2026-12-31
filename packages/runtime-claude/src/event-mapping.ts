@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from 'node:path';
 import type { RuntimeWrite, RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeErrorKind, RuntimeEvent, RuntimeUsage, ToolActivityKind, TurnCheck } from '@paldock/contracts';
+import { epochIso, runtimeErrorKind } from '@paldock/contracts';
 
 /**
  * Claude Code CLI stream-json → PalDock 运行时契约的纯函数映射（Claude Code 2.1.325）。
@@ -112,19 +113,58 @@ export function usageOf(result: ClaudeMessage): RuntimeUsage | undefined {
 }
 
 /**
+ * 这一轮里执行器说过的额度情况（A2）。Claude Code 分三处说，各版本不一定都有，有哪个认哪个：
+ * - `rate_limit_event`：rate_limit_info 带 status（allowed / allowed_warning / rejected）和 resetsAt，只有 rejected 才是用完了；
+ * - 最后一条 assistant 消息的 error（rate_limit、billing_error）：这条不是模型写的，是 CLI 报错；
+ * - `result` 的 api_error_status（429）。
+ */
+export interface QuotaNews {
+  /** 最近一次 rate_limit_event 说用完了；resetsAt 是它给的恢复时间。 */
+  rejected?: { resetsAt?: string };
+  /** 最后一条主会话 assistant 消息带的报错类别。 */
+  lastError?: string;
+}
+
+const QUOTA_ERRORS = new Set(['rate_limit', 'billing_error']);
+
+export function noteQuota(news: QuotaNews, message: ClaudeMessage): void {
+  if (message.type === 'assistant' && message.parent_tool_use_id == null) {
+    const error = str(message.error);
+    if (error) news.lastError = error;
+    else delete news.lastError;
+    return;
+  }
+  if (message.type !== 'rate_limit_event') return;
+  const info = (message.rate_limit_info ?? {}) as { status?: unknown; resetsAt?: unknown; isUsingOverage?: unknown };
+  const resetsAt = epochIso(info.resetsAt);
+  // 套餐用完、接着用额外点数的照常在跑，不算停
+  if (info.status === 'rejected' && info.isUsingOverage !== true) news.rejected = resetsAt ? { resetsAt } : {};
+  else delete news.rejected;
+}
+
+/** 失败的这一轮是不是额度的事：结构化的说法优先，原文说得出别的原因的不改。 */
+function quotaOf(result: ClaudeMessage, message: string, news: QuotaNews): { kind?: RuntimeErrorKind; resetsAt?: string } {
+  const said = runtimeErrorKind(message);
+  const told = QUOTA_ERRORS.has(news.lastError ?? '') || result.api_error_status === 429 || (news.rejected !== undefined && said === 'other');
+  if (!told && said !== 'quota') return {};
+  return { kind: 'quota', ...news.rejected };
+}
+
+/**
  * `result` → 终态事件。中断后 CLI 以 `error_during_execution` 结束（P0-02 实测），只有宿主确实发过中断时才算「已中断」；
  * `is_error` 为真时即使 subtype 是 success（例如 API 报错）也按失败处理。
  */
-export function resultEvent(result: ClaudeMessage, interruptRequested: boolean): RuntimeEvent {
+export function resultEvent(result: ClaudeMessage, interruptRequested: boolean, news: QuotaNews = {}): RuntimeEvent {
   const usage = usageOf(result);
   const withUsage = usage ? { usage } : {};
-  if (result.subtype === 'success' && result.is_error !== true) {
+  // 停在额度报错上的，有的版本不标 is_error：那句报错不能当成助手的回复交上去
+  if (result.subtype === 'success' && result.is_error !== true && !QUOTA_ERRORS.has(news.lastError ?? '')) {
     return { type: 'completed', finalMessage: str(result.result) ?? null, ...withUsage };
   }
   if (interruptRequested && result.subtype === 'error_during_execution') return { type: 'interrupted', ...withUsage };
   const errors = Array.isArray(result.errors) ? result.errors.filter((e): e is string => typeof e === 'string') : [];
   const message = str(result.result) ?? (errors.length > 0 ? errors.join('；') : `Claude Code 以 ${result.subtype ?? '未知状态'} 结束`);
-  return { type: 'failed', message: clip(message, 2000), ...withUsage };
+  return { type: 'failed', message: clip(message, 2000), ...quotaOf(result, message, news), ...withUsage };
 }
 
 /** 中断后 CLI 写进会话记录的那条用户消息。 */
@@ -230,7 +270,7 @@ const AUTH_ERRORS = new Set(['authentication_failed', 'oauth_org_not_allowed', '
 export function retryEvent(message: ClaudeMessage): RuntimeEvent {
   const { error, error_status: status, no_response: noResponse } = message;
   const kind = (): RuntimeErrorKind => {
-    if (error === 'rate_limit' || error === 'billing_error' || status === 429) return 'quota';
+    if (QUOTA_ERRORS.has(String(error)) || status === 429) return 'quota';
     if (status === 401 || (status !== 403 && typeof error === 'string' && AUTH_ERRORS.has(error))) return 'auth';
     if (noResponse) return 'timeout';
     return status === null ? 'network' : 'other';

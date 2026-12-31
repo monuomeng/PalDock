@@ -340,7 +340,7 @@ export class RemoteCommands implements InboundHandler {
         await this.startTask(ctx, input, (created) => `已新建任务 #${created}，接着 ${ref} 做`);
         return 'done';
       }
-      if (actions.restart) return this.say(ctx, warning(`${ref} 被阻塞`, '请到电脑上恢复、重新开始或放弃；想另起新任务请发 /new 内容。'));
+      if (actions.restart) return this.say(ctx, warning(`${ref} 被阻塞`, '请到电脑上继续、重新开始或放弃；想另起新任务请发 /new 内容。'));
       if (!actions.cancel) return this.proposeTask(ctx, instruction);
       return this.say(ctx, notice(`${ref} 还在执行`, '这句话没有发出去，等它停下后再发；想另起新任务请发 /new 内容。', `/cancel ${ref} 可以取消。`));
     } catch (error) {
@@ -758,6 +758,9 @@ export class RemoteCommands implements InboundHandler {
         receipts.settleStall(ctx.conversation, wakeId, receipts.onAction(action.kind, wakeId));
         return;
       }
+      case 'node_review':
+        tasks.recover(action.targetId, action.targetVersion!, 'review');
+        return;
       case 'node_rework': {
         // 这一步还在等你决定才进入「换个做法」：下一句话就是新做法
         const subtask = this.deps.store.tasks.getSubtask(action.targetId);

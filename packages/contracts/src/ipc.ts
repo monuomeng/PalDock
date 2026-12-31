@@ -135,8 +135,8 @@ export const CommandArgs = {
   'review.decide': z
     .object({ subtaskId: Id, expectedVersion: Version, decision: ReviewDecision, note: z.string().trim().max(2000).optional() })
     .refine((v) => v.decision === 'accept' || (v.note?.length ?? 0) > 0, { message: '继续时需要写下一步要做什么' }),
-  /** 服务重启后被中断的子任务：恢复（续做同一 thread）、重新开始（新 thread）或放弃。 */
-  'run.recover': z.object({ subtaskId: Id, expectedVersion: Version, action: z.enum(['resume', 'restart', 'abandon']) }),
+  /** 停下的子任务：继续（续做同一 thread）、重新开始（新 thread）或放弃；review = 审阅没出结论的，用同一次交付再审一次。 */
+  'run.recover': z.object({ subtaskId: Id, expectedVersion: Version, action: z.enum(['resume', 'restart', 'abandon', 'review']) }),
   'run.checkOutput': z.object({ runId: Id }),
   /** 任务详情里折起的较早一次执行：点开时取它的全部内容（封顶同 task.get）。 */
   'run.get': z.object({ runId: Id }),

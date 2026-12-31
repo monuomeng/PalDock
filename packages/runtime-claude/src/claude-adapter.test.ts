@@ -6,7 +6,7 @@ import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude-adapter.js';
 import { TESTED_CLAUDE_VERSION } from './discover.js';
-import { isReasoning, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
+import { isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, toApprovalRequest, toolActivityKind, toolStarts, turnCheckFromTranscript } from './event-mapping.js';
 import { MOCK_CLAUDE_PATH } from './mock-path.js';
 
 let home: string;
@@ -419,6 +419,39 @@ describe('Claude 事件映射', () => {
     expect(permissionResponse('allow_once', { a: 1 })).toEqual({ behavior: 'allow', updatedInput: { a: 1 } });
     expect(permissionResponse('deny', { a: 1 })).toMatchObject({ behavior: 'deny' });
     expect(permissionResponse('cancel', { a: 1 })).toMatchObject({ behavior: 'deny' });
+  });
+
+  describe('额度用完（A2）：三处说法，有哪个认哪个', () => {
+    const LIMIT = "You've hit your session limit · resets 3:45pm";
+    const failed = { type: 'result', subtype: 'success', is_error: true, result: LIMIT };
+    const news = (...messages: Parameters<typeof noteQuota>[1][]) => {
+      const seen: Parameters<typeof noteQuota>[0] = {};
+      for (const m of messages) noteQuota(seen, m);
+      return seen;
+    };
+    const event = (status: string, extra = {}) => ({ type: 'rate_limit_event', rate_limit_info: { status, resetsAt: 1_760_000_000, rateLimitType: 'five_hour', ...extra } });
+    const reply = (error?: string, parent: string | null = null) => ({ type: 'assistant', parent_tool_use_id: parent, ...(error ? { error } : {}) });
+
+    it('rate_limit_event 说用完了：带上它给的恢复时间', () => {
+      expect(resultEvent(failed, false, news(event('rejected')))).toMatchObject({ type: 'failed', message: LIMIT, kind: 'quota', resetsAt: '2025-10-09T08:53:20.000Z' });
+    });
+    it('只有 assistant 消息上的 error、连 is_error 都没标：不当成助手的回复', () => {
+      expect(resultEvent({ ...failed, is_error: false }, false, news(reply('rate_limit')))).toMatchObject({ type: 'failed', kind: 'quota' });
+      expect(resultEvent({ ...failed, result: 'x' }, false, news(reply('billing_error')))).toMatchObject({ kind: 'quota' });
+    });
+    it('只有 result 上的 429，或者只有原文', () => {
+      expect(resultEvent({ ...failed, result: 'x', api_error_status: 429 }, false)).toMatchObject({ kind: 'quota' });
+      expect(resultEvent(failed, false)).toMatchObject({ kind: 'quota' });
+    });
+    it('快用完的提醒、用完后接着用额外点数、之后又放行了的，都不算', () => {
+      const other = { ...failed, result: '编译不过' };
+      for (const seen of [news(event('allowed_warning')), news(event('rejected', { isUsingOverage: true })), news(event('rejected'), event('allowed'))]) expect(resultEvent(other, false, seen)).not.toHaveProperty('kind');
+    });
+    it('子代理撞上的、后来又接着说了话的，照常算做完', () => {
+      const done = { ...failed, is_error: false, result: '做完了' };
+      expect(resultEvent(done, false, news(reply('rate_limit', 'toolu_1')))).toMatchObject({ type: 'completed' });
+      expect(resultEvent(done, false, news(reply('rate_limit'), reply()))).toMatchObject({ type: 'completed', finalMessage: '做完了' });
+    });
   });
 
   it('error_during_execution 只有宿主发过中断才算已中断', () => {

@@ -39,12 +39,13 @@ import {
   type GraphNode,
   type MentionRecord,
 } from '@paldock/contracts';
-import { deriveScope, enforcementGaps, subtaskMachine, taskMachine, waitingForText, workState } from '@paldock/domain';
+import { deriveScope, enforcementGaps, reviewUnfinished, subtaskMachine, taskMachine, waitingForText, workState } from '@paldock/domain';
 import { isInside } from '@paldock/platform';
 import { readCheckOutput } from './check-output.js';
 import { commitStaged } from './git.js';
 import * as setup from './project-setup.js';
 import { continuationPrompt, firstRunPrompt, nextStepPrompt, resumePrompt, titleOf } from './prompts.js';
+import type { ReviewGate } from './review-gate.js';
 import type { RunSupervisor } from './run-supervisor.js';
 import { agentOfRole, executorOfRole } from './agent-service.js';
 import type { IntegrationService } from './integration.js';
@@ -88,6 +89,8 @@ export interface TaskServiceDeps {
   scheduler?: TaskGraphScheduler;
   /** 计划节点人工通过时合进任务集成分支；缺省时（测试）直接成功。 */
   integration?: IntegrationService;
+  /** 验收闸门：审阅没出结论的，你点了再审一次。缺省时没有（测试）。 */
+  gate?: Pick<ReviewGate, 'reviewAgain'>;
   /** 上次没退干净的执行器（P6-03）；缺省时没有（测试）。 */
   oldRuns?: Pick<OldRuns, 'list' | 'get'>;
   dataRoot: string;
@@ -97,10 +100,11 @@ export interface TaskServiceDeps {
 /** P1 只有开发助手一个角色。 */
 const DEVELOPER = 'developer';
 
-/** 被中断且有原生会话的 Run 才能续做（新 Run 指回它、沿用同一 thread）。 */
+/** 被中断、或者停在额度上的 Run，有原生会话才能续做（新 Run 指回它、沿用同一 thread）。 */
 function resumePlan(latest: RunRecord | undefined): { threadId: string; resumesRunId: string } | undefined {
   // 被中断的；或打断并纠偏时停下的那一轮（干活的 Run 记了取消、这一步却没取消，AU-09 第 6 条）：调用方只对阻塞的这一步用
-  const resumable = latest?.status === 'interrupted' || (latest?.status === 'cancelled' && latest.purpose === 'work');
+  // 额度用完停下的（A2）：会话还在，额度恢复后他点「继续」接着做；到了时间也不自动续
+  const resumable = latest?.status === 'interrupted' || (latest?.status === 'cancelled' && latest.purpose === 'work') || latest?.endCode === 'run_quota' || latest?.endCode === 'resume_quota';
   return resumable && latest.nativeThreadId ? { threadId: latest.nativeThreadId, resumesRunId: latest.id } : undefined;
 }
 
@@ -118,6 +122,7 @@ const isFinished = (subtask: SubtaskRecord) => subtask.status === 'succeeded' ||
 function actionsOf(subtask: SubtaskRecord, latest: RunRecord | undefined, busy = false): TaskActions {
   const blocked = subtask.status === 'blocked';
   const single = subtask.planId === null;
+  const handed = !single && subtask.status === 'review' && subtask.gateStage === 'human' && !busy;
   return {
     cancel: single && !subtaskMachine.isTerminal(subtask.status),
     review: subtask.status === 'review' && !busy,
@@ -125,7 +130,8 @@ function actionsOf(subtask: SubtaskRecord, latest: RunRecord | undefined, busy =
     resume: blocked && resumePlan(latest) !== undefined,
     restart: blocked,
     // 交给你的计划节点（未达成或卡住）也可以放弃：按失败处理，下游随之阻塞（AU-00）
-    abandon: blocked || (!single && subtask.status === 'review' && subtask.gateStage === 'human' && !busy),
+    abandon: blocked || handed,
+    ...(handed && reviewUnfinished(subtask.statusReason) ? { reviewAgain: true as const } : {}),
   };
 }
 
@@ -762,9 +768,15 @@ export class TaskService {
   /**
    * 被中断（阻塞）的子任务：恢复 = 新 Run 续做同一 thread 并指回原 Run；重新开始 = 新 Run、新 thread；
    * 放弃 = 失败。恢复失败不会静默新建会话，由用户再选。
+   * 再审一次 = 审阅那一轮没出结论，用同一次交付起一次新的审阅，这一步做完的不重做。
    */
-  recover(subtaskId: string, expectedVersion: number, action: 'resume' | 'restart' | 'abandon'): void {
+  recover(subtaskId: string, expectedVersion: number, action: 'resume' | 'restart' | 'abandon' | 'review'): void {
     this.assertNotCommitting(subtaskId);
+    if (action === 'review') {
+      const subtask = requireSubtask(this.store, subtaskId, 'review', expectedVersion);
+      if (!this.deps.gate || !actionsOf(subtask, undefined, this.deps.supervisor.isActive(subtaskId)).reviewAgain) throw new CodedError('conflict', '这一步现在不用再审');
+      return this.deps.gate.reviewAgain(subtask);
+    }
     if (action === 'abandon' && this.store.tasks.getSubtask(subtaskId)?.gateStage === 'human') return this.abandonNode(subtaskId, expectedVersion);
     const subtask = requireSubtask(this.store, subtaskId, 'blocked', expectedVersion);
     if (action === 'abandon') return this.close(subtask, 'failed', '用户放弃', 'user');

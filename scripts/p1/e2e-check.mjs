@@ -210,7 +210,7 @@ try {
   check('自动重启并重连', await waitFor(evaluate, connectedExpr, 20000));
   check('被中断的任务显示阻塞与原因', await waitFor(evaluate, `${text('.panel.blocked')}.includes('服务重启')`));
   await screenshot('blocked');
-  await evaluate(clickButton('恢复'));
+  await evaluate(clickButton('继续'));
   check('恢复后续做完成（新 Run 指回原 Run）', await waitFor(evaluate, `${text('.task-detail .facts .status')} === '待命中' && ${text('details.run[open]')}.includes('续做自')`, 30000));
 
   // 第二个实例

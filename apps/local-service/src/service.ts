@@ -533,7 +533,7 @@ export class LocalService {
       service.mentions = new MentionService({ store, supervisor: service.supervisor, publish, poke: (sessionId) => service.coordinator.poke(sessionId), log, requirementDiffs: (taskId) => gitOps.requirementDiffs(taskId), requirementReview: () => service.requirementReview });
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
-      const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, dataRoot, publish, oldRuns });
+      const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, gate: service.gate, dataRoot, publish, oldRuns });
       service.oldRuns = oldRuns;
       // 停止任务（P4-12）：对话里的「结束这个任务」和协调助手的 cancel_task 落到同一个宿主取消
       service.stopper = new StopService({
@@ -913,7 +913,7 @@ export class LocalService {
     await this.integration.idle();
     // 改要求登记后还在算的三类差异（AU-10）：等它写完再关库
     await Promise.all(this.mentions?.diffsPending ?? []);
-    // 没核实退了的执行器一起记下，下次打开先核实；正常退出的不自动接着做（他自己点「恢复」）
+    // 没核实退了的执行器一起记下，下次打开先核实；正常退出的不自动接着做（他自己点「继续」）
     this.broadcast(this.store.interruptActiveWork('应用退出', 'app_quit', { ...lastSeen(quitAt), exited, resume: false }).events);
     for (const socket of this.sockets) socket.end();
     // 外部客户端不一定配合关连接：给一点时间收尾，然后强制断开

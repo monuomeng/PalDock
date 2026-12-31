@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { errorKindOf, RuntimeError, runtimeErrorKind } from './runtime-errors.js';
+import { epochIso, errorKindOf, quotaUsedUp, RuntimeError, runtimeErrorKind } from './runtime-errors.js';
 
 describe('执行器报错的类别', () => {
   it('按常见写法猜类别，猜不出是 other', () => {
@@ -25,5 +25,45 @@ describe('执行器报错的类别', () => {
     expect(errorKindOf(new RuntimeError('进程已退出（1）', 'exited'))).toBe('exited');
     expect(errorKindOf(new Error('request timed out'))).toBe('timeout');
     expect(errorKindOf('plain')).toBe('other');
+  });
+
+  // 写法取自 code.claude.com/docs/en/errors 和 openai/codex 的 error.rs；各版本、各套餐不一样，都认
+  it.each([
+    "You've hit your session limit · resets 3:45pm",
+    "You've hit your weekly limit · resets Mon 12:00am",
+    "You've hit your Opus limit · resets 3:45pm",
+    "You've hit your org's monthly spend limit",
+    'You’ve hit your usage limit. Try again in 2 hours 5 minutes.',
+    'Claude AI usage limit reached|1760000000',
+    '5-hour limit reached ∙ resets 5pm',
+    'Credit balance is too low',
+    "You're out of usage credits",
+    'Your workspace is out of credits.',
+    'Quota exceeded. Check your plan and billing details.',
+    '额度用完了',
+  ])('额度真的用完了：%s', (text) => {
+    expect(quotaUsedUp(text)).toBe(true);
+    expect(runtimeErrorKind(text)).toBe('quota');
+  });
+
+  it.each([
+    'API Error: Server is temporarily limiting requests (not your usage limit)',
+    '429 Too Many Requests',
+    'Context limit reached · /compact or /clear to continue',
+    "You've reached your context window limit",
+    'Login reached its time limit',
+    'Request too large (max 32MB)',
+    "Claude's response exceeded the 32000 output token maximum",
+    '登录页限制了输入长度',
+  ])('不是额度用完：%s', (text) => expect(quotaUsedUp(text)).toBe(false));
+
+  it('一时太频繁的仍归在「额度或频率」一类，不说成别的', () => {
+    expect(runtimeErrorKind('API Error: Server is temporarily limiting requests (not your usage limit)')).toBe('quota');
+  });
+
+  it('时间戳按大小分秒和毫秒，不像时间的不要', () => {
+    expect(epochIso(1_760_000_000)).toBe('2025-10-09T08:53:20.000Z');
+    expect(epochIso(1_760_000_000_000)).toBe('2025-10-09T08:53:20.000Z');
+    for (const bad of [0, 12, Number.NaN, '1760000000', null, undefined]) expect(epochIso(bad)).toBeUndefined();
   });
 });

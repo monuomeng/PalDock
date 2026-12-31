@@ -1,6 +1,6 @@
 import type { PersistentEvent, RecoveryItem, RecoveryKind, RecoveryReport, RuntimeAdapter, StorePort, SubtaskRecord, TaskRecord, TurnCheck } from '@paldock/contracts';
 import { runtimeErrorKind } from '@paldock/contracts';
-import { REASON, subtaskMachine } from '@paldock/domain';
+import { quotaSaid, REASON, subtaskMachine } from '@paldock/domain';
 import type { ProcessList } from '@paldock/platform';
 import { realProcessOps, verdictAfterRestart, type ProcessOps } from './exit-check.js';
 import { oldRunText, type OldRuns } from './old-runs.js';
@@ -93,7 +93,7 @@ export class RecoveryService {
       const subtask = run && store.tasks.getSubtask(run.subtaskId);
       if (!run || !subtask?.planId || run.purpose !== 'work' || handled.has(subtask.id)) continue;
       handled.add(subtask.id);
-      // 核实的这一会儿他自己点了「恢复」「重新开始」或「放弃」：按他点的
+      // 核实的这一会儿他自己点了「继续」「重新开始」或「放弃」：按他点的
       if (subtask.status !== 'blocked') continue;
       const lock = oldRuns?.get(run.id);
       if (lock) {
@@ -102,7 +102,7 @@ export class RecoveryService {
       }
       await this.recoverRun(run.id, subtask).catch((error) => this.deps.log(`recover run ${run.id} failed: ${errorText(error)}`));
     }
-    // 他在核实时点的「恢复」还排着：解开的那一下 resumeAfter 让给了这里，不推会一直排下去。
+    // 他在核实时点的「继续」还排着：解开的那一下 resumeAfter 让给了这里，不推会一直排下去。
     // 等它推完再往下：他点的先于下面放行的别的步骤
     this.deps.supervisor.kick?.();
     await Promise.resolve();
@@ -232,7 +232,8 @@ export class RecoveryService {
         return this.record('run', subtask.id, '补记结果', '重启后核对到这一轮已经完成，照常收集证据并验收');
       case 'failed': {
         const kind = check.kind ?? runtimeErrorKind(check.message);
-        const reason = REASON.runFailed(run.runtime, kind, check.message);
+        // 重启后才读到：原文里的「5pm 恢复」按那一轮的时候算，不按现在
+        const reason = REASON.runFailed(run.runtime, kind, check.message, quotaSaid(kind, check.message, { at: new Date(run.startedAt) }));
         this.deps.publish(store.runs.transitionRun(run.id, run.version, 'failed', reason, `run_${kind}`).events);
         return this.record('run', subtask.id, '记为失败', reason);
       }

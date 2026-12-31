@@ -21,7 +21,7 @@ import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/
 import { aboveTested, type FrameError, MAX_RUNTIME_FRAME_BYTES, killProcessTree, readFrames, runtimeFrameTooLarge, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, TESTED_CLAUDE_VERSION, type ClaudeCommand } from './discover.js';
-import { isReasoning, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage } from './event-mapping.js';
+import { isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage, type QuotaNews } from './event-mapping.js';
 
 const CLAUDE_MODEL_ALIASES = [
   ['opus', 'Opus（最新版）'],
@@ -190,6 +190,8 @@ class ClaudeRun implements RuntimeRun {
   private readonly completedWaiters: (() => void)[] = [];
   /** 这次 Run 里交给执行器的插话：投递编号 → 原文和走到哪一步（written 写进了 stdin，read 有回显，handled 回显后开始了新一段回复）。 */
   private readonly steers = new Map<string, { text: string; status: 'written' | 'read' | 'handled' }>();
+  /** 这一轮里执行器说过的额度情况（失败时据此写明是额度、什么时候恢复）。 */
+  private readonly quota: QuotaNews = {};
   /** 有没处理到的插话时先压下的 result，等下一个 result 或到时。 */
   private held: { event: RuntimeEvent; usage: RuntimeUsage | undefined; timer: NodeJS.Timeout } | undefined;
 
@@ -300,6 +302,7 @@ class ClaudeRun implements RuntimeRun {
   /** 事件在 onMessage 里同步发出：同一批输出里 init 之后紧跟的流式输出、审批要排在 thread / turn 之后。 */
   private onMessage(message: ClaudeMessage): void {
     if (this.finished) return; // 已上报终态（例如强制结束）后，进程退出前的残余输出一律丢弃
+    noteQuota(this.quota, message);
     switch (message.type) {
       case 'system':
         if (message.subtype === 'init') {
@@ -361,7 +364,7 @@ class ClaudeRun implements RuntimeRun {
    * 两个 result 都有用量时另记一条说明，写下两次各是多少。
    */
   private onResult(result: ClaudeMessage): void {
-    let event = resultEvent(result, this.interruptRequested);
+    let event = resultEvent(result, this.interruptRequested, this.quota);
     let usage = usageOf(result);
     if (this.held) {
       clearTimeout(this.held.timer);

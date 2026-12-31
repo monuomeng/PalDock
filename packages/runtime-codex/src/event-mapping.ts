@@ -1,4 +1,5 @@
 import type { RuntimeApprovalDecision, RuntimeApprovalRequest, RuntimeErrorKind, RuntimeEvent, RuntimeUsage, ToolActivityKind, TurnCheck } from '@paldock/contracts';
+import { epochIso, runtimeErrorKind } from '@paldock/contracts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,6 +24,7 @@ const ERROR_KIND: Record<string, RuntimeErrorKind> = {
   apiKeySpendLimitExceeded: 'quota',
   projectSpendLimitExceeded: 'quota',
   organizationSpendLimitExceeded: 'quota',
+  gatewaySpendLimitExceeded: 'quota',
   unauthorized: 'auth',
   httpConnectionFailed: 'network',
   responseStreamConnectionFailed: 'network',
@@ -34,6 +36,29 @@ export function errorKindOfTurn(info: unknown): RuntimeErrorKind | undefined {
   const key = typeof info === 'string' ? info : info && typeof info === 'object' ? Object.keys(info)[0] : undefined;
   if (!key) return undefined;
   return ERROR_KIND[key];
+}
+
+/** `account/rateLimits/updated` 里的一个窗口（5 小时、每周）：用了百分之几、什么时候重新算（秒）。 */
+interface CodexWindow {
+  usedPercent?: number;
+  resetsAt?: number | null;
+}
+export interface CodexRateLimits {
+  primary?: CodexWindow | null;
+  secondary?: CodexWindow | null;
+}
+
+/** 更新只带变了的窗口：没带的留着上一次的。 */
+export const mergeRateLimits = (known: CodexRateLimits, next: CodexRateLimits | undefined): CodexRateLimits => ({
+  primary: next?.primary ?? known.primary ?? null,
+  secondary: next?.secondary ?? known.secondary ?? null,
+});
+
+/** 用完的窗口什么时候恢复；两个都用完取晚的。花费上限、点数用完和窗口没关系，不给。 */
+export function windowResetsAt({ primary, secondary }: CodexRateLimits, message: string): string | undefined {
+  if (/credit|spend/i.test(message)) return undefined;
+  const full = [primary, secondary].flatMap((w) => (w && (w.usedPercent ?? 0) >= 100 ? (epochIso(w.resetsAt) ?? []) : []));
+  return full.sort().at(-1);
 }
 
 /** 摘要和细节只用于展示，截断防止超长命令撑爆界面与数据库。 */
@@ -173,14 +198,16 @@ const agentText = (turn: CodexTurn) =>
   turn.items?.filter((i) => i.type === 'agentMessage' && typeof i.text === 'string').at(-1)?.text ?? null;
 
 /** turn/completed → 终态事件；与核对共用一套状态映射，流式期间记下的最后一条回复优先。 */
-export function finalTurnEvent(turn: CodexTurn, lastAgentMessage: string | null, usage?: RuntimeUsage): RuntimeEvent {
+export function finalTurnEvent(turn: CodexTurn, lastAgentMessage: string | null, usage?: RuntimeUsage, limits: CodexRateLimits = {}): RuntimeEvent {
   const check = toTurnCheck(turn);
   const withUsage = usage ? { usage } : {};
   switch (check.status) {
     case 'completed':
       return { type: 'completed', finalMessage: lastAgentMessage ?? check.finalMessage, ...withUsage };
-    case 'failed':
-      return { type: 'failed', message: check.message, ...(check.kind ? { kind: check.kind } : {}), ...withUsage };
+    case 'failed': {
+      const resetsAt = (check.kind ?? runtimeErrorKind(check.message)) === 'quota' ? windowResetsAt(limits, check.message) : undefined;
+      return { type: 'failed', message: check.message, ...(check.kind ? { kind: check.kind } : {}), ...(resetsAt ? { resetsAt } : {}), ...withUsage };
+    }
     case 'interrupted':
       return { type: 'interrupted', ...withUsage };
     default:

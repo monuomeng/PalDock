@@ -675,7 +675,7 @@ describe('打断并纠偏（AU-09 第 6 条）', () => {
     await until(() => store.tasks.getSubtask(subtaskId)?.status, (s) => s === 'blocked', '转阻塞');
     expect(store.tasks.getSubtask(subtaskId)!.statusReason).toContain('没能核实上一轮的执行器已经退出');
     expect(store.runs.getRun(run.request.runId)!.exitState).toBe('unverified');
-    await until(() => get(m.id).reason, (r) => r === '这一步转阻塞了，还没开新一轮：你点「恢复」或「重新开始」时带上这句', '说明行改了');
+    await until(() => get(m.id).reason, (r) => r === '这一步转阻塞了，还没开新一轮：你点「继续」或「重新开始」时带上这句', '说明行改了');
     expect(get(m.id)).toMatchObject({ status: 'queued', via: 'interrupt' });
     await new Promise((r) => setTimeout(r, 100));
     expect(runtime.runs.filter((r) => store.runs.getRun(r.request.runId)?.subtaskId === subtaskId)).toHaveLength(1);
@@ -717,7 +717,7 @@ describe('打断并纠偏（AU-09 第 6 条）', () => {
     const reply = await until(() => replyRun(0), Boolean, '答复轮');
     expect(reply.request.prompt).toContain('现在改到哪了');
     expect(reply.request.prompt).not.toContain('改 docs/usage.md');
-    expect(get(fix.id)).toMatchObject({ status: 'queued', via: 'interrupt', reason: '这一步转阻塞了，还没开新一轮：你点「恢复」或「重新开始」时带上这句' });
+    expect(get(fix.id)).toMatchObject({ status: 'queued', via: 'interrupt', reason: '这一步转阻塞了，还没开新一轮：你点「继续」或「重新开始」时带上这句' });
   });
 
   it('打断时还没有原生会话（续不上）：新一轮用整份节点提示词，不用「接着做」那句，纠偏原话照旧带在开头', async () => {
@@ -767,7 +767,7 @@ describe('打断并纠偏（AU-09 第 6 条）', () => {
     expect(blocked.status).toBe('blocked');
     const ofStep = () => runtime.runs.filter((r) => store.runs.getRun(r.request.runId)?.subtaskId === subtaskId);
     expect(ofStep()).toHaveLength(1);
-    expect(get(m.id)).toMatchObject({ status: 'queued', via: 'interrupt', reason: '这一步转阻塞了，还没开新一轮：你点「恢复」或「重新开始」时带上这句' });
+    expect(get(m.id)).toMatchObject({ status: 'queued', via: 'interrupt', reason: '这一步转阻塞了，还没开新一轮：你点「继续」或「重新开始」时带上这句' });
     // 你点恢复：续用原会话，纠偏原话带在开头、只带一次
     runtime.disposeGate = undefined;
     tasks.recover(subtaskId, blocked.version, 'resume');

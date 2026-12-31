@@ -180,6 +180,8 @@ export const CHANNEL_ACTION_KINDS = [
    */
   'node_rework',
   'node_abandon',
+  /** 审阅那一轮没出结论的：「再审一次」，用同一次交付重新审，不重做（0.6.0-p6.2）。 */
+  'node_review',
   /** 巡检「叫你」单聊卡片上的「知道了」「记成待办」「去 GitHub ›」（P5 第三片，只在单聊）：目标是命中编号。 */
   'watch_ack',
   'watch_todo',

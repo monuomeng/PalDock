@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock/contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CodexAdapter, type CodexAdapterOptions } from './codex-adapter.js';
-import { approvalResponse, commandResult, errorKindOfTurn, finalTurnEvent, itemActivityKind, toApprovalRequest, toTurnCheck } from './event-mapping.js';
+import { approvalResponse, commandResult, errorKindOfTurn, finalTurnEvent, itemActivityKind, mergeRateLimits, toApprovalRequest, toTurnCheck } from './event-mapping.js';
 import { TESTED_CODEX_VERSION } from './discover.js';
 import { MOCK_APP_SERVER_PATH } from './mock-path.js';
 
@@ -434,6 +434,12 @@ describe('协议映射', () => {
     const turn = { id: 't', status: 'failed', error: { message: 'You have hit your usage limit', codexErrorInfo: 'usageLimitExceeded' } } as const;
     expect(toTurnCheck(turn)).toEqual({ status: 'failed', message: 'You have hit your usage limit', kind: 'quota' });
     expect(finalTurnEvent(turn, null)).toEqual({ type: 'failed', message: 'You have hit your usage limit', kind: 'quota' });
+    // 额度窗口（A2）：用满的那个什么时候重新算；都满取晚的，更新没带的窗口留着上一次的
+    const limits = mergeRateLimits(mergeRateLimits({}, { primary: { usedPercent: 100, resetsAt: 1_760_000_000 }, secondary: { usedPercent: 40, resetsAt: 1_760_500_000 } }), { secondary: { usedPercent: 41, resetsAt: 1_760_500_000 } });
+    expect(finalTurnEvent(turn, null, undefined, limits)).toMatchObject({ kind: 'quota', resetsAt: '2025-10-09T08:53:20.000Z' });
+    expect(finalTurnEvent(turn, null, undefined, mergeRateLimits(limits, { secondary: { usedPercent: 100, resetsAt: 1_760_500_000 } }))).toMatchObject({ resetsAt: '2025-10-15T03:46:40.000Z' });
+    expect(finalTurnEvent({ ...turn, error: { ...turn.error, message: 'Your workspace is out of credits.' } }, null, undefined, limits)).not.toHaveProperty('resetsAt');
+    expect(finalTurnEvent({ ...turn, error: { message: 'boom', codexErrorInfo: 'badRequest' } }, null, undefined, limits)).not.toHaveProperty('resetsAt');
     expect(toTurnCheck({ id: 't', status: 'failed', error: null })).toEqual({ status: 'failed', message: 'Codex 没有给出原因' });
   });
 
