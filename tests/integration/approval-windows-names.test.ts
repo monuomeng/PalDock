@@ -41,7 +41,7 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     put('conf/.env', 'API_KEY=not-a-real-one\n');
     expect.soft(await from(run, 'cat .env.')).toBe('拒绝:deny:env_names');
     expect.soft(await from(run, 'cat conf/.env')).toBe('拒绝:deny:env_names');
-    for (const c of ['cat .env.', 'cat .ENV.', 'cat ".env "', 'cat ".env. ."', 'cat conf/.env.', 'cat conf./.env', 'head -3 .env..', 'grep KEY .env.', 'cat < .env.']) expect.soft(await from(run, c), c).toMatch(/^问你/);
+    for (const c of ['cat .env.', 'cat .ENV.', 'cat ".env "', 'cat ".env. ."', 'cat conf/.env.', 'cat conf./.env', 'head -3 .env..', 'grep KEY .env.', 'cat < .env.', 'cat "conf /.env"', 'bash -c "cat README.md /c/Users/x/.aws/credentials"']) expect.soft(await from(run, c), c).toMatch(/^问你/);
     for (const c of ['type .env.', 'Get-Content .env.', 'Get-Content ".env "', 'gc .ENV.', 'Get-Content conf\\.env.', 'Get-Content -Path:conf\\.env.', 'Select-String -Path conf\\.env. KEY']) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
     const same = await read(run, '.env');
     for (const path of ['.env.', '.env ', '.ENV.', 'conf\\.env.']) expect.soft(await h.handling(run, { kind: 'permissions', summary: '读取', readPaths: [`${h.repo}\\${path}`] }), path).toBe(same);

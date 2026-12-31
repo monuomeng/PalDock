@@ -37,6 +37,18 @@ describe('Windows 上同一个文件的几种写法', () => {
     expect(powershell(command)).toBe(command);
   });
 
+  it.each(['cmd /c "findstr /d:keys x id_rsa"', 'cmd /c "type a.txt & rd /s /q src"', 'bash -c "cat README.md /etc/hosts"', "bash -c 'rm -rf src /x'", 'node -e "f(1) / 2"'])('整条命令写在引号里：词和词之间的空格不动：%s', (command) => {
+    expect(posix(command)).toBe(command);
+    expect(powershell(command)).toBe(command);
+  });
+
+  it('目录名末尾的空格：去掉以后真有这个文件才去', () => {
+    const at = (c: string) => windowsWords(c, 'powershell', ['/repo'], long, (path) => /[\\/]repo[\\/]conf[\\/]\.env$/.test(path));
+    expect(at('Get-Content "conf /.env"')).toBe('Get-Content "conf/.env"');
+    expect(at('Get-Content "conf. /.env. "')).toBe('Get-Content "conf/.env"');
+    expect(at('Get-Content "docs /.env"')).toBe('Get-Content "docs /.env"');
+  });
+
   it.each([['grep -e KEY -F .env...', 'grep -e KEY -F .env'], ['pnpm exec grep -e KEY -F conf/.env.', 'pnpm exec grep -e KEY -F conf/.env'], ['cat --filter pa... .env...', 'cat --filter pa .env'], ['pnpm --filter pa... rel; cat -F .env...', 'pnpm --filter pa... rel; cat -F .env']])('写在后面的凭据文件照样去掉：%s', (command, plain) => {
     expect(posix(command)).toBe(plain);
   });
