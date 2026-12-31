@@ -73,17 +73,53 @@ async function edit<T>(change: (s: Store) => T): Promise<T> {
   }
 }
 
-async function start(): Promise<void> {
+async function start(more: { restoreGuardPath?: string } = {}): Promise<void> {
   runtime = new FakeRuntime();
   popups = [];
   const token = createToken();
   const ipcPath = createIpcPath(dataRoot);
-  service = await LocalService.start({ dataRoot, ipcPath, token, runtime, log: (m) => logs.push(m) });
+  service = await LocalService.start({ dataRoot, ipcPath, token, runtime, log: (m) => logs.push(m), ...more });
   // 和真的一样：桌面先报人在，后连上
   service.setPresence({ locked: false, idle: false });
   client = new IpcClient(() => {}, (event) => void (event.type === 'delivery.interrupt' && popups.push(event)));
   await client.connect(ipcPath, token);
 }
+/** 从现在起，仓库自己的代码建的定时器都记着：停掉的、到点跑过的划掉。left 说还剩哪些，并当场各跑一次看它报什么错。 */
+function watchTimers(): { count(): number; left(): string[]; done(): void } {
+  type Run = (...args: unknown[]) => void;
+  const live = new Map<unknown, { where: string; run: Run }>();
+  const real = { setInterval, setTimeout, clearInterval, clearTimeout };
+  const made = (kind: 'setInterval' | 'setTimeout') => (run: Run, ms?: number, ...args: unknown[]) => {
+    const where = new Error().stack!.split('\n').slice(1).find((line) => !line.includes('p62-clean-quit.test')) ?? '';
+    const timer = (real[kind] as (run: Run, ms?: number) => NodeJS.Timeout)(() => {
+      if (kind === 'setTimeout') live.delete(timer);
+      run(...args);
+    }, ms);
+    if (/[\\/](packages|apps)[\\/][^\\/]+[\\/]src[\\/]/.test(where)) live.set(timer, { where: `${kind} ${where.trim().replace(/^.*[\\/](?=[^\\/]+$)/, '').replace(/[:)].*$/, '')}`, run: () => run(...args) });
+    return timer;
+  };
+  const clear = (kind: 'clearInterval' | 'clearTimeout') => (timer?: NodeJS.Timeout) => {
+    live.delete(timer);
+    real[kind](timer);
+  };
+  Object.assign(globalThis, { setInterval: made('setInterval'), setTimeout: made('setTimeout'), clearInterval: clear('clearInterval'), clearTimeout: clear('clearTimeout') });
+  return {
+    count: () => live.size,
+    left: () => [...live.values()].map(({ where, run }) => {
+      try {
+        run();
+        return where;
+      } catch (error) {
+        return `${where}：${(error as Error).message}`;
+      }
+    }).sort(),
+    done: () => {
+      Object.assign(globalThis, real);
+      for (const timer of live.keys()) real.clearTimeout(timer as NodeJS.Timeout);
+    },
+  };
+}
+
 async function quit(): Promise<void> {
   await client?.close();
   await service?.stop();
@@ -342,6 +378,27 @@ describe('正常退出再打开', () => {
     await bothBack();
     await until(() => runtime.runs.some((r) => r.request.prompt.includes('导出要带表头吗')), '没回完的话自己接着回');
     expect(told()).toEqual([]);
+  });
+
+  it.each([
+    ['系统关机、注销（只来得及关库）', () => service!.closeNow()],
+    ['正常退出', () => service!.stop()],
+  ])('%s：关了库，它起的定时器一个不剩，不会再去读关掉的库', async (_how, close) => {
+    await crash();
+    const timers = watchTimers();
+    try {
+      await start({ restoreGuardPath: join(root, 'restore-guard.json') });
+      await bothBack();
+      await recovered();
+      await client!.close();
+      // 真记着了，不是一个都没认出来
+      expect(timers.count()).toBeGreaterThan(10);
+      await close();
+      expect(timers.left()).toEqual([]);
+    } finally {
+      timers.done();
+      client = service = undefined;
+    }
   });
 
   it('退出的记号对不上（锁没放掉）：按崩溃走', async () => {

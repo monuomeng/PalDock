@@ -216,8 +216,6 @@ describe('本地服务 IPC', () => {
     const next = await LocalService.start({ dataRoot: data, ipcPath: createIpcPath(dir), token, runtime: offlineRuntime, onChecking: checking });
     expect(checking).not.toHaveBeenCalled();
     await next.stop();
-    // 真用时关完库进程就退出了；这里还在同一个进程里，把定时器停掉（走到要读库的那步会报错）
-    await service!.stop().catch(() => {});
     service = undefined;
   });
 

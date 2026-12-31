@@ -533,15 +533,25 @@ export class RunSupervisor {
     this.expiryTimer.unref();
   }
 
+  /** 只停定时器（包括每一轮自己的），不碰执行器，也不写库。 */
+  stopTimers(): void {
+    this.stopping = true;
+    clearInterval(this.expiryTimer);
+    for (const timer of this.routeTimers) clearTimeout(timer);
+    this.routeTimers.clear();
+    for (const live of this.live.values()) {
+      live.guard?.stop();
+      clearTimeout(live.flushTimer);
+      live.flushTimer = undefined;
+    }
+  }
+
   /**
    * 正常退出：结束所有执行器进程树和检查命令；状态由存储层的恢复程序统一置为 interrupted。
    * 返回核实过整棵进程树都退了的 Run；没在里面的，下次启动再核实（P6-03）。
    */
   async stop(): Promise<string[]> {
-    this.stopping = true;
-    clearInterval(this.expiryTimer);
-    for (const timer of this.routeTimers) clearTimeout(timer);
-    this.routeTimers.clear();
+    this.stopTimers();
     this.queue.length = 0;
     // 已经结束、正在记这一轮留下的进程的：不等了，直接结束它们的进程树（不然进程还占着工作目录）；叫停过的先等第一份快照拍完（限时）
     const leaving = [...this.leaving.values()];

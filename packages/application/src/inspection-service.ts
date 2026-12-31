@@ -197,11 +197,16 @@ export class InspectionService {
     this.timer.unref?.();
   }
 
-  /** 不再开始新的；等正在跑的这一轮（最多 10 秒），之后才能关库（Y5）。 */
-  async stop(ms = STOP_MS): Promise<void> {
+  /** 不再开始新的，手上的不等。 */
+  stopTimers(): void {
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
+  }
+
+  /** 不再开始新的；等正在跑的这一轮（最多 10 秒），之后才能关库（Y5）。 */
+  async stop(ms = STOP_MS): Promise<void> {
+    this.stopTimers();
     await waitAtMost(this.queue, ms);
   }
 

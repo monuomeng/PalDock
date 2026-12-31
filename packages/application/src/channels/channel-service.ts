@@ -180,9 +180,15 @@ export class ChannelService {
     }
   }
 
-  async stop(): Promise<void> {
+  /** 只停定时器，适配器不管。 */
+  stopTimers(): void {
     clearInterval(this.escalationTimer);
     clearInterval(this.receiptTimer);
+    this.hub.stopTimers();
+  }
+
+  async stop(): Promise<void> {
+    this.stopTimers();
     await Promise.allSettled([...this.applying.values()]);
     await this.hub.stop();
   }

@@ -210,6 +210,8 @@ export class LocalService {
   private todos!: TodoService;
   private briefs!: BriefService;
   private unwatchZone: (() => void) | undefined;
+  /** 服务自己起的几个定时活。 */
+  private readonly timers: NodeJS.Timeout[] = [];
   private preferences!: PreferenceService;
   private focusIntent!: FocusIntent;
   private dayEnd!: DayEndService;
@@ -363,7 +365,7 @@ export class LocalService {
       });
       // 撤回留底保留 7 天（AU-10）：启动时清一次，之后每天一次
       gitOps.pruneReverted();
-      setInterval(() => gitOps.pruneReverted(), 24 * 60 * 60 * 1000).unref();
+      service.every(24 * 60 * 60 * 1000, () => gitOps.pruneReverted());
       // 工作树清理（P4-17）：盘点只读，确认后由宿主执行
       const cleanup = new WorktreeCleanupService({ store, dataRoot, publish, log, oldRuns });
       service.mcp = new McpGateway({
@@ -662,7 +664,7 @@ export class LocalService {
       service.inspection.start();
       const memoryTick = () => void service.memory.tick().catch((error) => log(`memory tick failed: ${(error as Error).message}`));
       memoryTick();
-      setInterval(memoryTick, 60 * 60 * 1000).unref();
+      service.every(60 * 60 * 1000, memoryTick);
       // 重启前排定的简单计划自动确认重新排上（过了点的马上确认）；上次是正常退出的改回等他确认
       const held = plans.start(quiet).catch((error) => (log(`plan recovery failed: ${(error as Error).message}`), []));
       // 两样都收拾完了再说停着哪几件
@@ -670,7 +672,7 @@ export class LocalService {
         .then(async () => quiet && service.tellStopped(quitAt, await held))
         .catch((error) => log(`recovery failed: ${(error as Error).message}`))
         .finally(() => (service.recovering = false));
-      if (guard) setInterval(() => guard.track(), GUARD_TRACK_MS).unref();
+      if (guard) service.every(GUARD_TRACK_MS, () => guard.track());
       service.hosted.start();
       service.outputs.recover();
       service.reportJobs(options.onJobs);
@@ -906,6 +908,30 @@ export class LocalService {
     void this.briefs?.presenceChanged({ uiRunning: true, ...presence });
   }
 
+  /** 隔一会儿做一次，不挡进程退出；关库之前停掉。 */
+  private every(ms: number, run: () => void): void {
+    this.timers.push(setInterval(run, ms).unref());
+  }
+
+  /** 停掉所有定时器：都是当场停，不写库，不等手上的活。关了库还留着的，到点会去读关掉的库。 */
+  private stopTimers(): void {
+    this.awake.stop();
+    void this.oldRuns?.stop();
+    this.delivery?.stop();
+    this.todos?.stop();
+    this.unwatchZone?.();
+    this.briefs?.stop();
+    this.channels.stopTimers();
+    this.coordinator.stop();
+    this.approvals.stop();
+    this.plans.stop();
+    this.kickoff.stop();
+    this.hosted.stop();
+    this.supervisor.stopTimers();
+    this.inspection?.stopTimers();
+    for (const timer of this.timers) clearInterval(timer);
+  }
+
   /**
    * 系统关机、注销时用：不等执行器和渠道收尾，只把库关好、删掉锁，下次启动不用从头查。
    * 没做完的和崩溃时一样，下次启动记成中断。调用方接着就退出进程。
@@ -915,6 +941,8 @@ export class LocalService {
     this.guard?.track();
     this.store.close();
     this.releaseLock();
+    // 放在最后：关库、放锁不能被耽误。上面到这里是一口气做完的，定时器插不进来
+    this.stopTimers();
   }
 
   /** 正常退出：先停渠道（不再接收外部消息），再停托管进程、结束执行器进程树，让未结束的 Run 进入 interrupted 并落库，最后关闭连接、数据库和锁。 */
@@ -956,6 +984,7 @@ export class LocalService {
     }, 1000);
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
     clearTimeout(linger);
+    for (const timer of this.timers) clearInterval(timer);
     this.guard?.track();
     this.store.close();
     this.releaseLock();

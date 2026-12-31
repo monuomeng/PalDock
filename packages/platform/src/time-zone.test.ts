@@ -51,6 +51,8 @@ describe('电脑的时区改了', () => {
     delete process.env.TZ;
     vi.advanceTimersByTime(1000);
     stop();
+    // 正退着又碰上系统关机，会再停一次
+    stop();
     process.env.TZ = 'Europe/Paris';
     answer();
     await new Promise((r) => setTimeout(r, 20));

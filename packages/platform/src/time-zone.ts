@@ -83,6 +83,7 @@ export function watchTimeZone(changed: (from: string, to: string) => void, every
   }, everyMs);
   timer.unref();
   return () => {
+    if (stopped) return;
     stopped = true;
     clearInterval(timer);
     system?.close();

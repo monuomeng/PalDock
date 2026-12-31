@@ -92,9 +92,13 @@ export class ChannelHub {
     this.kick();
   }
 
+  stopTimers(): void {
+    clearInterval(this.timer);
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
-    clearInterval(this.timer);
+    this.stopTimers();
     await Promise.allSettled([...this.adapters.keys()].map((provider) => this.detach(provider)));
     await Promise.allSettled([this.draining, this.dispatching]);
   }
