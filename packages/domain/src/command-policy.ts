@@ -3,6 +3,7 @@ import { commandReadings, gitCallsOf, gitVerbIsVariable, gitVerbUnknown, typogra
 import type { ShapeStep } from './delegable-shape.js';
 import { remoteChangeOf } from './remote-change.js';
 import { oneSegmentPaths } from './root-paths.js';
+import { maskFilterPatterns } from './filter-patterns.js';
 import { maskLiterals } from './text-tools.js';
 
 /**
@@ -103,12 +104,14 @@ function pathReason(text: string, ctx: CommandContext): OutsideReason | null {
 /**
  * 重定向到空设备不算碰项目外（复审 def22bc C5，监督线程 2026-12-18 定）：目标整段恰好是 /dev/null，前面是 >、>>、2>、2>>、1>、&>
  * （操作符前面是开头、空白或 ; & | (），后面是空白、结尾或 ; & | )。/dev/nullx、/dev/null/../x、/dev/tcp/…、别的路径照旧。
+ * 输入重定向 <、0< 同样（2026-12-31 基线第 5 格：node … < /dev/null 被当成项目外写入问了 Willem）。
  * 只用在识别碰外面这一处；只读判定和交协调助手判（readonlyDelegateBlock 传 devNullInside false）这两条放行规则不动。PowerShell 里 2>/dev/null 不是空设备，当前盘有 \dev 目录时会留一个叫 null 的文件（已知限制）。
  */
-const TO_DEV_NULL = /(?<![^\s;&|(])(?:2>>|2>|1>|&>|>>|>)\s*\/dev\/null(?=$|[\s;&|)])/g;
+const TO_DEV_NULL = /(?<![^\s;&|(])(?:2>>|2>|1>|&>|>>|>|0<|<)\s*\/dev\/null(?=$|[\s;&|)])/g;
 
 function touchesOutside(command: string, ctx: CommandContext, devNullInside = true): OutsideReason | null {
-  const args = (devNullInside ? command.replace(TO_DEV_NULL, ' ') : command).replace(LEADING_PROGRAM, '');
+  const located = maskFilterPatterns(command);
+  const args = (devNullInside ? located.replace(TO_DEV_NULL, ' ') : located).replace(LEADING_PROGRAM, '');
   const first = pathReason(args, ctx);
   if (first) return first;
   if (touchesProvider(args)) return 'provider';
@@ -120,7 +123,7 @@ function touchesOutside(command: string, ctx: CommandContext, devNullInside = tr
   if (pathReason(words.join(' '), ctx)) return 'dequoted';
   if (pathReason(all.join(' '), ctx)) return 'option_value';
   // 开头程序的完整路径换成文件名（C:\…\cmd.exe 按 cmd 认开关）
-  const named = command.replace(LEADING_PROGRAM, (path) => path.replace(/["'\s]/g, '').split(/[\\/]/).pop()!);
+  const named = located.replace(LEADING_PROGRAM, (path) => path.replace(/["'\s]/g, '').split(/[\\/]/).pop()!);
   return oneSegmentPaths(named).some((path) => !ctx.isInside(ctx.worktree, path)) ? 'absolute_path' : null;
 }
 

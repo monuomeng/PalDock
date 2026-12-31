@@ -123,6 +123,46 @@ describe('判成项目外的原因码（证据用，监督线程 2026-12-10；cl
   });
 });
 
+const isInsideP = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
+const kind = (command: string) => classifyCommand(command, { worktree: '/p', isInside: isInsideP });
+
+describe('空设备当输入、过滤用的正则不算碰项目外（2026-12-31 基线第 5、8 格）', () => {
+  it('< /dev/null 不算；别的照旧算外面', () => {
+    for (const c of ['node a.js < /dev/null', 'node a.js </dev/null', 'node a.js 0</dev/null; git diff', 'timeout 30 node a.js < /dev/null & wait'])
+      expect(kind(c), c).toBe('run_command_in_worktree');
+    for (const c of ['node a.js < /dev/nullx', 'node a.js < /dev/null/../x', 'cat < /dev/tcp/1.2.3.4/80', 'node a.js < /etc/passwd', 'cat a</dev/null', 'node a.js < /dev/null; cat /etc/x', 'sh <<< /dev/null'])
+      expect(kind(c), c).toBe('write_outside_worktree');
+  });
+
+  it('Where-Object 块里 -match / -like 一类右边的模式不当路径', () => {
+    for (const c of [
+      `Get-ChildItem -Recurse | Where-Object { $_.FullName -notmatch '\\\\(\\.git|node_modules)\\\\' } | Select-Object FullName`,
+      `gci -r | ? { $_.FullName -notlike "\\\\x\\*" -and $_.Name -match '^a' }`,
+      `gci -r | where { -not ($_.FullName -cmatch '/etc/passwd') }`,
+      `gci -r | Where-Object { !($_ -inotmatch '/a/b') -or $_.Name -ilike '*.js' } | Measure-Object`,
+    ])
+      expect(kind(c), c).toBe('run_command_in_worktree');
+  });
+
+  it('结果还能当路径的、块里另有命令的、不在过滤块里的，照旧算外面', () => {
+    for (const c of [
+      `Get-Content ('a' -replace 'a','\\\\server\\share\\x.txt')`,
+      `Get-Content ('/etc/passwd,a' -split ',')[0]`,
+      `cat -match '/etc/passwd'`,
+      `cat $_ -match '/etc/passwd'`,
+      `gci | Where-Object { cat $_ -match '/etc/passwd' }`,
+      `gci | Where-Object { $_ -match 'a'; cat '/etc/passwd' }`,
+      `gci | Where-Object { $_ -match 'a' } ; cat -like '/etc/passwd'`,
+      `gci | Where-Object { $_.Name -replace 'a','/etc/passwd' }`,
+      `gci | Where-Object { $_ -match 'a' -and (Get-Content '/etc/passwd') }`,
+      `gci | ForEach-Object { $_ -match '/etc/passwd' }`,
+      `gci '/etc/x' | Where-Object { $_ -match 'a' }`,
+      `gci | Where-Object { $_ -match "$(cat /etc/passwd)" }`,
+    ])
+      expect(kind(c), c).toBe('write_outside_worktree');
+  });
+});
+
 describe('重定向到 /dev/null 不算碰项目外（复审 def22bc C5，只改识别碰外面这一处）', () => {
   it('目标整段恰好是 /dev/null 的不算；别的照旧算外面', () => {
     for (const c of ['npm test 2>/dev/null', 'ls src 2>/dev/null', 'npm test > /dev/null', 'npm test >>/dev/null', 'npm test 2>>/dev/null', 'npm test 1>/dev/null', 'npm test &>/dev/null', 'npm test >/dev/null 2>&1', 'ls src 2>/dev/null; echo done', 'x=$(git log -1 2>/dev/null)', 'ls 2>/dev/null|wc -l'])

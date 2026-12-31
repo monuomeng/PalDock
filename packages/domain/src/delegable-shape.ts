@@ -30,7 +30,7 @@ const SCRIPT = new RegExp(String.raw`^(?:node|python|python3|py)[ \t]+((?![-/~])
 const TAIL = /[ \t]+2>&1[ \t]*$/;
 
 /** 按引号外面的 ; && || | 分段（piped：这一段接在单个 | 后面）；单个 &（放到后台，>& 里的不算）、引号外的换行或引号没配对返回 null。 */
-function segments(command: string): { text: string; piped: boolean }[] | null {
+export function segments(command: string): { text: string; piped: boolean }[] | null {
   const out: { text: string; piped: boolean }[] = [];
   let current = '';
   let piped = false;

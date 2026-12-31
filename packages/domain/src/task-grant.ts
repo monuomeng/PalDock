@@ -1,5 +1,6 @@
 import type { Enforcement, GrantAccess, GrantException, GrantOp, GrantTier, ProjectGrant, TaskGrantScope } from '@paldock/contracts';
 import type { OperationKind } from './approval-policy.js';
+import { maskFilterPatterns } from './filter-patterns.js';
 import { hasConfusableChars, loneCrAsNewline, msys, optionValue, shellWords, touchesProvider } from './shell-words.js';
 
 /**
@@ -223,7 +224,8 @@ const OUTPUT_STRING = /^(?:"(?:[^"\\/\w][^"\\/]*|[^"\\/]*[\s=][^"\\/]*)"|'(?:[^'
 export function readOnlyCheck(raw: string): ReadOnlyCheck {
   // 弯引号、长横线、看不见的字符：PowerShell 当真用，下面的规则只认直引号和减号，一律不算只读（2026-12-18 监督线程复审 34f5ebc）
   if (hasConfusableChars(raw)) return { kind: 'no' };
-  const command = loneCrAsNewline(raw);
+  // 过滤块里的正则不是路径，也不能按里面的 | 断句
+  const command = maskFilterPatterns(loneCrAsNewline(raw));
   const wrapped = command.match(WRAPPER);
   const text = (wrapped ? (wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? '') : command).trim();
   // 续行（行尾的 \ 或 `）：下一行接在这一句后面，按行拆开就看错了（2026-12-04 实测 git diff --out\⏎put=x）

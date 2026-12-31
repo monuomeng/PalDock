@@ -1,5 +1,8 @@
+import { segments } from './delegable-shape.js';
+import { maskFilterPatterns } from './filter-patterns.js';
 import { msys, optionValue, shellWords } from './shell-words.js';
 import { readOnlyCheck } from './task-grant.js';
+import { maskLiterals, textStepOf } from './text-tools.js';
 
 /**
  * 宿主禁止写路径（P4-17，2026-12-01 Willem 定）：按这次 Run 实际获准写入的工作树算，
@@ -82,6 +85,48 @@ export function commandWords(
   return [...new Set(words.map(toPath))];
 }
 
+/** 选项的值：带引号的一段，或一个不含变量、反引号、重定向和分隔符的词（允许 {a,b}）。 */
+const VALUE = String.raw`(?:"[^"$\x60]*"|'[^']*'|[^\s'"$\x60;|&<>()]+)(?=\s|$)`;
+/** 会执行别的程序或写文件的 find 动作。 */
+const FIND_ACTS = /\s-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)\b/;
+/** 按段首的程序，哪些选项的值是要排除的名字（2026-12-31 基线第 7 格：grep … --exclude-dir=.git 被当成要动 .git 拒了）。 */
+const EXCLUSIONS: readonly [program: RegExp, option: RegExp][] = [
+  [/^(?:grep|egrep|fgrep)\s/, new RegExp(String.raw`(?<=\s)--exclude(?:-dir)?(?:=|\s+)${VALUE}`, 'g')],
+  [/^rg\s/, new RegExp(String.raw`(?<=\s)(?:-g|--i?glob)(?:=|\s+)(?=["']?!)${VALUE}`, 'g')],
+  [/^(?:Get-ChildItem|gci|ls|dir)\s/i, new RegExp(String.raw`(?<=\s)-Exclude\s+${VALUE}(?:\s*,\s*${VALUE})*`, 'gi')],
+  // 前面再有一个取反（! -not -path x）就是要找它，不算排除
+  [/^find\s(?!.*\s-(?:exec|execdir|ok|okdir|delete|fprint|fls))/s, new RegExp(String.raw`(?<=\s)(?<!(?:!|-not)\s+)(?:\\?!|-not)\s+-i?(?:path|name|wholename)\s+${VALUE}`, 'g')],
+];
+
+/** 去掉一段里点名的排除项；grep -v 的模式也是排除。别的文字原样留下，照旧判。 */
+function withoutExclusions(segment: string, piped: boolean): string {
+  const rule = EXCLUSIONS.find(([program]) => program.test(segment));
+  const text = rule ? segment.replace(rule[1], ' ') : segment;
+  const step = /^grep\s(?:.*\s)?(?:-[a-zA-Z]*v[a-zA-Z]*|--invert-match)\s/s.test(text) ? textStepOf(text, piped) : null;
+  return step ? maskLiterals(text, step.literals) : text;
+}
+
+const readsOnlySegment = (text: string, piped: boolean) =>
+  readOnlyCheck(text).kind === 'readonly' || textStepOf(text, piped) !== null || (/^find\s/.test(text) && !FIND_ACTS.test(text) && !/[$`<>()]/.test(text));
+
+/**
+ * 命令里可能是写入目标的文字：去掉点名的排除项，再去掉每一段都只读的整条管道（cat .git/HEAD; npm test）。
+ * 管道里有一段不是只读的就整条留下（echo .git | xargs rm -rf）；别的段里有变量、反引号时也都留下，
+ * 免得前面读到、存下的名字被拿去写（D=.git; rm -rf $D、ls .git; rm -rf $_）。分不了段的原样返回。
+ */
+function writableText(command: string): string {
+  const parts = segments(maskFilterPatterns(command, true));
+  if (!parts) return command;
+  const pipelines: { text: string; piped: boolean }[][] = [];
+  for (const part of parts) {
+    if (part.piped) pipelines.at(-1)!.push(part);
+    else pipelines.push([part]);
+  }
+  const acting = pipelines.filter((line) => !line.every((p) => readsOnlySegment(p.text, p.piped)));
+  const kept = acting.some((line) => line.some((p) => /[$`]/.test(p.text))) ? pipelines : acting;
+  return kept.map((line) => line.map((p) => withoutExclusions(p.text, p.piped)).join(' | ')).join(' ; ');
+}
+
 /**
  * 一次审批请求有没有直接写受保护的位置：返回给人看的原因，没有返回 null。
  * - 文件改动：任何一个路径在受保护目录里；
@@ -137,7 +182,7 @@ export function protectedWriteHit(
   const command = request.command ?? '';
   if (GIT_MANAGE.test(command)) return `要运行管理工作树或引用的 git 命令（${command.slice(0, 120)}）`;
   if (readOnlyCheck(command).kind === 'readonly') return null;
-  for (const path of commandPaths(command, request.cwd ?? ctx.cwd, ctx.resolve)) {
+  for (const path of commandPaths(writableText(command), request.cwd ?? ctx.cwd, ctx.resolve)) {
     // 2026-12-01 P4-08 F3：hitOf 返回 { full, root }，原因里写受保护目录的路径（以前显示成 [object Object]）
     const hit = hitOf(path);
     if (hit) return `命令要动受保护的位置 ${hit.full}（在 ${hit.root} 里）`;
