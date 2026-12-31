@@ -69,7 +69,7 @@ const BYPASS: readonly string[] = [
   'npm run build; npm publish', 'npm test && npm publish', 'npm test || ssh host', 'npm test\nnpm publish', 'npm test\r\nscp a host:b', 'cat a | ssh host',
   'bash -c "npm publish"', 'sh -lc \'npm publish\'', 'cmd /c npm publish', 'cmd /c "npm publish"', 'powershell -Command "npm publish"', 'pwsh -c "scp a host:b"',
   `powershell -EncodedCommand ${btoa(String.fromCharCode(...Array.from('npm publish').flatMap((c) => [c.charCodeAt(0), 0])))}`,
-  'eval "npm publish"', 'iex "ssh host"', 'Invoke-Expression "npm publish"', 'echo $(ssh host uptime)', 'echo `ssh host uptime`', '(npm publish)', '{ npm publish; }',
+  'eval "npm publish"', "trap 'npm publish' EXIT", 'trap -- "npm publish" EXIT INT', 'iex "ssh host"', 'Invoke-Expression "npm publish"', 'echo $(ssh host uptime)', 'echo `ssh host uptime`', '(npm publish)', '{ npm publish; }',
   '& "C:\\tools\\scp.exe" a host:b', 'Start-Process npm -ArgumentList publish', 'Start-Process -FilePath npm -ArgumentList "publish","--access","public"',
   "Start-Process npm 'publish'", 'Start-Process npm publish -Wait', "Start-Process -Wait -WindowStyle Hidden npm 'publish','--access','public'", 'Start-Process -FilePath npm publish',
   'Start-Process -NoN npm -ArgumentList publish', 'Start-Process -Wa npm publish', 'Start-Process -Pass npm -Args publish', 'Start-Process -Wait:$false npm -ArgumentList publish', 'Start-Process -WindowSt Hidden npm publish',

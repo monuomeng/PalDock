@@ -242,6 +242,16 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of [`npm run test:${X}`, `npm --prefix packages/pa run ${X}`, `pnpm --filter pa run ${X}`, 'for s in test test:a; do npm run $s; done', `npm test -- ${X}`, `npm run test -- ${X}`, 'npm run', `X=test; npm run ${X}`, `cd packages/pa && npm run ${X}`]) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅'])('%s：trap 里的命令、source 喂进来的脚本也看', async (who) => {
+    const run = await workspace(who);
+    put('conf/.env', 'API_KEY=not-a-real-one\n');
+    put('package.json', JSON.stringify({ scripts: { rel: 'npm publish', test: 'node --test' } }));
+    for (const c of ["trap 'npm run rel' EXIT", 'trap "cd . && npm run rel" INT TERM', 'source <(echo npm run rel)', '. <(cat x.sh)']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    expect.soft(await ask(run, "trap 'cat conf/.env' EXIT")).not.toMatch(/^放行/);
+    if (who === '审阅') return;
+    for (const c of ["trap 'echo bye' EXIT; npm test", 'trap - EXIT', 'source ./env.sh && npm test']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+  });
+
   it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：删整个项目的问用户，删项目里别的目录照旧', async (who) => {
     const run = await workspace(who);
     put('src/a.ts', 'x');

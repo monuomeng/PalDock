@@ -252,6 +252,7 @@ function fedScript(args: readonly string[], piped: boolean): boolean {
 /** 交给另一个 shell 的脚本整个是变量或替换；eval、iex 的参数里只要有展开就算，没有参数的（irm x | iex）也算。 */
 function hiddenScript({ program, args }: ProgramCall, piped: boolean): string | null {
   if (['eval', 'iex', 'invoke-expression'].includes(program)) return args.length === 0 || args.some((a) => EXPANDS.test(a)) ? `${program} ${args.join(' ')}` : null;
+  if (program === 'source') return args.at(-1) === '<' || args.includes('/dev/stdin') ? 'source（脚本从管道来）' : null;
   if (!SHELLS.has(program)) return null;
   const at = args.findIndex((a) => SCRIPT_OPTION.test(a)) + 1;
   if (args[at] === '-') return `${program} -`;

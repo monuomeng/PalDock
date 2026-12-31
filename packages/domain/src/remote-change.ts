@@ -407,6 +407,8 @@ const minikube: Special = (words, i) => (words[i + 1] === 'kubectl' ? { then: ['
 
 const SPECIAL: Record<string, Special> = {
   minikube,
+  // . <(…)、. /dev/stdin 是 bash 的 source；别的 . 照旧跳过
+  '.': (words, i) => (/^(?:<|\/dev\/stdin)$/.test(words[i + 1] ?? '') ? { then: ['source', ...words.slice(i + 1)] } : undefined),
   command: (words, i) => (/^-[vV]$/.test(words[i + 1] ?? '') ? { found: null } : undefined), // command -v x 是查找，不运行
   'start-process': startProcess,
   saps: startProcess,
@@ -469,6 +471,8 @@ function nested(program: string, args: readonly string[], walk: Walk): RemoteCha
     if (at >= 0) return scan(args.slice(at + 1).join(' '), deeper(walk));
     return scan(args.filter((a) => !a.startsWith('-')).join(' '), deeper(walk));
   }
+  // trap '命令' 信号：收到信号时在当前 shell 里跑
+  if (program === 'trap') return scan(args.find((a) => !a.startsWith('-')) ?? '', deeper(walk, true));
   if (['eval', 'iex', 'invoke-expression'].includes(program)) return scan(args.join(' '), deeper(walk));
   return null;
 }

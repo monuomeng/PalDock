@@ -38,9 +38,9 @@ const startedAsOther = (command: string, shell: CommandShell | undefined): boole
   return [...masked(text).matchAll(STARTS)].some((m) => startsAsOther(text.slice(m.index + m[0].length), shell === 'powershell' || !/^start$/i.test(m[1]!)));
 };
 
-/** 外壳带着一段脚本：bash -c '…'、bash -euo pipefail -c '…'、eval '…'、powershell -Command …、iex '…'、cmd /c "…"。 */
+/** 外壳带着一段脚本：bash -c '…'、bash -euo pipefail -c '…'、eval '…'、trap '…' EXIT、powershell -Command …、iex '…'、cmd /c "…"。 */
 const WRAPPED = new RegExp(
-  String.raw`${AT}(?:(?<posix>(?:ba|z|da)?sh)(?:\.exe)?\s+(?:[-+](?!\w*c\b)[\w-]+\s+(?:(?![-+])\w+\s+)?)*-\w*c(?:\s+--)?|(?<eval>eval)|iex|Invoke-Expression|(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?:nologo|noprofile|nop|noninteractive|sta|mta|(?:executionpolicy|ep|ex|windowstyle|w)\s+\w+))*(?:\s+-c(?:ommand)?)?(?!\s+-)|cmd(?:\.exe)?\s+(?:\/{1,2}[a-bd-jl-z]\S*\s+)*\/{1,2}[ck])\s+`,
+  String.raw`${AT}(?:(?<posix>(?:ba|z|da)?sh)(?:\.exe)?\s+(?:[-+](?!\w*c\b)[\w-]+\s+(?:(?![-+])\w+\s+)?)*-\w*c(?:\s+--)?|(?<eval>eval|trap(?:\s+--)?)|iex|Invoke-Expression|(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?:nologo|noprofile|nop|noninteractive|sta|mta|(?:executionpolicy|ep|ex|windowstyle|w)\s+\w+))*(?:\s+-c(?:ommand)?)?(?!\s+-)|cmd(?:\.exe)?\s+(?:\/{1,2}[a-bd-jl-z]\S*\s+)*\/{1,2}[ck])\s+`,
   'gi',
 );
 /** 引号里带空格的外壳路径（"C:\\Program Files\\Git\\bin\\bash.exe" -c …）只留文件名。 */
