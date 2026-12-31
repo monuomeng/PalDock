@@ -17,6 +17,9 @@ type ProjectRow = Omit<ProjectGrant, 'externalMcp'> & { externalMcp: string };
 type RunRow = Omit<RunGrantRecord, 'scope' | 'enforcement'> & { scope: string; enforcement: string };
 type ExceptionRow = Omit<GrantException, 'decidedBy'> & { decidedBy: GrantException['decidedBy'] };
 
+/** 「本任务内同范围」批一次管多久；过了重新问（2026-12-31 Willem 补充四：授权要有有效期）。 */
+const EXCEPTION_TTL_MS = 12 * 60 * 60_000;
+
 const SQL = {
   project: `SELECT workspace_id AS workspaceId, access, approver, network, external_mcp AS externalMcp, version FROM project_grants WHERE workspace_id = ?`,
   upsertProject: `
@@ -32,7 +35,7 @@ const SQL = {
       FROM run_grants WHERE run_id = ?`,
   exceptions: `
     SELECT op, fingerprint, label, decided_by AS decidedBy, created_at AS at
-      FROM grant_exceptions WHERE task_id = ? AND revoked_at IS NULL ORDER BY id`,
+      FROM grant_exceptions WHERE task_id = ? AND revoked_at IS NULL AND created_at > ? ORDER BY id`,
   // 走 grant_exceptions_by_task（042）
   exceptionHistory: `
     SELECT op, fingerprint, label, decided_by AS decidedBy, created_at AS at, revoked_at AS revokedAt
@@ -89,7 +92,7 @@ export class GrantRepository implements GrantStorePort {
   }
 
   exceptions(taskId: string): GrantException[] {
-    return this.db.all<ExceptionRow>(SQL.exceptions, taskId);
+    return this.db.all<ExceptionRow>(SQL.exceptions, taskId, this.clock.isoAfter(-EXCEPTION_TTL_MS));
   }
 
   exceptionHistory(taskId: string): GrantExceptionRecord[] {

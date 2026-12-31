@@ -64,6 +64,7 @@ import {
   DELEGATE_SHOWN_MAX,
   READONLY_DELEGATE_MAX,
   REASON_MARK,
+  checksAsTests,
   lookSteps,
   visibleLine,
   tightenScope,
@@ -140,6 +141,7 @@ import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type Proce
 import { HOST_SOURCE } from './stop-service.js';
 import { credentialRead, envNames, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
+import { configSha256, lookAtScripts, scriptsChanged, type ScriptLook } from './script-check.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -482,6 +484,14 @@ interface GrantAsk {
 
 /** 决定 83 交协调助手判的只读角色命令：审批第一屏的「为了什么」（转给你时你也看得到）。 */
 const READONLY_COMMAND_PURPOSE = (who: string) => `${who}只读，这条命令不在 PalDock 认得的只读命令和测试命令里，交协调助手判断它会不会写文件、联网或碰项目外的路径`;
+
+/** 给席位看脚本现在写的是什么；太长的截断并写明。 */
+const SCRIPT_TEXT_MAX = 800;
+const scriptText = (scripts: ScriptLook | null): string => {
+  if (!scripts?.bodies.length) return '';
+  const text = scripts.bodies.map((b) => `${b.name}：${visibleLine(b.body)}`).join('；');
+  return `。脚本现在写的是：${text.slice(0, SCRIPT_TEXT_MAX)}${text.length > SCRIPT_TEXT_MAX ? `……（共 ${text.length} 字，后面没有显示，看不全就 unsure）` : ''}`;
+};
 
 /** 提醒里最多列几个文件名。 */
 const READONLY_CHANGED_SHOWN = 20;
@@ -1889,7 +1899,7 @@ export class RunSupervisor {
     }
     if (this.branchMoved(live)) return this.reply(live, request.nativeRequestId, 'deny');
     if (live.worktree) {
-      const operation = operationOf(request, live.worktree);
+      let operation = operationOf(request, live.worktree);
       const actor = `run:${live.run.id}`;
       // 宿主禁止写路径（P4-17，2026-12-01 Willem 定）：同仓库其他工作树、git 管理目录不许直接写，命中的直接拒绝、不转给你
       const own = live.worktree;
@@ -1936,6 +1946,13 @@ export class RunSupervisor {
       // 搜索里排除掉的名字（--exclude=.env）不是要读的东西，后面的规则按去掉它们判；审批里给人看的仍是原文
       if (request.kind === 'command' && request.command) request = { ...request, command: withoutExcludes(request.command) };
       if (this.asksGit(live, request)) return;
+      // 按词看像碰了项目外（grep "/api/users" src、awk 的 /正则/），但每一段都认得、位置都核对过在自己目录里：不算
+      if (operation === 'write_outside_worktree' && live.run.runtime === 'claude' && this.looks(live, request)?.sure) operation = 'run_command_in_worktree';
+      // npm test、npm run build 这类：按 package.json 里现在写的正文判，不只看命令名
+      const scripts = request.kind === 'command' ? lookAtScripts(request.command ?? '', own, request.cwd, request.shell) : null;
+      if (scripts && this.asksScripts(live, request, scripts)) return;
+      if (scripts && live.run.runtime === 'claude' && operation === 'run_command_in_worktree') operation = scripts.verdict.operation;
+      const plainRun = operation === 'run_command_in_worktree';
       // 只读工具要读允许范围之外的路径：按分层处理（2026-11-26 已定），不走下面的通用放行规则
       if (request.readPaths?.length) {
         // 读本仓库已登记的工作树（任务授权的读范围）：和只读盘点一样由宿主放行（P4-18 实测：清理旧工作树前要先看里面的文件）
@@ -1958,7 +1975,7 @@ export class RunSupervisor {
       // 只读命令按协调助手那条判断放行（只碰这一轮的工作目录和项目目录里不敏感的路径），跑测试的放行；
       // 别的命令、读别处的、说不准的和其他种类的权限请求一律问你（改文件上面已拒）
       if (live.reply) {
-        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own, request.shell) || runsTestsIn(request.command ?? '', own, request.cwd ?? own))) {
+        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own, request.shell) || (plainRun && runsTestsIn(request.command ?? '', own, request.cwd ?? own)))) {
           this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:reply_readonly');
           return this.reply(live, request.nativeRequestId, 'allow_once');
         }
@@ -1970,6 +1987,11 @@ export class RunSupervisor {
       const locked = this.projectReadOnly(live);
       const readonly = locked || live.policy.isolation === 'readonly';
       const readonlyWrites = readonly && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !this.runsTests(live, request) && !this.looks(live, request)?.sure;
+      // 只读的轮次跑测试：脚本展开不全、或和任务开始时不一样的，交代批看一眼
+      if (readonly && plainRun && scripts && !readonlyWrites && live.run.runtime === 'claude') {
+        const why = scripts.unclear ?? (scriptsChanged(own, request.cwd, live.subtask.baseCommit) ? 'package.json 里的脚本和任务开始时不一样' : undefined);
+        if (why) return this.askApproval(live, request, undefined, { op: 'run_commands', fingerprint: null, purpose: `${READONLY_COMMAND_PURPOSE(this.whoOf(live))}（${why}）${scriptText(scripts)}`, toCoordinator: !locked && this.coordinatorAvailable(live) && this.deps.store.grants.project(live.task.workspaceId).approver !== 'me' && readableWhole(request) });
+      }
       const auto =
         !uncertain &&
         !readonlyWrites &&
@@ -1993,10 +2015,10 @@ export class RunSupervisor {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:coordinator_readonly');
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
-      const delegated = !locked && scope && readonlyWrites && delegable && check === 'no' ? this.readonlyCommandAsk(live, request) : null;
+      const delegated = !locked && scope && readonlyWrites && delegable && check === 'no' ? this.readonlyCommandAsk(live, request, scripts) : null;
       if (delegated) return this.askApproval(live, request, undefined, delegated);
       const effective = readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation;
-      if (scope) return this.routeByGrant(live, request, effective, scope);
+      if (scope) return this.routeByGrant(live, request, effective, scope, scripts);
     }
     if (this.asksRemoteChange(live, request)) return;
     this.askApproval(live, request, request.readPaths?.length ? 'user' : undefined);
@@ -2013,6 +2035,16 @@ export class RunSupervisor {
     if (!remote) return false;
     this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), `ask:remote_change:${remote.kind}`);
     this.askApproval(live, request, undefined);
+    return true;
+  }
+
+  /** 脚本正文里有远程变更、认不得的 git、直接打出凭据的：和直接跑那条命令一样问你。 */
+  private asksScripts(live: LiveRun, request: RuntimeApprovalRequest, scripts: ScriptLook): boolean {
+    const { remote, git } = scripts.verdict;
+    const reads = scripts.prints.some((p) => credentialRead(p.text, { cwd: p.dir, root: live.worktree!, sensitive: (path) => this.sensitive(path) })?.kind === 'read');
+    if (!remote && !git && !reads) return false;
+    this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), remote ? `ask:remote_change:${remote.kind}` : git ? `ask:git:${git.kind}` : 'ask:script_credentials');
+    this.askApproval(live, request, reads && !remote && !git ? 'sensitive' : undefined, undefined, scripts);
     return true;
   }
 
@@ -2113,14 +2145,15 @@ export class RunSupervisor {
    * 审批记成 grantOp run_commands：项目授权里跑命令本来就是 allowed，别的路径从来不会拿它来问，按它认出这一类；
    * 不带指纹，协调助手只能批这一次，不能放行本任务内同范围的。审批内容不是整条命令的（不是 Claude 适配器给的）不交。decideApproval 不用改（交给它的、不敏感、带 grantOp 的才能判）。
    */
-  private readonlyCommandAsk(live: LiveRun, request: RuntimeApprovalRequest): GrantAsk | null {
+  private readonlyCommandAsk(live: LiveRun, request: RuntimeApprovalRequest, scripts: ScriptLook | null): GrantAsk | null {
     if (!this.coordinatorAvailable(live)) return null;
     // 审批内容就是整条命令（Claude 适配器这样给）才交：协调助手看到的和要执行的是同一段文字，不会只看到截断的摘要
     if (!request.command || request.detail !== request.command || request.command.includes(REASON_MARK.trim())) return null;
     if (this.deps.store.grants.project(live.task.workspaceId).approver === 'me') return null;
-    const ask: GrantAsk = { op: 'run_commands', fingerprint: null, purpose: READONLY_COMMAND_PURPOSE(this.whoOf(live)), toCoordinator: true };
-    // 每一段都认得，只是说不准执行器现在在哪个目录
-    if (this.looks(live, request) && readableWhole(request) && !this.touchesSensitive(live, request)) return ask;
+    const ask: GrantAsk = { op: 'run_commands', fingerprint: null, purpose: `${READONLY_COMMAND_PURPOSE(this.whoOf(live))}${scriptText(scripts)}`, toCoordinator: true };
+    // 每一段都认得，只是说不准执行器现在在哪个目录；或者是构建、代码检查，正文已经看过没有别的事，只是会写产物
+    const checks = checksAsTests(request.command);
+    if ((this.looks(live, request) || (checks && this.looks(live, { ...request, command: checks }))) && readableWhole(request) && !this.touchesSensitive(live, request)) return ask;
     // 第一层：只交认得的形状（只读的段加 node / python 跑内联脚本或自己目录里的脚本文件），cd 和脚本文件按真实路径核对在自己目录里
     const steps = delegableShape(request.command);
     if (!steps || !shapeInOwnDir(steps, live.worktree!, request.cwd ?? live.worktree!)) return null;
@@ -2150,10 +2183,11 @@ export class RunSupervisor {
    * 按任务授权处理（P4-15，2026-11-27 已定）：在范围内、或和本任务里批过的例外同范围 → 宿主直接放行并记审计；
    * 可以代批 → 交协调助手在代批席位里判断（独立协调回合，发起请求的 Run 不能自批）；其余问你，第一屏写清为了什么、和上次有何不同。
    */
-  private routeByGrant(live: LiveRun, request: RuntimeApprovalRequest, operation: OperationKind, base: TaskGrantScope): void {
+  private routeByGrant(live: LiveRun, request: RuntimeApprovalRequest, operation: OperationKind, base: TaskGrantScope, scripts: ScriptLook | null = null): void {
     const { store } = this.deps;
     // 开工以后项目授权收紧了，这一轮跟着收紧（放宽的等下一轮）
-    const scope = tightenScope(base, store.grants.project(live.task.workspaceId));
+    const project = store.grants.project(live.task.workspaceId);
+    const scope = tightenScope(base, project);
     let op = grantOpFor(operation, request, { shell: request.shell, sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
     const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '', request.shell) ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
@@ -2163,7 +2197,7 @@ export class RunSupervisor {
     const target = op === 'launch_outside_sandbox' ? launchTarget(command) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
     const upload = request.kind === 'command' && hasUpload(command);
     // 对话没有「任务结束」：不按「本任务内同范围」记住，每次都重新判
-    const fingerprint = live.task.kind === 'conversation' ? null : scopeFingerprint({ target, artifactSha256: this.artifactHash(request.cwd ?? live.worktree!, target), dirs: scope.writeDirs, network: scope.network, upload });
+    const fingerprint = live.task.kind === 'conversation' ? null : scopeFingerprint({ target, artifactSha256: this.artifactHash(request.cwd ?? live.worktree!, target), dirs: scope.writeDirs, network: scope.network, upload, grantVersion: project.version, configSha256: scripts?.sha256 ?? configSha256(request.cwd ?? live.worktree!, live.worktree!) });
     const exceptions = store.grants.exceptions(live.task.id).filter((e) => e.op === op);
     const reused = scope.tiers[op] !== 'allowed';
     // 升级前把某个角色设成「每条都审批」的项目，按 2026-11-27 的决定已经升级成「我来批」（项目授权）：可以代批的问你，
@@ -2262,13 +2296,13 @@ export class RunSupervisor {
    * 记一条待审批。同一次 Run 在 approvalGroupMs 之内的审批归为一组（桌面一张卡、外部渠道一条消息），各项仍独立审计、独立过期。
    * 项目外只读：敏感路径高风险、只能你批；交给协调助手的先标上 routed_to，协调助手 coordinatorApprovalMs 内没答复就回到你这里。
    */
-  private askApproval(live: LiveRun, request: RuntimeApprovalRequest, read: ReadRoute | undefined, grant?: GrantAsk): void {
+  private askApproval(live: LiveRun, request: RuntimeApprovalRequest, read: ReadRoute | undefined, grant?: GrantAsk, scripts?: ScriptLook): void {
     const now = Date.now();
     if (!live.approvalGroup || now - live.approvalGroup.at > this.limits.approvalGroupMs) live.approvalGroup = { id: `grp_${randomUUID()}`, at: now };
     // 远程变更（决定 85）：不管从哪条路走到这里，都只能你批：高风险、不交协调助手、不带授权（不能记成本任务的例外）
-    const remote = request.kind === 'command' ? remoteChangeOf(request.command ?? '') : null;
+    const remote = scripts?.verdict.remote ?? (request.kind === 'command' ? remoteChangeOf(request.command ?? '') : null);
     // git 认不得的也一样（独立审查第 4 条）；读敏感路径的照旧按敏感问
-    const git = request.kind === 'command' && !remote && !read ? gitAskOf(request.command ?? '') : null;
+    const git = request.kind === 'command' && !remote && !read ? (scripts?.verdict.git ?? gitAskOf(request.command ?? '')) : null;
     if (remote || git) grant = undefined;
     const riskLevel = remote || git ? 'high' : read ? (read === 'sensitive' ? 'high' : 'medium') : riskOf(request, live.worktree ?? '');
     // 外部渠道据此不露路径：读敏感路径（含按授权判成的），改文件、命令碰到敏感路径的也算；敏感的只能你批，不交协调助手

@@ -504,11 +504,12 @@ export function exceptionLabel(op: GrantOp, target: string): string {
 
 /**
  * 范围指纹：同一个产物（哈希）、同一个运行目标、同一组目录、同样的网络、没有新增上传，才算「同范围」。
+ * 给了的话还绑定项目授权的版本、脚本或包配置的哈希（2026-12-31）。
  * 只凭脚本文件名相同不算（2026-11-27 已定）。字段按键排序后拼接，调用方负责算好哈希。
  */
-export function scopeFingerprint(parts: { target: string; artifactSha256?: string | null; dirs?: readonly string[]; network?: string; upload?: boolean }): string {
+export function scopeFingerprint(parts: { target: string; artifactSha256?: string | null; dirs?: readonly string[]; network?: string; upload?: boolean; grantVersion?: number; configSha256?: string | null }): string {
   const dirs = [...(parts.dirs ?? [])].map((d) => d.replaceAll('\\', '/').toLowerCase()).sort();
-  return JSON.stringify({ a: parts.artifactSha256 ?? null, d: dirs, n: parts.network ?? 'none', t: parts.target.replaceAll('\\', '/').toLowerCase(), u: parts.upload ?? false });
+  return JSON.stringify({ a: parts.artifactSha256 ?? null, d: dirs, n: parts.network ?? 'none', t: parts.target.replaceAll('\\', '/').toLowerCase(), u: parts.upload ?? false, ...(parts.grantVersion === undefined ? {} : { v: parts.grantVersion }), ...(parts.configSha256 ? { c: parts.configSha256 } : {}) });
 }
 
 export const OP_TEXT: Record<GrantOp, string> = {

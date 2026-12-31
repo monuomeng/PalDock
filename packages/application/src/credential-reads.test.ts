@@ -38,7 +38,7 @@ describe('命令会不会把凭据读进来', () => {
     const list = [
       'ls -la .env', 'test -f .env && echo yes', '[ -f .env ] || cp .env.example .env', 'cp .env.example .env', 'cat .env.example', 'diff .env.example README.md', 'git check-ignore .env', 'git status --short', 'git add .gitignore',
       'git commit -m "ignore .env files"', 'echo "A=1" >> .env', 'rm .env', 'node --env-file=.env server.js', 'docker compose --env-file .env up -d', 'grep -n ".env" .gitignore README.md', 'grep -rn "process.env" src', 'rg "\\.env" src',
-      'npm test', 'cat *', 'cat src/*', 'cat README.md', 'find . -name .env', 'find . -name "*.ts" | xargs cat', 'node -e "console.log(process.env.HOME, a.key)"', 'touch .env', 'cat no-such.pem',
+      'npm test', 'cat *', 'cat src/*', "awk '{print $1}' README.md", "awk '{\nprint $1\n}' README.md", 'cat ".e*"', 'cat README.md', 'find . -name .env', 'find . -name "*.ts" | xargs cat', 'node -e "console.log(process.env.HOME, a.key)"', 'touch .env', 'cat no-such.pem',
     ];
     for (const c of list) expect(kind(c), c).toBeNull();
     for (const c of ['Test-Path .env', 'Get-ChildItem -Force', 'Get-Content README.md', 'Copy-Item .env.example .env']) expect(kind(c, root, 'powershell'), c).toBeNull();

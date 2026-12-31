@@ -120,3 +120,26 @@ export function scriptsVerdict(bodies: readonly ScriptBody[], ctx: CommandContex
     operation: SEVERITY.find((kind) => operations.includes(kind)) ?? 'run_command_in_worktree',
   };
 }
+
+/** 类型检查、代码检查这类只报告问题的命令；带自动修、写文件参数的不算。 */
+const CHECKERS = /^(?:(?:npx|pnpm(?: exec)?|yarn)\s+)?(?:(?:tsc|vue-tsc)(?=\s.*--noEmit\b)|eslint|prettier(?=\s.*--check\b)|biome\s+(?:check|lint)|stylelint|ruff\s+check|mypy|pyright|cargo\s+(?:check|clippy)|go\s+vet)(?=\s|$)/;
+const REWRITES = /\s(?:--?(?:fix\S*|write|apply\S*|unsafe\S*|o|output\S*|out\S*|config|c|rulesdir|plugin|resolve-plugins\S*|init|incremental|tsBuildInfoFile|vettool|toolexec|exec)(?=[\s=]|$))/i;
+
+/**
+ * 只读的轮次要跑的构建、代码检查（npm run build、npx tsc --noEmit、npx eslint src）：会写产物，宿主不直接放行，但也不用问用户，交代批。
+ * 把这些段换成 npm test 返回，别的段原样留着，由调用方按组合命令的规则核对；一段这样的都没有返回 null。
+ */
+export function checksAsTests(command: string): string | null {
+  const parts = segments(command);
+  if (!parts) return null;
+  let found = false;
+  const out = parts.map(({ text, op }) => {
+    const [, head = '', tail = ''] = /^(.*?)((?:\s+2>&1)?)$/.exec(text) ?? [];
+    const call = scriptCallOf(head);
+    const plain = !/[$`<>(){}*]|\.\.|\s[\/~]|[A-Za-z]:[\\/]/.test(head);
+    const check = plain && ((call !== null && call !== 'unknown') || (CHECKERS.test(head) && !REWRITES.test(head)));
+    found ||= check;
+    return `${op ? ` ${op} ` : ''}${check ? `npm test${tail}` : text}`;
+  });
+  return found ? out.join('') : null;
+}

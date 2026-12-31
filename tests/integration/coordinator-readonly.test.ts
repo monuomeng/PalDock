@@ -283,9 +283,11 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     expect(await decide(run, 'git log --oneline -3', repo)).toBe('allow_once');
     expect(await decide(run, 'cat README.md', repo)).toBe('allow_once');
     expect(audits()).toEqual(['allow:coordinator_readonly', 'allow:coordinator_readonly']);
+    // 第一次读 .env 先拒绝、给变量名（2026-12-31 决定 3），还要读的问你
+    expect(await decide(run, 'cat .env', repo)).toBe('deny');
     for (const c of ['cat .env', 'git -c core.pager=calc log', 'node scripts/build.mjs']) expect(await decide(run, c, repo), c).toBe('ask');
     // 没有新的自动放行；带 -c core.pager 的那条记了为什么问（独立审查第 4 条）
-    expect(audits()).toEqual(['allow:coordinator_readonly', 'allow:coordinator_readonly', 'ask:git:config']);
+    expect(audits()).toEqual(['allow:coordinator_readonly', 'allow:coordinator_readonly', 'deny:env_names', 'ask:git:config']);
   });
 
   it('开关开着：协调助手要跑测试直接拒绝、不出审批（路径写反斜杠的也算），说明里写了不自己跑；别的非只读命令照旧问你', async () => {

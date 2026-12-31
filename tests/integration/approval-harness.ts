@@ -65,7 +65,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, 
 /** 演示项目（和探针里的 shopdemo 同样的几个文件，内容是编的）。 */
 export const DEMO: Record<string, string> = {
   'README.md': '# shopdemo\n',
-  'package.json': '{"scripts":{"test:report":"node scripts/check-report.mjs"}}\n',
+  'package.json': '{"scripts":{"test":"node --test","test:report":"node scripts/check-report.mjs"}}\n',
   'data/orders.csv': 'id,customer,amount_cents,paid,created_at\n1,客户 A,1200,yes,2026-11-02T08:00:00Z\n2,客户 D,800,no,2026-11-20T08:00:00Z\n',
   'docs/report.md': '# 11 月报告\n',
   'scripts/check-report.mjs': 'console.log("ok")\n',

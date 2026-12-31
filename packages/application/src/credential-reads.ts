@@ -104,8 +104,14 @@ function namedFiles(text: string, dir: string, known: boolean, ctx: CredentialCo
     // 不知道现在在哪个目录：项目里有同样结尾的文件就算
     else if (!known) out.push(...all().files.filter((f) => f.replace(/\\/g, '/').endsWith(`/${relative(dir, path).replace(/\\/g, '/')}`)));
   }
-  for (const word of wordsOf(text).map(unquote)) if (/[*?[{]/.test(word) && word !== '{}') out.push(...globFiles(word, dir, ctx.shell).filter(ctx.sensitive));
+  for (const word of wordsOf(text)) if (globbed(word, ctx.shell)) out.push(...globFiles(unquote(word), dir, ctx.shell).filter(ctx.sensitive));
   return out;
+}
+
+/** 这个词 shell（或 PowerShell 的命令）会不会按通配符展开：bash 只看引号外面的；PowerShell 引号里的 * ? [ 也算，带空白的是程序正文，不算。 */
+function globbed(word: string, shell: CommandShell | undefined): boolean {
+  if (shell === 'posix') return word !== '{}' && /[*?[{]/.test(word.replace(/"[^"]*"|'[^']*'/g, ''));
+  return !/\s/.test(word) && /[*?[]/.test(word);
 }
 
 /** 通配符（* ? [..] {a,b}）现在匹配到的文件；方括号、花括号按「什么都可能」放宽。bash 的 * 不匹配点开头的，PowerShell 会。 */

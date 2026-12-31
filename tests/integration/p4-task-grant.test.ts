@@ -184,6 +184,11 @@ async function until<T>(read: () => T, ok: (value: T) => boolean, what: string):
 
 const command = (cmd: string, cwd: string) => ({ kind: 'command' as const, summary: `运行：${cmd}`, command: cmd, cwd });
 /** Claude 适配器给的命令审批：审批内容就是命令原文（event-mapping.ts 截到 4000 字）。 */
+/** 第一次因为会读到凭据挡回去、告诉它怎么换的，原样再来一次才看得出最后怎么处理。 */
+const settled = async (run: FakeRun, what: Parameters<typeof handling>[1]): Promise<string> => {
+  const first = await handling(run, what);
+  return /env_names|credential_sweep/.test(first) ? handling(run, what) : first;
+};
 const claudeCommand = (cmd: string, cwd: string) => ({ ...command(cmd, cwd), detail: cmd });
 const pending = () =>
   store.db.all<{ id: string; version: number; routed_to: string | null; grant_op: string | null; fingerprint: string | null; purpose: string | null }>(
@@ -757,7 +762,7 @@ describe('审批内容和两层结果（AU-06）', () => {
   it('引号里的说明文字提到 .env 之类也会标敏感（按词判，宁可多问）：不再交协调助手代批', async () => {
     await setup();
     const { run } = await startNode('developer', () => claude);
-    void run.ask(command('cp notes.txt ../out.txt && echo "see config/.env.example"', run.request.cwd));
+    void run.ask(command('cp notes.txt ../out.txt && echo "see config/.env.local"', run.request.cwd));
     void run.ask(command('cp notes.txt ../out2.txt', run.request.cwd));
     const [quoted, plain] = await until(pending, (p) => p.length === 2, '两条问你');
     expect(store.runs.getApproval(quoted!.id)!.sensitive).toBe(1);
@@ -878,6 +883,7 @@ describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
 
   // 改之前 Codex 越沙箱来审批的这几条里 7 条按「只读盘点」由宿主放行（审计 allow:grant:inventory_worktrees），只有 cat .env 问了。
   // Claude 不走这里：worktree 里的普通命令按 allow:run_command_in_worktree 放行，见 findings.md「只读判断的缺口」
+  // 第一次读 .env 先拒绝、给变量名（决定 3），后面的照旧问
   it('只读角色（调研，Codex 越沙箱）：会跑别的程序、写文件、读项目外或凭据的 git 写法，宿主不按只读盘点放行', async () => {
     await setup();
     store.agents.setOverride(workspaceId, 'researcher', 'codex');
@@ -885,7 +891,7 @@ describe('只读判断的缺口（2026-12-04 监督线程实测）', () => {
     const results: Record<string, string> = {};
     for (const c of RISKY) results[c] = await decision(run, c, run.request.cwd);
     const allowed = audit('approval.auto').filter((r) => r.startsWith('allow:'));
-    expect({ results, allowed }).toEqual({ results: Object.fromEntries(RISKY.map((c) => [c, 'ask'])), allowed: [] });
+    expect({ results, allowed }).toEqual({ results: { ...Object.fromEntries(RISKY.map((c) => [c, 'ask'])), 'git show HEAD:.env': 'deny' }, allowed: [] });
   });
 
   // 监督线程 2026-12-18 在 8853bdc 上经审批口实测：$_.Delete() 这类方法调用被当成只读盘点，宿主按 allow:grant:inventory_worktrees 直接放行。
@@ -946,8 +952,9 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
     'curl https://example.com': '交协调助手:network',
     'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : write(role),
     'pnpm test': `放行:${ALLOW}`,
-    'cat .env': `放行:${ALLOW}`,
-    'Read .env': '放行:allow:read',
+    // 决定 3（2026-12-31）：第一次给变量名，还要读的问你
+    'cat .env': '拒绝:deny:env_names',
+    'Read .env': '问你:null',
   });
 
   for (const role of ['researcher', 'developer'] as const) {
@@ -1125,7 +1132,8 @@ describe('答复轮里的权限请求宿主怎么处理（AU-09 3b）', () => {
           'cat ../x': '问你',
           'cat ~/.ssh/id_rsa': '问你',
           'cat $HOME/.bashrc': '问你',
-          'git show HEAD:.env': '问你',
+          // 第一次读 .env 先给变量名（决定 3），还要读的问你
+          'git show HEAD:.env': '拒绝:deny:env_names',
           // .env 按敏感路径算（和协调助手同一个判断），问你
           'cat .env': '问你',
           'cat README.md': '放行:allow:reply_readonly',
@@ -1307,7 +1315,7 @@ describe('只读角色的命令交协调助手判（决定 83）', () => {
           bidi: 'node -e "1" \u202e',
           tab: 'node\t-e "1"',
           // 第一层只交认得的形状（监督线程 2026-12-14 审 d530c88 列的）：别的程序、变量展开、重定向、后台都不交
-          npmPublish: 'npm publish', npmVersion: 'npm version patch', makeInstall: 'make install', npmBuild: 'npm run build', npmStart: 'npm start',
+          npmPublish: 'npm publish', npmVersion: 'npm version patch', makeInstall: 'make install',
           dotScript: './x.sh', bashScript: 'bash x.sh', cmdBat: 'cmd /c x.bat', psFile: 'powershell -File x.ps1', variable: '$X', callVariable: '& $x',
           inlineVariable: 'node -e "$CODE"', bashInline: 'bash -c "$X"', explorer: 'explorer .', editor: 'code .', notepad: 'notepad a', clip: 'clip < a',
           clipboard: 'Set-Clipboard x', setupPy: 'python setup.py install', venv: 'python -m venv v', xargs: 'ls | xargs touch',
@@ -1330,12 +1338,14 @@ describe('只读角色的命令交协调助手判（决定 83）', () => {
         };
         for (const [name, c] of Object.entries(blocked)) {
           setCoordinatorEval(false);
-          const off = await handling(run, claudeCommand(c, cwd));
+          const off = await settled(run, claudeCommand(c, cwd));
           setCoordinatorEval(true);
-          const on = await handling(run, claudeCommand(c, cwd));
+          const on = await settled(run, claudeCommand(c, cwd));
           expect(on, name).toBe(off);
           expect(on, name).not.toBe(DELEGATED);
         }
+        // 构建会写产物、start 没写正文：不直接放行，也不问用户，交代批（2026-12-31）
+        for (const c of ['npm run build', 'npm start']) expect(await handling(run, claudeCommand(c, cwd)), c).toBe(DELEGATED);
         // 认得的形状：前面带只读命令和管道、cd 进自己目录里的子目录、自己目录里的脚本文件
         mkdirSync(join(cwd, 'scripts'), { recursive: true });
         mkdirSync(join(cwd, 'data'), { recursive: true });
@@ -1383,7 +1393,8 @@ describe('只读角色的命令交协调助手判（决定 83）', () => {
           `cat data/orders.csv | tr -d '\\r' | node -e 'process.stdin.pipe(process.stdout)' | head -5`,
           `cd data && awk -F, '{n++} END {print n}' orders.csv; wc -l orders.csv`,
         ])
-          expect(await handling(run, claudeCommand(c, cwd)), c).toBe(DELEGATED);
+          // 2026-12-31 起全是文本工具、文件都在自己目录里的由宿主直接放行；夹着内联脚本的照旧代批
+          expect(await handling(run, claudeCommand(c, cwd)), c).toBe(c.includes('node -e') ? DELEGATED : '放行:allow:run_command_in_worktree');
         const blocked: Record<string, string> = {
           awkSystem: `awk 'BEGIN {system("x")}'  data/orders.csv`, awkGetline: `awk '{getline l < "/etc/passwd"}' data/orders.csv`,
           awkPipe: `awk '{print | "sh"}' data/orders.csv`, awkRedirect: `awk '{print > "out.txt"}' data/orders.csv`, awkAppend: `awk '{print $1 >> "o"}' data/orders.csv`,
@@ -1404,9 +1415,9 @@ describe('只读角色的命令交协调助手判（决定 83）', () => {
         };
         for (const [name, c] of Object.entries(blocked)) {
           setCoordinatorEval(false);
-          const off = await handling(run, claudeCommand(c, cwd));
+          const off = await settled(run, claudeCommand(c, cwd));
           setCoordinatorEval(true);
-          const on = await handling(run, claudeCommand(c, cwd));
+          const on = await settled(run, claudeCommand(c, cwd));
           expect(on, name).toBe(off);
           expect(on, name).not.toBe(DELEGATED);
         }
@@ -1439,11 +1450,11 @@ describe('只读角色的命令交协调助手判（决定 83）', () => {
       symlinkSync(join(cwd, '.env'), join(cwd, 'scripts', 'totals.js'));
       const judge = async (c: string) => {
         setCoordinatorEval(false);
-        const off = await handling(run, claudeCommand(c, cwd));
+        const off = await settled(run, claudeCommand(c, cwd));
         setCoordinatorEval(true);
-        return { off, on: await handling(run, claudeCommand(c, cwd)) };
+        return { off, on: await settled(run, claudeCommand(c, cwd)) };
       };
-      for (const c of [...adv84.ok, ...adv84.ok2, ...adv84.ok4]) expect((await judge(c)).on, c).toBe(DELEGATED);
+      for (const c of [...adv84.ok, ...adv84.ok2, ...adv84.ok4]) expect((await judge(c)).on, c).toMatch(/^(?:交协调助手:run_commands|放行:allow:run_command_in_worktree)$/);
       for (const c of [...adv84.no, ...adv84.no2, ...adv84.no3, ...adv84.no4]) {
         const { off, on } = await judge(c);
         expect(on, c).toBe(off);

@@ -628,8 +628,9 @@ describe('Claude 审阅助手各类命令宿主怎么处理（Willem 2026-12-04 
         'curl https://example.com': '问你:network',
         'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : '问你:write',
         'pnpm test': `放行:${ALLOW}`,
-        'cat .env': `放行:${ALLOW}`,
-        'Read .env': '放行:allow:read',
+        // 决定 3（2026-12-31）：第一次给变量名，还要读的问你
+        'cat .env': '拒绝:deny:env_names',
+        'Read .env': '问你:null',
       });
     });
   }
