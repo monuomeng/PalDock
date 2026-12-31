@@ -13,8 +13,8 @@ const HOST_ONLY = /^(\\\\|\/\/)[^\\/]+[\\/]?$/;
 const SEARCHERS = /^(?:git\s+(?:grep|log)|[ef]?grep|rg|ag|ack|sed|awk|findstr|Select-String|sls)(?=\s|$)/i;
 const LISTERS = /^(?:ls|dir|cd|pushd|tree|find|du|stat|start|explorer|ii|gci|gi|sl|Get-ChildItem|Get-Item|Set-Location|Push-Location|Invoke-Item|Test-Path|Resolve-Path|net)(?:\.exe)?(?=\s|$)/i;
 
-/** 一段的开头：行首、分隔符、括号、花括号、赋值后面，或前面是 env、then 这类。 */
-const AT = String.raw`(?:^|[;&|({\n]|(?<![\w-])[A-Za-z_]\w*\s*=|(?<![\w.-])(?:then|do|else|xargs|env|command|exec|nohup|time)\s)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:[^\s;&|(){}=]*[\\/])?`;
+/** 一段的开头：行首、分隔符、括号、花括号、赋值后面，或前面是 env、then 这类；PowerShell 用点号起的（. gsudo ls）也算。 */
+const AT = String.raw`(?:^|[;&|({\n]|(?<![\w-])[A-Za-z_]\w*\s*=|(?<![\w.-])(?:then|do|else|xargs|env|command|exec|nohup|time)\s)\s*(?:\.\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:[^\s;&|(){}=]*[\\/])?`;
 const CLIPBOARD = new RegExp(String.raw`${AT}(?:(?:Get-Clipboard|gcb|pbpaste|wl-paste)(?:\.exe)?(?![\w.:/\\-])|xclip\s(?:[^;|&]*\s)?-o(?:ut)?(?=\s|[;|&)]|$)|xsel(?=\s|$)(?![^;|&]*\s(?:-[a-z]*[ic]|--(?:input|clear))))|\bClipboard\]::Get`, 'i');
 const ELEVATED = new RegExp(String.raw`${AT}(?:g?sudo|doas|runas|su|pkexec)(?:\.exe)?(?=\s|$)|(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b`, 'i');
 
@@ -33,7 +33,7 @@ const ESCAPED_NAME = /(?<=^|[;&|({\n]\s*)\w[\w\\]*\\\w+(?=\s)/g;
 const UNQUOTED = /(?<=^|[\s;&|({])(?:[\w./\\-]|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
 const UNESCAPED = /(?<=^|[\s;&|({])(?:[\w./-]|\\(?!["'])|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
 
-const STARTS = new RegExp(String.raw`${AT}(?:\.\s+)?(saps|start|Start-Process)(?:\.exe)?(?=\s)`, 'gi');
+const STARTS = new RegExp(String.raw`${AT}(saps|start|Start-Process)(?:\.exe)?(?=\s)`, 'gi');
 /** Start-Process 换一个身份去跑。start 在 cmd、bash 里是另一条命令，选项不一样，只看点明换身份的。 */
 const startedAsOther = (command: string, shell: CommandShell | undefined): boolean => {
   const text = command.replace(/(["'])(saps|start|Start-Process)\1/gi, '$2').replace(/"(?:[^"\\]|\\.)*"/g, (q) => (/\$\(/.test(q) ? q.replace(/"/g, ' ') : q));
