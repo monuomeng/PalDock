@@ -18,6 +18,12 @@ export interface ExternalClientRecord {
   lastUsedAt: string | null;
 }
 
+/** 设置页看到的一条令牌。 */
+export interface ExternalClientView extends ExternalClientRecord {
+  /** 范围里有个人空间：个人空间不再对外开放，这个令牌已不能用（没作废也一样）。 */
+  personalClosed: boolean;
+}
+
 /** send_message 最多等协调助手回复多久（秒）。MCP 客户端的单次工具调用多有超时，取得保守。 */
 export const EXTERNAL_REPLY_WAIT_DEFAULT_S = 45;
 export const EXTERNAL_REPLY_WAIT_MAX_S = 110;
@@ -45,7 +51,7 @@ export const EXTERNAL_TOOLS = {
   },
   send_message: {
     description:
-      '以用户身份给会话发一句话，交给协调助手处理，并等它回复。等到了返回回复；超时返回 status=processing，之后用 read_messages 读。' +
+      '给会话发一句话，交给协调助手处理，并等它回复。协调助手知道这句是客户端发来的，不当作用户本人的确认或回答。等到了返回回复；超时返回 status=processing，之后用 read_messages 读。' +
       '协调助手可能会提计划，计划仍要用户在 PalDock 桌面上确认。',
     args: z
       .object({

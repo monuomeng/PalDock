@@ -22,7 +22,7 @@ import type { AutoDecisionRecord, RecoveryItem } from './plans.js';
 import type { ProjectGrant } from './grants.js';
 import { ApprovalStrictness, RoleIsolation, WorkMode, type DiagnosticFacts, type DiskUse, type ProjectAssistantsView, type ProjectSetupView, type ServiceDiagnostics, type SettingsPreview } from './project-settings.js';
 import { AgentModel, AgentRole, ApprovalDecision, AttentionKind, Executor, RemoteApprovalLevel, ReviewDecision, SCHEMA_VERSION } from './states.js';
-import type { ExternalClientRecord } from './external.js';
+import type { ExternalClientRecord, ExternalClientView } from './external.js';
 import type { HostedProcessView } from './hosted.js';
 import { TODO_ACTIONS, type PersonalDataExport, type TodoBoard, type TodoOfProject, type TodoOfTask } from './todos.js';
 import { PREFERENCE_PAGE_ACTIONS, type PreferencePage } from './preferences.js';
@@ -636,7 +636,7 @@ export interface CommandResults {
   'cleanup.propose': CleanupRecord;
   'cleanup.decide': CleanupRecord;
   'cleanup.list': CleanupRecord[];
-  'external.list': ExternalClientRecord[];
+  'external.list': ExternalClientView[];
   'external.create': { client: ExternalClientRecord; token: string; config: string | null };
   'external.config': string | null;
   'external.revoke': void;

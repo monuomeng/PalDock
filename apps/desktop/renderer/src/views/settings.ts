@@ -4,7 +4,7 @@ import type {
   ChannelProvider,
   ChannelState,
   ConversationRecord,
-  ExternalClientRecord,
+  ExternalClientView,
   SessionOverview,
   PairingRecord,
   CommandResultOf,
@@ -535,7 +535,7 @@ export const forgetIssuedToken = (): void => void (issued = null);
  * 对外接口（试验）：给外部 MCP 客户端（Claude Desktop、claude CLI）用的令牌。令牌只在生成时显示一次，
  * 库里只存哈希；每个令牌限定能看到的项目，可随时作废。外部客户端只能读、给会话发话，不能审批或确认计划。
  */
-function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceRecord[], sessions: SessionOverview[], config: string | null, act: Act, rerender: () => void): HTMLElement {
+function externalSection(clients: ExternalClientView[], workspaces: WorkspaceRecord[], sessions: SessionOverview[], config: string | null, act: Act, rerender: () => void): HTMLElement {
   const name = h('input', { type: 'text', placeholder: '例如：Claude Desktop', 'aria-label': '令牌名称', maxlength: '100', 'data-keep': 'ext-name' });
   // 外部客户端只开放代码项目，个人空间（AU-16）不列
   const picks = workspaces.filter((w) => w.kind === 'project').map((w) => ({ w, box: h('input', { type: 'checkbox', 'aria-label': `开放 ${w.name}`, 'data-keep': `ext-open-${w.id}` }) }));
@@ -587,7 +587,7 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
       result.replaceChildren(h('p', { class: 'error', role: 'alert' }, (e as Error).message));
     }
   };
-  const label = (c: ExternalClientRecord) => {
+  const label = (c: ExternalClientView) => {
     const projects = c.workspaceIds.map((id) => workspaces.find((w) => w.id === id)?.name ?? '（已删除的项目）').join('、') || '（没有开放项目）';
     if (!c.sessionId) return projects;
     const session = sessions.find((s) => s.session.sessionId === c.sessionId);
@@ -612,6 +612,7 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
               'dd',
               {},
               `${label(c)} · 生成于 ${time(c.createdAt)}${c.lastUsedAt ? ` · 最近使用 ${time(c.lastUsedAt)}` : ''} `,
+              !c.revokedAt && c.personalClosed ? h('span', { class: 'error' }, '已不能用：个人空间不再对外开放 ') : null,
               c.revokedAt
                 ? h('span', { class: 'hint' }, `已作废（${time(c.revokedAt)}）`)
                 : h('button', { type: 'button', class: 'danger', onclick: act(() => call('external.revoke', { id: c.id })) }, '作废'),

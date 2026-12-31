@@ -4,6 +4,7 @@ import {
   EXTERNAL_TOOLS,
   externalToolDefinitions,
   type ExternalClientRecord,
+  type ExternalClientView,
   type ExternalLaunch,
   type ExternalToolName,
   type McpToolDefinition,
@@ -25,12 +26,14 @@ export interface ExternalMcpDeps {
 }
 
 const TOKEN_PREFIX = 'pdx_';
+/** 范围里有个人空间的令牌（以前生成的）：客户端调任何工具都回这一句。 */
+const PERSONAL_CLOSED = '个人空间不再对外开放，这个令牌已不能用。请在 PalDock 的「设置 → 对外接口」里作废它，再给代码项目生成一个新的';
 const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
 
 /**
  * 对外 MCP 接口（试验）：外部客户端令牌的生成、作废、认证，以及六个工具。
  * 令牌只在生成时返回一次，库里只存 sha256；每个令牌限定能看到的项目，越界一律按「不存在」回。
- * 只有读和 send_message（以用户身份对协调助手说一句话）；协调助手能做的事照旧受计划确认与审批约束。
+ * 只有读和 send_message（对协调助手说一句话，写明是这个客户端发来的）；协调助手能做的事照旧受计划确认与审批约束。
  * 每次认证和工具调用写一条审计（actor `external:<客户端 ID>`）。
  */
 export class ExternalMcpService {
@@ -44,8 +47,15 @@ export class ExternalMcpService {
 
   // ---- 令牌（只在桌面有入口）----
 
-  list(): ExternalClientRecord[] {
-    return this.deps.store.externalClients.list();
+  list(): ExternalClientView[] {
+    return this.deps.store.externalClients.list().map((c) => ({ ...c, personalClosed: this.coversPersonal(c) }));
+  }
+
+  /** 范围里有个人空间吗（直接给的，或绑的是它的一个会话）：有就整个令牌都不能用。生成时已经不许，这里管以前生成的。 */
+  private coversPersonal(client: ExternalClientRecord): boolean {
+    const { store } = this.deps;
+    const session = client.sessionId ? store.coordinator.getMainSession(client.sessionId) : undefined;
+    return [...client.workspaceIds, ...(session ? [session.workspaceId] : [])].some((id) => isPersonalSpace(store, id));
   }
 
   /** 生成令牌：开放若干项目，或只绑定一个会话（sessionId，项目随会话）。返回令牌原文和可以直接粘进 Claude Desktop 的配置。 */
@@ -97,6 +107,10 @@ export class ExternalMcpService {
     if (!current || current.revokedAt) {
       audit(null, 'denied:revoked');
       throw new CodedError('unauthorized', '令牌已作废');
+    }
+    if (this.coversPersonal(current)) {
+      audit(null, 'denied:personal_space');
+      throw new CodedError('unauthorized', PERSONAL_CLOSED);
     }
     if (!(tool in EXTERNAL_TOOLS)) {
       audit(null, 'denied:unknown_tool');
@@ -183,7 +197,7 @@ export class ExternalMcpService {
     }
   }
 
-  /** 以用户身份说一句话并等协调助手处理完这次唤醒；超时返回 processing（消息已经进会话，不会丢）。 */
+  /** 说一句话并等协调助手处理完这次唤醒；超时返回 processing（消息已经进会话，不会丢）。 */
   private async send(client: ExternalClientRecord, sessionId: string, text: string, waitSeconds: number) {
     const { store, coordinator } = this.deps;
     const sent = coordinator.send(sessionId, text, `${client.id}:${randomUUID()}`, client.name);

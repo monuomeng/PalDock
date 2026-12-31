@@ -224,6 +224,44 @@ describe('对外 MCP 接口（试验）', () => {
     expect(await call('external.list', {})).toEqual([]);
   });
 
+  it('以前生成的、范围里有个人空间的令牌：用的时候一律没有权限，说明原因；设置页标出来，不删也不替他作废', { timeout: 30_000 }, async () => {
+    const { call, dataRoot } = await boot();
+    const ws = await call('workspace.add', { rootPath: repo('one') });
+    const db = new DatabaseSync(join(dataRoot, 'paldock.db'));
+    db.exec('PRAGMA busy_timeout = 5000');
+    try {
+      const personal = (db.prepare(`SELECT id FROM workspaces WHERE kind = 'personal'`).get() as { id: string }).id;
+      const chat = (await call('chat.sessions', { workspaceId: personal }))[0] ?? (await call('chat.newSession', { workspaceId: personal }));
+      const old = async (name: string, workspaceIds: string[], sessionId: string | null) => {
+        const { client: record, token } = await call('external.create', { name, workspaceIds: [ws.id] });
+        db.prepare(`UPDATE external_clients SET workspace_ids = ?, session_id = ? WHERE id = ?`).run(JSON.stringify(workspaceIds), sessionId, record.id);
+        const mcp = mcpClient({ PALDOCK_DATA_ROOT: dataRoot, PALDOCK_EXTERNAL_TOKEN: token });
+        bridges.push(mcp);
+        return { id: record.id, mcp };
+      };
+      const fine = await old('只有代码项目', [ws.id], null);
+      const closed = [await old('个人空间', [personal], null), await old('代码项目加个人空间', [ws.id, personal], null), await old('绑个人空间的对话', [], chat.sessionId)];
+      for (const { mcp } of closed) {
+        for (const [tool, args] of [
+          ['list_projects', {}],
+          ['list_sessions', { projectId: ws.id }],
+          ['read_messages', { sessionId: chat.sessionId }],
+          ['send_message', { sessionId: chat.sessionId, text: '列出待办', waitSeconds: 0 }],
+          ['list_tasks', { projectId: personal }],
+        ] as const) expect((await mcp.tool(tool, args)).error).toMatch(/个人空间不再对外开放，这个令牌已不能用/);
+      }
+      expect((await fine.mcp.tool('list_projects')).value.projects).toHaveLength(1);
+      expect((await call('chat.get', { sessionId: chat.sessionId })).messages).toEqual([]);
+      const listed = await call('external.list', {});
+      expect(listed.map((c) => [c.name, c.personalClosed, c.revokedAt])).toEqual(expect.arrayContaining([['只有代码项目', false, null], ['个人空间', true, null], ['代码项目加个人空间', true, null], ['绑个人空间的对话', true, null]]));
+      expect(db.prepare(`SELECT count(*) AS n FROM audit_log WHERE result = 'denied:personal_space'`).get()).toEqual({ n: 15 });
+      await call('external.revoke', { id: closed[0]!.id });
+      expect((await call('external.list', {})).find((c) => c.id === closed[0]!.id)!.revokedAt).not.toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
   it.each([['外部客户端说的', false], ['他在桌面上说的', true]])('简单计划的自动确认：%s', { timeout: 60_000 }, async (_who, own) => {
     const { call, dataRoot } = await boot();
     const ws = await call('workspace.add', { rootPath: repo('one') });
