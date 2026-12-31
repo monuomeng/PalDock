@@ -1,7 +1,7 @@
 // 平时会写的几种命令，换个写法判得一样：读 .env 的各种路径写法、在指到项目外的目录里运行、只读的 git 子命令、打印变量。
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { codexCommand, command, harness, until, type Executor, type FakeRun, type Harness } from './approval-harness.js';
 import { dirLink } from '../links.js';
 
@@ -143,6 +143,22 @@ describe('只读的 git 子命令', () => {
 });
 
 describe('打印变量', () => {
+  it('代理地址按值判：带口令的问用户，不带的放行，没设的交代批', async () => {
+    const run = await start('审阅');
+    vi.stubEnv('HTTPS_PROXY', 'http://user:pw@proxy.local:8080');
+    vi.stubEnv('HTTP_PROXY', 'http://proxy.local:8080');
+    vi.stubEnv('ALL_PROXY', undefined);
+    vi.stubEnv('all_proxy', undefined);
+    try {
+      expect(await ask(run, 'echo $HTTPS_PROXY')).toMatch(/^问你/);
+      expect(await ask(run, 'echo $HTTP_PROXY $HTTPS_PROXY')).toMatch(/^问你/);
+      expect(await ask(run, 'echo $HTTP_PROXY')).toMatch(/^放行/);
+      expect(await ask(run, 'echo $ALL_PROXY')).toMatch(/^交协调助手/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(ALL)('%s：无害的放行，像凭据的问用户，别的交代批', async (who) => {
     const run = await start(who);
     for (const c of ['echo $HOME', 'echo "$PATH"', 'echo ${NODE_ENV}', 'printenv HOME', 'echo $PATH | tr : x', "printf '%s\\n' \"$SHELL\"", 'cat < README.md', 'wc -l < README.md']) expect(await ask(run, c), c).toMatch(/^放行/);

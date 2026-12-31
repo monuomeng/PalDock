@@ -563,6 +563,9 @@ interface LiveRun {
   quiet?: boolean;
 }
 
+/** 宿主传给执行器的环境变量的值（和 childEnv 用同一份来源）；写法只差大小写的也算。 */
+const envValue = (name: string): string | undefined => process.env[name] ?? process.env[name.toUpperCase()] ?? process.env[name.toLowerCase()];
+
 /** 比较路径用的键：按 cwd 解析成绝对路径；Windows 不分大小写。 */
 const pathKey = (cwd: string, path: string): string => {
   const full = resolve(cwd, path);
@@ -2001,9 +2004,9 @@ export class RunSupervisor {
     // Codex 报的是整个进程（/bin/zsh -lc '…'）：按里面那一段判，给人和席位看的仍是原文
     const inner = live.run.runtime === 'codex' && request.kind === 'command' && request.command ? unwrapShell(request.command) : null;
     if (inner) request = { ...judgedAs(request, inner.command), shell: request.shell ?? inner.shell, script: inner.command };
-    if (request.kind === 'command' && printedCredentials((inner && original.command && unwrapShell(original.command)?.command) || (original.command ?? '')).length > 0) request = { ...request, printsCredentials: true };
+    if (request.kind === 'command' && printedCredentials((inner && original.command && unwrapShell(original.command)?.command) || (original.command ?? ''), envValue).length > 0) request = { ...request, printsCredentials: true };
     // echo $HOME 这类只打印几个无害变量的，按打印普通文字判
-    if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command));
+    if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command, envValue));
     if (live.run.runtime === 'claude' && request.kind === 'command' && request.command && request.cwd === undefined) live.shellAsks.set(request.nativeRequestId, request.command);
     // 宿主直接放行（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：worktree 内的文件改动，
     // 以及 Claude 在 worktree 内跑的普通命令。Codex 的 workspace-write 沙箱本来就不会为这些来要审批，它来审批的命令
