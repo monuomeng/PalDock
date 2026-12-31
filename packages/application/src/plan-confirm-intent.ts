@@ -2,7 +2,7 @@ import type { PlanRecord, StorePort } from '@paldock/contracts';
 import { canConfirmPlanRemotely, momentText, taskMachine, withLate } from '@paldock/domain';
 import { planSubject, questionSubject, SAY_AGAIN, type AnswerOrder } from './answer-order.js';
 import type { PlanService, PreflightAction } from './plan-service.js';
-import { titleForModel } from './handover.js';
+import { planFromOutside, titleForModel } from './handover.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { errorText } from './util.js';
 
@@ -49,7 +49,7 @@ export interface PlanConfirmDeps {
 
 type Handled = { handled: false } | { handled: true; note: string };
 
-/** 交接那一轮提的计划，文字确认不算。 */
+/** 看着外面来的字提的计划（交接那一轮、外部客户端的话开的那一轮），文字确认不算。 */
 const HANDOVER_PLAN_TEXT = '这份计划是助手看了外面来的资料以后提的，要在计划卡片上点确认。';
 
 export class PlanConfirmIntent {
@@ -121,10 +121,10 @@ export class PlanConfirmIntent {
         return { handled: true, note: '宿主：开工预检重新检查' };
       }
     }
-    // 「交给助手看看」那一轮提的（审 2b9b2f7 K5）：只认卡片按钮，「确认」一类和会开工的预检回答都不执行（放弃、重新检查照旧）
-    if (plan.proposedByRunId && store.inspection.isHandOverRun(plan.proposedByRunId)) {
+    // 「交给助手看看」那一轮提的（审 2b9b2f7 K5）、外部客户端的话开的那一轮提的：只认卡片按钮，「确认」一类和会开工的预检回答都不执行（放弃、重新检查照旧）
+    if (planFromOutside(store, plan)) {
       say(HANDOVER_PLAN_TEXT);
-      return { handled: true, note: '宿主：交接那一轮提的计划要点卡片确认' };
+      return { handled: true, note: '宿主：看着外面来的字提的计划要点卡片确认' };
     }
     if (via !== 'desktop') {
       const why = this.desktopOnly(plan, title);

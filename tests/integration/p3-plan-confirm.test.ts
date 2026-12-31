@@ -466,6 +466,41 @@ describe('P3 计划确认与自动处理记录', () => {
         await started('a');
       });
 
+      it('外部那一轮提过的任务：他确认过一版之前，他说话那一轮提的新一版也不排；确认过以后照常', async () => {
+        await setup();
+        openedBy([CLIENT]);
+        quick(60_000);
+        const first = await propose([{ key: 'a' }]);
+        const sessionId = store.runs.getRun(proposerRunId)!.sessionId!;
+        const own = store.runs.createRun({ subtaskId: store.runs.getRun(proposerRunId)!.subtaskId, sessionId, runtime: 'claude' }).record.id;
+        userRound(store, own);
+        const again = (await plans.propose(own, { title: '新一版', goal: 'g', taskId: first.taskId, nodes: [{ key: 'a', role: 'developer', title: 'a', goal: '写 a', paths: [], dependsOn: [] }] })).plan;
+        expect(store.plans.getPlan(again.id)).toMatchObject({ status: 'proposed', autoConfirmAt: null });
+        expect(store.plans.isUnconfirmedClientTask(first.taskId)).toBe(true);
+        await plans.confirm(again.id, version(again.id));
+        expect(store.plans.isUnconfirmedClientTask(first.taskId)).toBe(false);
+        // 他另外说一句提的别的任务不受影响
+        expect((await plans.propose(own, { title: '别的', goal: 'g', nodes: [{ key: 'b', role: 'developer', title: 'b', goal: '写 b', paths: [], dependsOn: [] }] })).plan.autoConfirmAt).not.toBeNull();
+      });
+
+      it('外部那一轮提的计划：他回「确认」「照常开工」都不开工，回一句说明；点卡片照常', async () => {
+        await setup();
+        openedBy([CLIENT]);
+        quick(60_000);
+        const plan = await propose([{ key: 'a' }]);
+        const sessionId = store.runs.getRun(proposerRunId)!.sessionId!;
+        const intent = new PlanConfirmIntent({ store, plans: () => plans, publish: () => {}, log: (m) => logs.push(m) });
+        expect(intent.intercept(sessionId, '确认', null, 'desktop')).toMatchObject({ handled: true, note: expect.stringContaining('要点卡片确认') });
+        store.plans.setPreflight(plan.id, 'issues', []);
+        expect(intent.intercept(sessionId, '照常开工', null, 'desktop')).toMatchObject({ handled: true, note: expect.stringContaining('要点卡片确认') });
+        await new Promise((r) => setTimeout(r, 50));
+        expect(store.plans.getPlan(plan.id)!.status).toBe('proposed');
+        expect(store.coordinator.recentMessages(sessionId, 5).filter((m) => m.body === '这份计划是助手看了外面来的资料以后提的，要在计划卡片上点确认。')).toHaveLength(2);
+        expect(tasks.getTask(plan.taskId).plan!.fromHandOver).toBe(true);
+        await plans.confirm(plan.id, version(plan.id), undefined, 'desktop', 'ignore');
+        await started('a');
+      });
+
       it('任务事件叫醒的那一轮：不排', async () => {
         await setup();
         openedBy([OWN]);

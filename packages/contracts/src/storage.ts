@@ -424,6 +424,8 @@ export interface PlanStorePort {
   openPlanTasks(): string[];
   /** 任务当前在执行的那一版。 */
   confirmedPlan(taskId: string): PlanRecord | undefined;
+  /** 外部客户端的话开的那一轮给这个任务提过计划，而且哪一版都没确认过（被退回、叫停的也算）。 */
+  isUnconfirmedClientTask(taskId: string): boolean;
   reject(id: string, expectedVersion: number, note: string | null, via?: 'desktop' | 'feishu' | 'telegram'): Change<PlanRecord>;
   /** 调度器读的任务图（按计划节点顺序）。 */
   graph(taskId: string): GraphNode[];

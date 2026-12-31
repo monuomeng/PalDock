@@ -26,6 +26,7 @@ import { beforeRestore } from '../restore-cutoff.js';
 import { MISMATCH_SOURCE } from '../claim-check.js';
 import { PREFLIGHT_CHOICES } from '../plan-service.js';
 import { canShareTask, sharedOverride } from '../project-policy.js';
+import { planFromOutside } from '../handover.js';
 import { QUESTION_REPLY_TTL_MS } from './cards.js';
 import { rolesToAdd } from '../role-roster.js';
 import { staleUserActions } from '../user-actions.js';
@@ -279,7 +280,7 @@ export class ChannelNotifier {
     }));
     const remote = canConfirmPlanRemotely(c.remoteApprovalLevel, nodes.some((n) => n.checkCommand !== null));
     const adds = addsText(rolesToAdd(store, task.workspaceId, nodes.map((n) => n.role)));
-    const handOver = c.plan.proposedByRunId !== null && store.inspection.isHandOverRun(c.plan.proposedByRunId);
+    const handOver = planFromOutside(store, c.plan);
     return { c, nodes: lines, remote, preflight, share: canShareTask(store, task), shared: sharedOverride(store, task), adds, handOver };
   }
 

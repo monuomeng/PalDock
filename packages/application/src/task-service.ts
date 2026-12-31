@@ -44,6 +44,7 @@ import { isInside } from '@paldock/platform';
 import { readCheckOutput } from './check-output.js';
 import { commitStaged } from './git.js';
 import * as setup from './project-setup.js';
+import { planFromOutside } from './handover.js';
 import { continuationPrompt, firstRunPrompt, nextStepPrompt, resumePrompt, titleOf } from './prompts.js';
 import type { KickoffService } from './kickoff.js';
 import type { ReviewGate } from './review-gate.js';
@@ -577,7 +578,7 @@ export class TaskService {
       actions: { confirm: pending, reject: pending, edit: pending },
       confirmedRevision: this.store.plans.confirmedPlan(task.id)?.revision ?? null,
       taskStatus: task.status,
-      ...(pending && plan.proposedByRunId && this.store.inspection.isHandOverRun(plan.proposedByRunId) ? { fromHandOver: true as const } : {}),
+      ...(pending && planFromOutside(this.store, plan) ? { fromHandOver: true as const } : {}),
     };
   }
 

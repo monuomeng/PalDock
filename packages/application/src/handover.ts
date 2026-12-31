@@ -63,9 +63,15 @@ export function clientSinceHeSpoke(store: StorePort, sessionId: string): string 
   return spoke ? undefined : last.source;
 }
 
-/** 这份计划能不能不等你点就开始：交接那一轮提的、那个任务的新一版、交接之后你还没说过话时提的，都不行。 */
+/** 看着外面来的字提的计划：「交给助手看看」那一轮、外部客户端的话开的那一轮。只认卡片上的按钮，文字「确认」不算。 */
+export function planFromOutside(store: StorePort, plan: { proposedByRunId: string | null }): boolean {
+  const runId = plan.proposedByRunId;
+  return runId !== null && (store.inspection.isHandOverRun(runId) || store.coordinator.wakesOfRun(runId).some((w) => w.messageId !== null && (store.messages.get(w.messageId)?.source ?? null) !== null));
+}
+
+/** 这份计划能不能不等你点就开始：外部客户端那一轮提过、还没确认过哪一版的任务，交接那一轮提的、那个任务的新一版、交接之后你还没说过话时提的，都不行。 */
 export function handOverHoldsPlan(store: StorePort, plan: { taskId: string; proposedByRunId: string | null }): boolean {
-  if (store.inspection.isUnconfirmedHandOverTask(plan.taskId)) return true;
+  if (store.inspection.isUnconfirmedHandOverTask(plan.taskId) || store.plans.isUnconfirmedClientTask(plan.taskId)) return true;
   const run = plan.proposedByRunId ? store.runs.getRun(plan.proposedByRunId) : undefined;
   if (!run) return false;
   return store.inspection.isHandOverRun(run.id) || (run.sessionId !== null && openHandOvers(store, run.sessionId, run.subtaskId, run.id).length > 0);

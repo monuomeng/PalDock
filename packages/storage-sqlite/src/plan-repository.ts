@@ -39,6 +39,10 @@ const PREFLIGHT_COLUMNS = `plan_id AS planId, status, issues, choice, chosen_via
 const toPreflight = (row: PreflightRow): PlanPreflightRecord => ({ ...row, issues: JSON.parse(row.issues) as PreflightIssue[] });
 
 const SQL = {
+  // 计划走 UNIQUE (task_id, revision)，唤醒走 wakes_by_run，消息按主键；确认过才有带 plan_id 的子任务（subtasks_by_task）
+  isUnconfirmedClientTask: `
+    SELECT 1 AS x FROM plans p JOIN wakes w ON w.run_id = p.proposed_by_run_id JOIN messages m ON m.id = w.message_id
+     WHERE p.task_id = ?1 AND m.source IS NOT NULL AND NOT EXISTS (SELECT 1 FROM subtasks s WHERE s.task_id = ?1 AND s.plan_id IS NOT NULL) LIMIT 1`,
   preflight: `SELECT ${PREFLIGHT_COLUMNS} FROM plan_preflights WHERE plan_id = ?`,
   // 重新检查覆盖结果，已做的选择保留
   setPreflight: `
@@ -283,6 +287,10 @@ export class PlanRepository implements PlanStorePort {
 
   openPlanTasks(): string[] {
     return this.db.all<{ taskId: string }>(SQL.openPlanTasks).map((r) => r.taskId);
+  }
+
+  isUnconfirmedClientTask(taskId: string): boolean {
+    return this.db.get(SQL.isUnconfirmedClientTask, taskId) !== undefined;
   }
 
   confirmedPlan(taskId: string): PlanRecord | undefined {
