@@ -553,6 +553,7 @@ function grantSection(view: ProjectAssistantsView, act: Act): HTMLElement {
       save: (level) => call('workspace.setRemoteApprovalLevel', { workspaceId: workspace.id, expectedVersion: workspace.version, level }),
     }),
     h('p', { class: 'hint' }, '审批先在桌面等待；桌面 3 分钟无人处理、或锁屏、空闲时才发到已绑定的单聊，权限类审批始终只能在桌面处理。某个执行器在这台电脑上挡不住的限制写在上面「每个助手的更多设置」里，派单前会再提醒。'),
+    h('p', { class: 'hint' }, 'PalDock 按命令里写出来的内容判断要不要问你。写在脚本文件或代码里面的操作它看不到，可能不问就执行。'),
   );
 }
 
