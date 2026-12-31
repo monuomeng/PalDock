@@ -59,6 +59,12 @@ async function setup() {
   return { todos, delivery, personal, project, session, say, go, quiet, find, nextOf };
 }
 
+it('回执里的日子：今年的不写年份，跨了年的写上（时钟钉在 2026-12-17，不随哪天跑变）', async () => {
+  const { say } = await setup();
+  expect(say('12月31日上午十点提醒我交房租')).toContain('交房租，12 月 31 日（周四）10:00 提醒你');
+  expect(say('1月4日上午十点提醒我交房租')).toContain('交房租，2027 年 1 月 4 日（周一）10:00 提醒你');
+});
+
 describe('B1 改期带着提醒走', () => {
   it('「开周会改到后天」：旧日子不响，新日子按原来的钟点响，回执写新的提醒时刻', async () => {
     const { say, go, nextOf } = await setup();
