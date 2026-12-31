@@ -23,7 +23,7 @@ import {
 } from '@paldock/contracts';
 import { DELEGATE_SHOWN_MAX, REASON_MARK, memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isPlainConfirmation, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { beforeRestore } from './restore-cutoff.js';
-import { bodyForModel, clientLabel, clientSaid, clientSinceHeSpoke, handOverSaid, isOwnWords, openHandOvers, questionForModel, saidByUser, titleForModel } from './handover.js';
+import { bodyForModel, clientLabel, clientSaid, clientSinceHeSpoke, handOverSaid, isOwnWords, openHandOvers, openedByOther, questionForModel, saidByUser, titleForModel } from './handover.js';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -1138,7 +1138,9 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
     // 要你决定的审批（2026-12-02 Willem 签收前核对）：问题卡片（suggest_decision，或 20 秒内没问时宿主自己问）就是给你看的那句话，
     // 这一轮的其余回复（「我会登记这次审批」之类）不再进主对话，同一件事不说两遍
     const quiet = wake.summary.startsWith(PROGRESS_WAKE_MARK) || wake.summary.startsWith(ASK_WAKE_MARK) ? { quiet: true } : {};
-    const why = { wake: wakeText(wake, client), ...quiet, ...(handOver ? { readOnly: true as const } : {}) };
+    // 单人助手能改文件：不是他本人说话开的那一轮从只读起步，要改的先问他（团队的协调助手本来就只读）
+    const other = solo ? openedByOther(store, session.sessionId, wake) : undefined;
+    const why = { wake: wakeText(wake, client), ...quiet, ...(handOver ? { readOnly: true as const } : {}), ...(other ? { openedBy: other } : {}) };
     this.deps.supervisor.enqueue(session.subtaskId, threadId ? { prompt, threadId, ...why } : { prompt, instructions, ...why });
   }
 

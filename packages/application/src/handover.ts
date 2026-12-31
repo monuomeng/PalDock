@@ -1,4 +1,4 @@
-import type { MessageRecord, NoticeRecord, StorePort } from '@paldock/contracts';
+import type { MessageRecord, NoticeRecord, StorePort, WakeRecord } from '@paldock/contracts';
 import { handOverSaidText, quotedLine } from '@paldock/domain';
 
 /**
@@ -61,6 +61,20 @@ export function clientSinceHeSpoke(store: StorePort, sessionId: string): string 
   if (!last) return undefined;
   const spoke = store.coordinator.startedAfter(sessionId, last.id).some((id) => isOwnWords(store, sessionId, store.messages.get(id)));
   return spoke ? undefined : last.source;
+}
+
+/**
+ * 这次唤醒不是他本人说话开的：返回写在审批卡上的那一句；是他本人开的返回 undefined。
+ * 说话开的按 isOwnWords（任务群里他打的字也是桌面上说的）；任务事件开的按 clientSinceHeSpoke。认不出是谁说的不算他。
+ */
+export function openedByOther(store: StorePort, sessionId: string, wake: Pick<WakeRecord, 'trigger' | 'messageId'>): string | undefined {
+  if (wake.trigger === 'task_event') {
+    const client = clientSinceHeSpoke(store, sessionId);
+    return client === undefined ? undefined : `你上次说话之后，${clientLabel(client)}又发过话，这一轮不算你本人开的。`;
+  }
+  const message = wake.messageId === null ? undefined : store.messages.get(wake.messageId);
+  if (message && isOwnWords(store, sessionId, { ...message, taskId: null })) return undefined;
+  return `这一轮是${message?.source ? `${clientLabel(message.source)}发来的话` : message?.channel ? '群里的话' : '认不出是谁说的话'}开的，不是你在桌面或单聊里说的。`;
 }
 
 /** 看着外面来的字提的计划：「交给助手看看」那一轮、外部客户端的话开的那一轮。只认卡片上的按钮，文字「确认」不算。 */

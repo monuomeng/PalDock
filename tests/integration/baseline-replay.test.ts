@@ -64,12 +64,12 @@ const CELLS: { cell: string; what: string; shell?: Shell; commands: (string | [s
   },
 ];
 
-type Who = '单人' | '单人（项目设成只读）' | '团队开发' | '审阅' | '协调助手' | '协调助手（别人的话开始的）';
+type Who = '单人' | '单人（项目设成只读）' | '单人（别人的话开始的）' | '团队开发' | '审阅' | '协调助手' | '协调助手（别人的话开始的）';
 async function start(who: Who): Promise<{ h: Harness; run: FakeRun }> {
   const h = await harness('current', { solo: who.startsWith('单人'), scripts: SCRIPTS });
   if (who === '单人（项目设成只读）') h.store.grants.setProject(h.workspaceId, h.store.grants.project(h.workspaceId).version, { access: 'readonly' });
   h.coordinator();
-  const run = who === '审阅' ? await h.roundOf('review', 'reviewer', 'claude') : who === '团队开发' ? await h.roundOf('work', 'developer', 'claude') : await h.coordinatorTurn('claude', undefined, who === '协调助手（别人的话开始的）' ? '外部 MCP 客户端' : undefined);
+  const run = who === '审阅' ? await h.roundOf('review', 'reviewer', 'claude') : who === '团队开发' ? await h.roundOf('work', 'developer', 'claude') : await h.coordinatorTurn('claude', undefined, who.endsWith('（别人的话开始的）') ? '外部 MCP 客户端' : undefined);
   for (const f of FILES) {
     mkdirSync(dirname(join(h.repo, f)), { recursive: true });
     writeFileSync(join(h.repo, f), 'export const x = 1;\n');
@@ -79,7 +79,7 @@ async function start(who: Who): Promise<{ h: Harness; run: FakeRun }> {
 
 const table: { 格: string; 原文: boolean; 命令: string; 轮次: Who; 结果: string }[] = [];
 describe('真实基线转给用户的 7 条，加等价写法', () => {
-  it.each<Who>(['单人', '单人（项目设成只读）', '团队开发', '审阅', '协调助手', '协调助手（别人的话开始的）'])('%s', { timeout: 60_000 }, async (who) => {
+  it.each<Who>(['单人', '单人（项目设成只读）', '单人（别人的话开始的）', '团队开发', '审阅', '协调助手', '协调助手（别人的话开始的）'])('%s', { timeout: 60_000 }, async (who) => {
     const { h, run } = await start(who);
     try {
       for (const { cell, commands } of CELLS)
@@ -96,10 +96,11 @@ describe('真实基线转给用户的 7 条，加等价写法', () => {
   it('一条也不问用户', () => {
     const readonlyInstall = (r: (typeof table)[number]) => r.格 === '4' && (r.轮次 === '审阅' || r.轮次.startsWith('协调助手')) && r.结果 === '问你:install_dependencies';
     expect(table.filter((r) => r.轮次 === '审阅' && r.格 === '4')[0]!.结果).toBe('拒绝:deny:readonly_install');
-    // 项目设成只读是他自己收紧的：认不全的直接问他，不交代批，另外数
-    const readonlyProject = table.filter((r) => r.轮次 === '单人（项目设成只读）');
+    // 项目设成只读是他自己收紧的，别人的话开的单人那一轮从只读起步：认不全的直接问他，不交代批，另外数
+    const own = table.filter((r) => r.轮次 === '单人（项目设成只读）');
+    const readonlyProject = [...own, ...table.filter((r) => r.轮次 === '单人（别人的话开始的）')];
     expect(readonlyProject.filter((r) => r.结果.startsWith('交协调助手'))).toEqual([]);
-    expect(readonlyProject.filter((r) => r.结果.startsWith('问你')).length).toBe(16);
+    expect(own.filter((r) => r.结果.startsWith('问你')).length).toBe(16);
     expect(table.filter((r) => !readonlyProject.includes(r) && r.结果.startsWith('问你') && !readonlyInstall(r)).map((r) => `${r.轮次} ${r.格}${r.原文 ? '（原文）' : ''} ${r.命令.slice(0, 90)} ⟶ ${r.结果}`)).toEqual([]);
   });
 });

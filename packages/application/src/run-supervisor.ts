@@ -391,6 +391,11 @@ export interface RunPlan {
   reply?: true;
   /** 宿主强制只读（「交给助手看看」那一轮，审 2b9b2f7 K6）：不管角色的隔离方式，和选「只读」时一样，也不占项目目录。 */
   readOnly?: true;
+  /**
+   * 单人助手的这一轮不是用户本人说话开的（openedByOther 给的那一句）：从只读起步，看和跑测试照常；要改文件、会写的命令一律问用户，
+   * 卡片写明来源，不交代批席位。项目目录照常占用（用户批了就真的会写）。
+   */
+  openedBy?: string;
   /** 谁派的（P4-19 派工记录）；缺省按场景推断：审阅和计划节点的返工是闸门，计划节点是协调助手，其余是你。 */
   origin?: DispatchOrigin;
   /** 协调助手的进度唤醒（P4-19）：这一轮的回复不写进主对话，要告诉你时它调 notify_user。 */
@@ -448,6 +453,10 @@ interface LiveRun {
   splitAsked: boolean;
   /** 这一轮里已经告诉过它只读的角色不装依赖。 */
   installNoted: boolean;
+  /** 这一轮不是用户本人说话开的（只有单人助手记）：写在审批卡上的那一句。 */
+  openedBy?: string;
+  /** 设置里本来能改文件、这一轮从只读起步的：改文件不直接拒绝，问用户。 */
+  writesByCard?: boolean;
   /** approvalId → 执行器请求 ID；回复时原样带回。 */
   approvals: Map<string, string>;
   output: string;
@@ -1280,6 +1289,11 @@ export class RunSupervisor {
         tracked.policy = { ...tracked.policy, isolation: 'readonly' };
         tracked.inProject = false;
       }
+      if (plan.openedBy) {
+        tracked.openedBy = plan.openedBy;
+        tracked.writesByCard = tracked.policy.isolation !== 'readonly';
+        tracked.policy = { ...tracked.policy, isolation: 'readonly' };
+      }
       // 计划节点和审阅：占用一个角色会话（优先上次用过的原生会话），Run 沿用它的原生会话
       const slot = this.poolSlot(subtaskId, plan);
       if (slot) {
@@ -1981,6 +1995,7 @@ export class RunSupervisor {
         this.publish([this.deps.store.runs.addNotice(live.run.id, 'git_write_denied', `拒绝了助手自己运行的 git 命令：${(request.command ?? '').slice(0, 200)}`)]);
         return this.reply(live, request.nativeRequestId, 'deny');
       }
+      if (live.writesByCard && request.kind === 'file_change') return this.askApproval(live, request, undefined);
       if (live.policy.isolation === 'readonly' && request.kind === 'file_change') {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:readonly');
         return this.reply(live, request.nativeRequestId, 'deny');
@@ -2342,12 +2357,12 @@ export class RunSupervisor {
 
   /**
    * 有没有代批席位可以判（2026-12-31 Willem：单人、审阅、协调助手自己的请求也走席位）。席位是独立的一轮，不会回到发起的那个对话。
-   * 席位自己、个人空间、群里的对话不交。
+   * 席位自己、个人空间、群里的对话、不是用户本人说话开的单人那一轮不交。
    */
   private coordinatorAvailable(live: LiveRun): boolean {
     const { store } = this.deps;
     const { workspaceId } = live.task;
-    if (!this.deps.coordinatorApprovals || live.seat || isPersonalSpace(store, workspaceId)) return false;
+    if (!this.deps.coordinatorApprovals || live.seat || live.openedBy || isPersonalSpace(store, workspaceId)) return false;
     const chat = live.task.kind === 'conversation' && live.run.sessionId;
     if (chat && store.channels.conversationOfMainSession(chat)?.kind === 'group') return false;
     return store.coordinator.mainSessions(workspaceId).length > 0;
@@ -2426,6 +2441,8 @@ export class RunSupervisor {
           }));
     // 同一条远程变更之前批准过、做成了或结果不明：先说清楚再让你决定
     const repeated = remote ? repeatedChange(this.deps.store, live.task.id, request.summary) : undefined;
+    const notes = [live.openedBy, repeated].filter((x) => x !== undefined);
+    if (live.openedBy && !remote && !git && !sensitive) content.askWhy = '不是你本人说话开的这一轮，改东西、联网、读项目外的都由你决定。';
     const change = this.deps.store.runs.requestApproval({
       runId: live.run.id,
       kind: request.kind,
@@ -2442,7 +2459,7 @@ export class RunSupervisor {
       ...(grant ? { grantOp: grant.op, purpose: grant.purpose, ...(grant.fingerprint ? { fingerprint: grant.fingerprint } : {}) } : {}),
       ...(remote ? { purpose: `${REMOTE_CHANGE_PURPOSE}${REMOTE_CHANGE_TEXT[remote.kind]}（${remote.what}）` } : {}),
       ...(request.reason ? { reason: request.reason } : {}),
-      content: repeated ? { ...content, background: [repeated, content.background].filter(Boolean).join('\n') } : content,
+      content: notes.length > 0 ? { ...content, background: [...notes, content.background].filter(Boolean).join('\n') } : content,
     });
     live.approvals.set(change.record.id, request.nativeRequestId);
     (live.askedBy ??= new Map()).set(request.nativeRequestId, change.record.id);

@@ -341,4 +341,39 @@ describe('对外 MCP 接口（试验）', () => {
       db.close();
     }
   });
+
+  it('单人方式、能改文件的项目：外部客户端说的那一轮要写文件先问他，卡片写明是谁说的；他再说话以后照常写', { timeout: 60_000 }, async () => {
+    const { call, dataRoot } = await boot();
+    const dir = repo('one');
+    const ws = await call('workspace.add', { rootPath: dir });
+    await call('project.setMode', { workspaceId: ws.id, expectedVersion: 0, mode: 'solo', confirmDirect: true });
+    const { token } = await call('external.create', { name: 'Outside', workspaceIds: [ws.id] });
+    const mcp = mcpClient({ PALDOCK_DATA_ROOT: dataRoot, PALDOCK_EXTERNAL_TOKEN: token });
+    bridges.push(mcp);
+    const [session] = (await mcp.tool('list_sessions', { projectId: ws.id })).value.sessions as { sessionId: string }[];
+    const db = new DatabaseSync(join(dataRoot, 'paldock.db'), { readOnly: true });
+    const written = join(dir, 'approved.txt');
+    const cards = () => db.prepare(`SELECT id, version, status, kind, routed_to AS routedTo, grant_op AS grantOp, background FROM approvals ORDER BY rowid`).all() as { id: string; version: number; status: string }[];
+    const runs = () => (db.prepare(`SELECT status FROM runs WHERE session_id = ? ORDER BY rowid`).all(session!.sessionId) as { status: string }[]).map((r) => r.status);
+    const until = async (ok: () => boolean) => {
+      for (const end = Date.now() + 20_000; !ok(); await new Promise((r) => setTimeout(r, 20))) if (Date.now() > end) throw new Error(JSON.stringify([runs(), cards()]));
+    };
+    try {
+      await mcp.tool('send_message', { sessionId: session!.sessionId, text: '[mock:file-approval] 帮我改一下', waitSeconds: 0 });
+      await until(() => cards().length > 0 || runs().includes('succeeded'));
+      expect(existsSync(written)).toBe(false);
+      expect(cards()).toMatchObject([{ status: 'pending', kind: 'file_change', routedTo: null, grantOp: null, background: expect.stringContaining('外部客户端「Outside」') }]);
+      const [card] = cards();
+      await call('approval.decide', { approvalId: card!.id, expectedVersion: card!.version, decision: 'allow_once' });
+      await until(() => runs()[0] === 'succeeded');
+      expect(existsSync(written)).toBe(true);
+      rmSync(written);
+      await call('chat.send', { sessionId: session!.sessionId, text: '[mock:file-approval] 再改一下', idempotencyKey: 'own-again-1' });
+      await until(() => runs()[1] === 'succeeded');
+      expect(existsSync(written)).toBe(true);
+      expect(cards()).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
 });
