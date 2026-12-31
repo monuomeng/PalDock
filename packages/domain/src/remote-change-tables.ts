@@ -29,11 +29,13 @@ export interface Pass {
   skip?: RegExp;
   /** cmd 风格的 /x 选项（start /b、runas /user:x）。 */
   slash?: boolean;
+  /** 它自己也算一个程序：只用来多认后面的命令，不让「全是只读 git」这类判断因为跳过它而变松。 */
+  counts?: boolean;
 }
 
 const SUDO_VALUES = ['-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U'];
 
-export const PASSES: Record<string, Pass> = {
+const COMMON_PASSES: Record<string, Pass> = {
   // shell 里常见的包装
   sudo: { values: SUDO_VALUES },
   doas: { values: ['-u', '-C'] },
@@ -66,6 +68,15 @@ export const PASSES: Record<string, Pass> = {
   proxychains: { values: ['-f'] },
   proxychains4: { values: ['-f'] },
   torsocks: { values: ['-u', '-p', '-a', '-P', '--user', '--pass', '--address', '--port'] },
+  'xvfb-run': { values: ['-e', '--error-file', '-f', '--auth-file', '-n', '--server-num', '-p', '--xauth-protocol', '-s', '--server-args', '-w', '--wait'], counts: true },
+  // 开一个后台窗口去跑：整条命令多半写在一个引号里
+  tmux: {
+    subs: ['new-session', 'new', 'new-window', 'neww', 'split-window', 'splitw', 'respawn-pane', 'respawnp', 'respawn-window', 'respawnw', 'run-shell', 'run', 'send-keys', 'send'],
+    values: ['-L', '-S', '-f', '-s', '-ds', '-n', '-c', '-t', '-x', '-y', '-F', '-e', '-l', '-p', '-N'],
+    counts: true,
+  },
+  screen: { values: ['-S', '-dmS', '-DmS', '-dRS', '-t', '-c', '-h', '-s', '-T', '-e', '-p', '-Logfile'], skip: /^(?:stuff|screen|exec)$/, counts: true },
+  nu: { values: ['--config', '--env-config', '--plugin-config'], strings: ['-c', '--commands', '-e', '--execute'], counts: true },
   toolbox: { subs: ['run'], values: ['-c', '--container', '-d', '--distro', '-r', '--release'] },
   // Windows
   start: { slash: true, skip: /^$/, values: ['/d', '/D', '/node', '/affinity', '/machine'] },
@@ -97,10 +108,32 @@ export const PASSES: Record<string, Pass> = {
   bundle: { subs: ['exec'], values: ['--gemfile'] },
   // 先注入环境变量或密钥再运行
   dotenv: { values: ['-e', '-c', '-v'] },
+  // 旧版的第一个词是文件
+  'env-cmd': { values: ['-f', '--file', '-r', '--rc-file', '-e', '--environments'], skip: /(?:^|[\\/])\.env|\.(?:env|json|js|cjs|mjs)$/, counts: true },
   dotenvx: { subs: ['run'], values: ['-f', '--env-file', '-e', '--env', '--convention'] },
   op: { subs: ['run'], values: ['--env-file'] },
   doppler: { subs: ['run'], values: ['-p', '--project', '-c', '--config'], strings: ['--command'] },
 };
+/** macOS 上用 Homebrew 装的 GNU 工具名字前面多一个 g，用法一样。 */
+const GNU = ['env', 'nice', 'nohup', 'stdbuf', 'time', 'timeout', 'xargs'];
+export const PASSES: Record<string, Pass> = { ...COMMON_PASSES, ...Object.fromEntries(GNU.map((name) => [`g${name}`, { ...COMMON_PASSES[name]!, counts: true }])) };
+
+/** 进容器去跑一条命令的：docker run <镜像> 命令、docker compose exec <服务> 命令。 */
+export const CONTAINERS = new Set(['docker', 'podman', 'nerdctl', 'docker-compose', 'podman-compose']);
+/** 子命令前面带值的选项。 */
+export const CONTAINER_GLOBAL_VALUES = [
+  '--config', '-c', '--context', '-H', '--host', '-l', '--log-level', '--tlscacert', '--tlscert', '--tlskey', '--connection', '--url', '--identity', '-n', '--namespace', '--address',
+  '-f', '--file', '-p', '--project-name', '--project-directory', '--profile', '--env-file', '--parallel', '--ansi', '--progress',
+];
+/** run、exec 后面不带值的选项；不在这里也不在下一张表里的，带不带值两种读法都看。 */
+export const CONTAINER_FLAGS = /^(?:-[ditTPq]+|-[evwupalhm][^\s-].*|--(?:rm|init|privileged|read-only|detach|interactive|tty|publish-all|quiet|quiet-pull|quiet-build|no-healthcheck|oom-kill-disable|sig-proxy|disable-content-trust|no-deps|no-TTY|no-tty|service-ports|use-aliases|build|remove-orphans|replace|latest|tls-verify|systemd))$/;
+export const CONTAINER_VALUES = [
+  '-a', '-c', '-e', '-h', '-l', '-m', '-p', '-u', '-v', '-w', '--add-host', '--annotation', '--attach', '--blkio-weight', '--cap-add', '--cap-drop', '--cgroup-parent', '--cgroupns', '--cidfile', '--cpu-period', '--cpu-quota', '--cpu-shares',
+  '--cpus', '--cpuset-cpus', '--cpuset-mems', '--detach-keys', '--device', '--dns', '--dns-option', '--dns-search', '--domainname', '--env', '--env-file', '--expose', '--gpus', '--group-add', '--health-cmd', '--health-interval', '--health-retries',
+  '--health-start-period', '--health-timeout', '--hostname', '--index', '--ip', '--ip6', '--ipc', '--isolation', '--label', '--label-file', '--link', '--log-driver', '--log-opt', '--mac-address', '--memory', '--memory-swap', '--mount', '--name',
+  '--net', '--network', '--network-alias', '--oom-score-adj', '--pid', '--pids-limit', '--platform', '--publish', '--pull', '--restart', '--runtime', '--secret', '--security-opt', '--shm-size', '--stop-signal', '--stop-timeout', '--storage-opt',
+  '--sysctl', '--tmpfs', '--ulimit', '--user', '--userns', '--uts', '--volume', '--volume-driver', '--volumes-from', '--workdir',
+];
 
 /** 包管理器不认识的子命令、run 后面的名字，都可能是项目装的程序（yarn vercel --prod、pnpm run wrangler deploy）：当程序再认一遍。 */
 export const BIN_RUNNERS = new Set(['yarn', 'yarnpkg', 'pnpm', 'bun']);

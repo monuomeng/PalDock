@@ -55,6 +55,7 @@ import {
   grantPurpose,
   listOf,
   requestContent,
+  elevatesBehind,
   gitAskContent,
   gitAskOf,
   remoteChangeContent,
@@ -2036,7 +2037,7 @@ export class RunSupervisor {
     const raw = request.command ?? '';
     if (request.kind === 'command' && request.command && request.shell === 'powershell') request = judgedAs(request, plainPowershell(request.command, { drive: windows ? /^([A-Za-z]):/.exec(request.cwd ?? live.shellDir ?? live.ownDir ?? '')?.[1] : undefined }));
     if (request.kind === 'command' && request.command) request = judgedAs(request, plainPatterns(request.command, request.shell));
-    const his = network !== undefined && !onNetwork ? networkNote(network) : request.kind === 'command' ? (userOnly(plainPatterns(raw, request.shell), request.shell, windows, !onNetwork) ?? userOnly(request.command ?? '', request.shell, windows, !onNetwork) ?? (encoded?.unread ? { kind: 'encoded' as const, note: '命令是编码过的，解不出里面写的是什么。' } : null)) : null;
+    const his = network !== undefined && !onNetwork ? networkNote(network) : request.kind === 'command' ? (userOnly(plainPatterns(raw, request.shell), request.shell, windows, !onNetwork) ?? userOnly(request.command ?? '', request.shell, windows, !onNetwork) ?? ([raw, request.command ?? ''].some(elevatesBehind) ? { kind: 'elevated' as const, note: '要换成管理员身份运行。' } : null) ?? (encoded?.unread ? { kind: 'encoded' as const, note: '命令是编码过的，解不出里面写的是什么。' } : null)) : null;
     if (his) request = { ...request, userOnly: his };
     // Windows 上一个文件有好几种写法（短文件名、/c/x）：都换成真名再判
     if (windows && his?.kind !== 'network_path' && live.ownDir) {

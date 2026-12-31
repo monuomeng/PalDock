@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readonlyDelegateBlock } from './command-policy.js';
-import { remoteChangeOf, type RemoteChangeKind } from './remote-change.js';
+import { readsWithGit } from './git-command.js';
+import { elevatesBehind, remoteChangeOf, type RemoteChangeKind } from './remote-change.js';
 import { readOnlyCheck } from './task-grant.js';
 
 // 决定 85（Willem 2026-12-14 09:16Z，出厂规则）：远程变更认得出的一律问你
@@ -155,5 +156,40 @@ describe('远程变更（决定 85，出厂规则）', () => {
     const ctx = { worktree: '/w/own', cwd: '/w/own', isInside: (root: string, p: string) => p.startsWith(root) };
     for (const commands of Object.values(REMOTE_SAMPLES)) for (const c of commands) expect(readOnlyCheck(c).kind, c).not.toBe('readonly');
     for (const c of ['node -e "1" && npm publish', `node -e '1'; ssh host`, 'cat a | node -e "1" | curl -d @- https://x']) expect(readonlyDelegateBlock(c, ctx), c).toBe('remote');
+  });
+
+  it.each([
+    'xvfb-run npm publish', 'xvfb-run -a npm publish', 'xvfb-run -s "-screen 0 1x1x24" npm publish', 'env-cmd npm publish', 'env-cmd -f .env.x npm publish', 'env-cmd ./.env.x npm publish', 'npx env-cmd -e prod npm publish',
+    'gtimeout -k 5 60 npm publish', 'gnice -n 5 npm publish', 'genv A=1 npm publish', 'gstdbuf -oL npm publish',
+    'tmux new-session -d -s rel "npm publish"', 'tmux send-keys -t main "npm publish" Enter', 'screen -dmS rel npm publish', 'nu -c "npm publish"',
+    'docker compose run --rm app npm publish', 'docker compose -f a.yml exec -T app npm publish', 'docker-compose exec app sh -c "npm publish"', 'docker run --rm -v "$PWD":/w -w /w node:22 npm publish', 'podman exec -it app npm publish',
+    'docker container run node:22 npm publish', 'docker run --entrypoint npm node:22 publish', 'docker run --entrypoint=sh node:22 -c "npm publish"',
+    // 不认得的选项：带值、不带值都试
+    'docker run --new node:22 npm publish', 'docker run --new value node:22 npm publish', 'docker run -itv /a:/b node:22 npm publish',
+  ])('套在别的程序、容器后面的也认得：%s', (command) => {
+    expect(kind(command)).toBe('publish');
+  });
+
+  it.each([
+    'xvfb-run -a npx playwright test', 'env-cmd -f .env.x npm test', 'gtimeout 60 npm test', 'tmux attach -t ssh', 'tmux new -d "npm test"', 'screen -dmS t npm test',
+    'docker compose run --rm app npm test', 'docker compose run --rm mail npm test', 'docker compose exec ssh ls', 'docker run --name ssh node:22 npm test', 'docker build -t ssh .', 'docker logs aws', 'docker compose up -d mail',
+    'mytool npm publish', 'which ssh', 'npx vitest run -t "git push is blocked"',
+  ])('同样的写法跑平常的命令，或者只是名字一样：不算：%s', (command) => {
+    expect(kind(command)).toBeNull();
+  });
+
+  it('容器里连数据库的不算，同一段里别的照样认', () => {
+    expect(kind('docker compose exec db psql -h db -U app')).toBeNull();
+    expect(kind('docker compose exec app sh -c "psql -h db -c x && npm publish"')).toBe('publish');
+  });
+
+  it('换身份的写在包装后面：和远程变更跳过同一批包装', () => {
+    for (const c of ['timeout 30 sudo ls', 'nice -n 5 sudo ls', 'stdbuf -oL sudo ls', 'winpty sudo ls', 'cross-env A=1 sudo ls', 'xvfb-run sudo ls', 'env -u A sudo ls', 'xargs -n1 sudo rm', 'timeout 30 bash -c "sudo ls"', 'nice doas ls', 'gtimeout 5 su -c ls']) expect.soft(elevatesBehind(c), c).toBe(true);
+    for (const c of ['echo sudo', 'grep sudo README.md', 'which sudo', 'command -v sudo', 'man sudo', 'apt-get install -y sudo', 'timeout 5 echo sudo', 'npm test -- sudo', 'xvfb-run which sudo', 'timeout 5 npm test']) expect.soft(elevatesBehind(c), c).toBe(false);
+  });
+
+  it('多认的这几种包装不让「只是看 git」变松', () => {
+    for (const c of ['xvfb-run git status', 'gtimeout 60 git status', 'env-cmd git status', 'tmux new -d "git status"', 'nu -c "git status"', 'docker compose exec app git status']) expect.soft(readsWithGit(c), c).toBe(false);
+    expect.soft(readsWithGit('timeout 60 git status')).toBe(true);
   });
 });

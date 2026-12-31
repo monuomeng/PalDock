@@ -188,3 +188,20 @@ describe('打印变量', () => {
     for (const c of ['for key in a b; do echo $key; done', 'echo ${API_KEY:+set}', 'echo "$AUTHOR $KEYBOARD"', 'echo "K=$API_KEY" > conf.txt']) expect.soft(await ask(run, c), `${c} ${JSON.stringify(h.lastApproval())}`).not.toMatch(/^问你:null/);
   });
 });
+
+describe('前面套着别的程序、进容器跑的命令', () => {
+  it.each(ALL)('%s：发布、部署、发布脚本、删整个项目、换身份的问用户；测试和不套时判得一样', async (who) => {
+    h = await harness('current', { solo: who === '单人', scripts: { test: 'node --test', up: 'npm publish' } });
+    h.coordinator();
+    const run = who === '审阅' ? await h.roundOf('review', 'reviewer', 'claude') : who === '开发' ? await h.roundOf('work', 'developer', 'claude') : await h.coordinatorTurn('claude');
+    for (const c of [
+      'docker compose run --rm app npm publish', 'docker compose exec app sh -c "npm publish"', 'docker compose run --rm app npm run up', 'docker run --rm node:22 terraform apply', 'xvfb-run npm run up', 'gtimeout 60 npm publish', 'env-cmd npm publish',
+      'xvfb-run rm -rf .', 'docker compose exec app rm -rf .', 'timeout 30 sudo ls', 'cross-env A=1 sudo ls', 'xvfb-run sudo ls',
+    ]) {
+      expect.soft(await ask(run, c), c).toBe('问你:null');
+      expect.soft(h.lastApproval().routed_to, c).toBeNull();
+    }
+    const plain = who === '审阅' || who === '协调助手' ? /^(?:放行|问你:write|交协调助手)/ : /^放行/;
+    for (const c of ['docker compose run --rm app npm test', 'xvfb-run npm test', 'gtimeout 60 npm test', 'env-cmd npm test', 'timeout 30 echo sudo']) expect.soft(await ask(run, c), c).toMatch(plain);
+  });
+});

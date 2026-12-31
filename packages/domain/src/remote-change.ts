@@ -7,6 +7,10 @@ import type { ApprovalContentFields } from '@paldock/contracts';
 import {
   BIN_RUNNERS,
   CLOUD_TOOLS,
+  CONTAINER_FLAGS,
+  CONTAINER_GLOBAL_VALUES,
+  CONTAINER_VALUES,
+  CONTAINERS,
   CURL_VALUE_SHORTS,
   DB_CLIENTS,
   DB_ENV,
@@ -109,6 +113,8 @@ interface Walk {
   /** 内联代码里的字符串常量看不看。 */
   literals: boolean;
   judge: Judge;
+  /** 包装后面（或外壳里面）走到的每个程序，包装自己也算。 */
+  seen?: (program: string) => void;
 }
 const deeper = (walk: Walk, posix = walk.posix): Walk => ({ ...walk, depth: walk.depth + 1, posix });
 const guess = (walk: Walk): Walk => ({ ...deeper(walk), guessed: true });
@@ -135,6 +141,14 @@ export function programsOf(command: string, literals = false): ProgramCall[] {
   };
   for (const reading of typographicReadings(command)) scan(reading, { depth: 0, posix: false, guessed: false, literals, judge });
   return calls;
+}
+
+const ELEVATES = new Set(['sudo', 'gsudo', 'doas', 'runas', 'su', 'pkexec']);
+/** 换成管理员身份的写在包装后面（timeout 30 sudo ls、xvfb-run sudo ls）：能跳过哪些包装和远程变更用同一份表。写在开头的由 userOnly 认。 */
+export function elevatesBehind(command: string): boolean {
+  let found = false;
+  scan(command, { depth: 0, posix: false, guessed: false, literals: false, judge: () => null, seen: (program) => void (found ||= ELEVATES.has(program)) });
+  return found;
 }
 
 /** 命令里有没有远程变更；有的返回第一处。 */
@@ -313,6 +327,7 @@ function ofWords(input: readonly string[], walk: Walk, outer: readonly string[] 
   const env = [...outer];
   let words = input;
   let i = 0;
+  let wrapped = walk.depth > 0;
   while (i < words.length) {
     if (walk.depth > MAX_DEPTH) return null;
     const skip = leading(words, i);
@@ -326,7 +341,9 @@ function ofWords(input: readonly string[], walk: Walk, outer: readonly string[] 
       [words, i] = [[words[i]!.slice(joined[0].length), ...words.slice(i + 1)], 0];
       continue;
     }
+    if (wrapped && !walk.guessed) walk.seen?.(programOf(words[i]!));
     const step = passOf(words, i, walk);
+    wrapped = true;
     if (!step) return runAt(words, i, env, walk);
     if ('found' in step) return step.found;
     if ('then' in step) [words, i, walk] = [step.then, 0, deeper(walk)];
@@ -341,7 +358,10 @@ function passOf(words: readonly string[], i: number, walk: Walk): Step | undefin
   const special = (PYTHON.test(name) ? pythonModule : SPECIAL[name])?.(words, i, walk);
   if (special) return special;
   const pass = PASSES[name];
-  if (pass) return passOver(pass, words, i + 1, walk);
+  if (pass) {
+    if (pass.counts) walk.judge(name, words.slice(i + 1), [], words[i]!, walk);
+    return passOver(pass, words, i + 1, walk);
+  }
   if (RUNNERS.has(name)) return runPackage(words, i + 1, walk);
   const at = firstOperand(words, i + 1, NPM_VALUE_OPTIONS);
   return RUNNER_SUBS[name]?.includes(words[at] ?? '') ? runPackage(words, at + 1, walk) : undefined;
@@ -481,6 +501,7 @@ function runAt(words: readonly string[], i: number, env: readonly string[], walk
     walk.judge(program, args, env, word, walk) ??
     (dash >= 0 && program !== 'git' ? ofWords(args.slice(dash + 1), guess(walk), env) : null) ??
     binOf(program, args, walk, env) ??
+    inContainer(program, args, walk) ??
     // 包装后面整条命令写在一个引号里（runas /user:x "ssh host"、watch "ssh host"）
     (i > 0 && /\s/.test(word) ? scan(words.slice(i).join(' '), deeper(walk)) : null)
   );
@@ -496,6 +517,43 @@ function binOf(program: string, args: readonly string[], walk: Walk, env: readon
   else if (args[at] === 'workspaces' && args[at + 1] === 'foreach') at = firstOperand(args, at + 2, YARN_FOREACH_VALUES);
   const target = args[at] === 'run' || args[at] === 'exec' ? firstOperand(args, at + 1, NPM_VALUE_OPTIONS) : at;
   return args[target] ? ofWords(args.slice(target), guess(walk), env) : null;
+}
+
+/**
+ * 镜像、服务的名字后面是容器里要跑的命令；--entrypoint 换掉程序的，拼在前面。
+ * 连数据库的不算：容器里写的主机多半是旁边那个服务的名字（docker compose exec db psql -h db），分不出是不是别的机器。
+ */
+function inContainer(program: string, args: readonly string[], walk: Walk): RemoteChange | null {
+  if (!CONTAINERS.has(program)) return null;
+  let i = firstOperand(args, 0, CONTAINER_GLOBAL_VALUES);
+  if (args[i] === 'compose' || args[i] === 'container') i = firstOperand(args, i + 1, CONTAINER_GLOBAL_VALUES);
+  if (args[i] !== 'run' && args[i] !== 'exec') return null;
+  const names = new Set<number>();
+  const tried = new Set<number>();
+  const from = (at: number): void => {
+    for (let j = at; j < args.length && !tried.has(j); j++) {
+      tried.add(j);
+      const word = args[j]!;
+      if (!word.startsWith('-')) return void names.add(j);
+      if (word === '--' || /^--[\w-]+=/.test(word) || CONTAINER_FLAGS.test(word)) continue;
+      // 不认得的选项：带值、不带值都试
+      if (!CONTAINER_VALUES.includes(word) && word !== '--entrypoint') from(j + 1);
+      j++;
+    }
+  };
+  from(i + 1);
+  const judge: Judge = (...call) => {
+    const found = walk.judge(...call);
+    return found?.kind === 'remote_database' ? null : found;
+  };
+  const entry = args.findIndex((a) => /^--entrypoint(?:=|$)/.test(a));
+  for (const at of names) {
+    const inner = args.slice(at + 1);
+    const program = entry >= 0 && entry < at ? (splitOption(args[entry]!)[1] ?? args[entry + 1]!) : '';
+    const found = ofWords(program ? [program, ...inner] : inner, { ...guess(walk), judge });
+    if (found) return found;
+  }
+  return null;
 }
 
 /** 套了一层 shell 的：里面的字符串再认一遍。内联代码里的字符串常量也可能是一条命令，按猜的认。 */
