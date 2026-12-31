@@ -189,6 +189,12 @@ function commandsOf(text: string, escapes: boolean): string[][] {
     if (quote) {
       if (ch === quote) quote = null;
       else if (quote === '"' && ch === '\\' && /["\\$`]/.test(next)) word += text[++i];
+      else if (quote === '"' && SUBSTITUTES.test(text.slice(i, i + 2))) {
+        const inner = substitution(text, i);
+        for (const part of inner.scripts) commands.push(...commandsOf(part, escapes));
+        word += text.slice(i, inner.end);
+        i = inner.end - 1;
+      }
       else word += ch;
     } else if (ch === '"' || ch === "'") {
       quote = ch;
@@ -211,6 +217,45 @@ function commandsOf(text: string, escapes: boolean): string[][] {
   endWord();
   if (words.length) commands.push(words);
   return commands;
+}
+
+const SUBSTITUTES = /^(?:\$\((?!\()|`)/;
+/** $(cat <<EOF … EOF)：只是一段文字（提交说明常这样写）；定界词没加引号的，里面的替换照样会跑。 */
+const HEREDOC_TEXT = /^\$\(\s*cat\s+<<-?\s*(\\|["']?)(\w+)\1?[^\n]*\n([\s\S]*?)\n\s*\2\s*\)/;
+
+/** 双引号里从 at 开始的一处替换（$(…)、`…`）：里面会跑的命令，和它在哪结束。 */
+function substitution(text: string, at: number): { scripts: string[]; end: number } {
+  const rest = text.slice(at);
+  const heredoc = HEREDOC_TEXT.exec(rest);
+  if (heredoc) return { scripts: heredoc[1] ? [] : substitutionsIn(heredoc[3]!), end: at + heredoc[0].length };
+  const body = /^`((?:[^`\\]|\\.)*)`/s.exec(rest);
+  if (body) return { scripts: [body[1]!], end: at + body[0].length };
+  let depth = 0;
+  let quote = '';
+  for (let i = 1; rest[0] === '$' && i < rest.length; i++) {
+    const ch = rest[i]!;
+    if (ch === '\\' && quote !== "'") i++;
+    else if (quote) quote = ch === quote ? '' : quote;
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return { scripts: [rest.slice(2, i)], end: at + i + 1 };
+  }
+  // 没配对：后面的都当命令看
+  return { scripts: [rest.replace(SUBSTITUTES, '')], end: at + 1 };
+}
+
+/** 一段文字里的每处替换。 */
+function substitutionsIn(text: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (SUBSTITUTES.test(text.slice(i, i + 2))) {
+      const inner = substitution(text, i);
+      out.push(...inner.scripts);
+      i = inner.end - 1;
+    }
+  }
+  return out;
 }
 
 /** 引号外的分段符；重定向里的 & 和 |（2>&1、&>、>|）不算。 */
