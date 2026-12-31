@@ -148,8 +148,23 @@ function readable(text: string): string {
   // -e / -Pattern 点明了内容时去掉它的值，否则去掉第一个操作数；-f 的值是文件，留着
   const program = search.trim().replace(/^git\s+/i, '');
   const given = words.map((w) => patternOption(unquote(w), program));
-  const first = given.some((g) => g !== null) ? -1 : words.findIndex((w) => !/^(?:-|\/[a-z]+$)/i.test(w));
+  const first = given.some((g) => g !== null) ? -1 : firstOperand(words, program);
   return words.filter((w, i) => i !== first && given[i - 1] !== 'next' && given[i] !== 'here' && !/^["']?:(?:[!^]|\(exclude\))/.test(w) && !/^(?:--(?:include|exclude|exclude-dir|glob|regexp)=|\/c:)/i.test(w) && !/^(?:-g|--glob|--include|--exclude|--exclude-dir|-Include|-Exclude|-Filter)$/i.test(words[i - 1] ?? '')).join(' ');
+}
+
+/** 搜索程序里不写选项的第一个词（要找的内容）。写在它前面的选项的值不算：Select-String -Path a, b KEY、grep -A 3 KEY a。没有返回 -1。 */
+function firstOperand(words: readonly string[], program: string): number {
+  const select = /^(?:Select-String|sls)$/i.test(program);
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (select && /^-(?:Pa(?:th?)?|Lit\w*|LP|PSPath|Con\w*|Enc\w*|Culture|InputObject|Inc\w*|Exc\w*)(?::|$)/i.test(w)) {
+      if (!w.includes(':')) i++;
+      // 用逗号连着的几个文件都是这个选项的值
+      while (i + 1 < words.length && (words[i]!.endsWith(',') || words[i + 1]!.startsWith(','))) i++;
+    } else if (!select && /^-[ABCm]$/.test(w) && /^\d+$/.test(words[i + 1] ?? '')) i++;
+    else if (!/^(?:-|\/[a-z]+$)/i.test(w) && !(/^findstr$/i.test(program) && /^\/\/?[a-z]+(?::|$)/i.test(w))) return i;
+  }
+  return -1;
 }
 
 /** path 的结尾是不是 tail 这几段；不区分大小写的系统上大小写不同也算。 */

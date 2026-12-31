@@ -42,7 +42,7 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     expect.soft(await from(run, 'cat .env.')).toBe('拒绝:deny:env_names');
     expect.soft(await from(run, 'cat conf/.env')).toBe('拒绝:deny:env_names');
     for (const c of ['cat .env.', 'cat .ENV.', 'cat ".env "', 'cat ".env. ."', 'cat conf/.env.', 'cat conf./.env', 'head -3 .env..', 'grep KEY .env.', 'cat < .env.']) expect.soft(await from(run, c), c).toMatch(/^问你/);
-    for (const c of ['type .env.', 'Get-Content .env.', 'Get-Content ".env "', 'gc .ENV.', 'Get-Content conf\\.env.', 'Get-Content -Path:conf\\.env.']) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
+    for (const c of ['type .env.', 'Get-Content .env.', 'Get-Content ".env "', 'gc .ENV.', 'Get-Content conf\\.env.', 'Get-Content -Path:conf\\.env.', 'Select-String -Path conf\\.env. KEY']) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
     const same = await read(run, '.env');
     for (const path of ['.env.', '.env ', '.ENV.', 'conf\\.env.']) expect.soft(await h.handling(run, { kind: 'permissions', summary: '读取', readPaths: [`${h.repo}\\${path}`] }), path).toBe(same);
     for (const c of ['cat README.md', 'cat ./README.md', 'ls .']) expect.soft(await from(run, c), c).not.toMatch(/^问你:null/);
