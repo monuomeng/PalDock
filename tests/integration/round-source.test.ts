@@ -99,7 +99,7 @@ describe('哪些来源算用户本人', () => {
 });
 
 describe('团队：协调助手的轮次', () => {
-  it.each<[string, Executor]>([['外部客户端', 'claude'], ['外部客户端', 'codex'], ['用户本人', 'claude']])('%s、%s：交席位的只有只读范围里的（跑命令、联网看、读项目外），会写的不交', async (who, executor) => {
+  it.each<[string, Executor]>([['外部客户端', 'claude'], ['外部客户端', 'codex'], ['用户本人', 'claude']])('%s、%s：用户本人的交席位的只有只读范围里的；外部客户端的只交认得的查看和跑测试，别的直接问用户', async (who, executor) => {
     h = await start(false);
     const run = await h.coordinatorTurn(executor, undefined, who === '外部客户端' ? 'Outside' : undefined);
     expect(run.request.readOnly).toBe(true);
@@ -110,12 +110,20 @@ describe('团队：协调助手的轮次', () => {
     expect(ways['npm install a']).toBe('问你:install_dependencies');
     const seat = h.store.db.all<{ grant_op: string }>(`SELECT DISTINCT grant_op FROM approvals WHERE routed_to = 'coordinator'`).map((r) => r.grant_op);
     expect(seat.filter((op) => !['run_commands', 'network', 'read_outside'].includes(op))).toEqual([]);
+    const seated = Object.keys(ways).filter((c) => ways[c]!.startsWith('交协调助手'));
+    if (who === '用户本人') expect(seated).toEqual(expect.arrayContaining([...TESTS, 'node -e "console.log(1)"', 'curl https://example.com', 'cat /etc/hosts']));
+    else {
+      expect(seated.filter((c) => !LOOKS.includes(c) && !TESTS.includes(c))).toEqual([]);
+      if (executor === 'claude') expect(seated).toEqual(TESTS);
+      expect(lastText().background).toContain('这一轮是外部客户端「Outside」发来的话开的');
+    }
   });
 
-  it.each([[false, '交协调助手:run_commands'], [true, '拒绝:deny:coordinator_test']])('自己单独跑 npm test：评估开关 %s 时 %s', async (evalOn, way) => {
+  it.each([[false, '交协调助手:run_commands'], [true, '拒绝:deny:coordinator_test']])('自己跑测试（接管道的也算）：评估开关 %s 时 %s', async (evalOn, way) => {
     h = await start(false);
     setCoordinatorEval(evalOn);
     const run = await h.coordinatorTurn('claude');
-    expect(await h.handling(run, command('npm test', h.repo))).toBe(way);
+    for (const c of TESTS) expect(await h.handling(run, command(c, h.repo)), c).toBe(way);
+    if (evalOn) expect(run.notes.at(-1)).toContain('交给测试助手跑');
   });
 });

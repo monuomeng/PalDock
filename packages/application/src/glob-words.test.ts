@@ -1,0 +1,62 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { expandGlobs, globsHit, strayOperand } from './glob-words.js';
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'paldock-glob-'));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+const put = (f: string) => (mkdirSync(join(dir, f, '..'), { recursive: true }), writeFileSync(join(dir, f), 'x'));
+
+it('匹配到的名字放回命令里要还是一个普通的词，有一个不合就整条不认', () => {
+  put('ok/a.txt'), put('ok/数据-1_b@2.txt');
+  expect(expandGlobs('cat ok/*.txt | head', dir)).toBe('cat ok/a.txt ok/数据-1_b@2.txt | head');
+  const odd = ['#n.txt', 'x&y.txt', 'p;q.txt', '$H.txt', '`i`.txt', "it's.txt", '(p).txt', '-v', '~t.txt', '!b.txt', 'a b.txt', 'a,b.txt', ...(process.platform === 'win32' ? [] : ['a|b.txt', 'a>b.txt', 'q"r.txt', 'a\\b.txt', 's*.txt', 'n\nl.txt'])];
+  odd.forEach((name, i) => {
+    put(`odd${i}/a.txt`), put(`odd${i}/${name}`);
+    expect(expandGlobs('cat *', join(dir, `odd${i}`)), name).toBeNull();
+    if (!/^[-~]/.test(name)) expect(expandGlobs(`cat odd${i}/*`, dir), name).toBeNull();
+  });
+});
+
+it('引号和通配符在同一个词里：整条不认；引号里的不展开', () => {
+  put('sub/lina.txt');
+  for (const c of ['cat sub/"lin"*', "cat sub/'li'n*", 'cat "sub/lin"*', 'cat sub/*".txt"']) expect(expandGlobs(c, dir), c).toBeNull();
+  expect(expandGlobs('grep "a*" sub/lina.txt', dir)).toBe('grep "a*" sub/lina.txt');
+});
+
+it('- 开头的文件名：不带目录的通配符展开以后会变成选项', () => {
+  for (const f of ['d/-delete', 'd/a.txt', 'p/--pre=x.sh', 'p/a.txt']) put(f);
+  for (const d of ['d', 'p']) {
+    for (const c of ['cat *', 'rg x *', 'grep -n x *', 'find * -name y', 'wc -l ?*']) {
+      expect(strayOperand(c, join(dir, d), dir), `${d} ${c}`).toBe(true);
+      expect(strayOperand(`cd ${d} && ${c}`, dir, dir), `cd ${d} ${c}`).toBe(true);
+      expect(expandGlobs(c, join(dir, d)), `${d} ${c}`).toBeNull();
+    }
+    for (const c of ['cat ./*', 'cat *.txt', `cat ../${d}/a.txt`]) expect(strayOperand(c, join(dir, d), dir), c).toBe(false);
+  }
+});
+
+it('在那里匹配不匹配得到东西；换了目录、说不准的都算会', () => {
+  put('sub/a.txt');
+  expect(globsHit('cat *.md', dir)).toBe(false);
+  for (const c of ['cat sub/*', 'cd sub && cat *.md', 'cat "s"*', 'cat ../*']) expect(globsHit(c, dir), c).toBe(true);
+});
+
+it.skipIf(process.platform === 'win32')('写着项目里的路径、其实是指到外面的链接', () => {
+  for (const f of ['sub/a.txt', 'node_modules/a.txt', 'src/b.ts', '.venv/bin/x']) put(f);
+  for (const f of ['sub/notes', 'node_modules/dep', '.venv/bin/python']) symlinkSync('/etc/hosts', join(dir, f));
+  symlinkSync('/etc', join(dir, 'conf'));
+  symlinkSync(join(dir, 'src'), join(dir, 'inner'));
+  for (const c of ['cat sub/notes', 'cat sub/*', 'cat sub/no?es', 'cat sub/n[o]tes', 'cat sub/{a.txt,notes}', 'cat sub/"no"*', 'cat "sub/notes"', 'cat<sub/notes', 'cd sub && cat *', 'cd sub; cat notes', 'cat conf/hosts', 'ls conf', 'x --file=sub/notes', 'python3 x.py sub/notes']) expect(strayOperand(c, dir, dir), c).toBe(true);
+  for (const c of ['cat sub/a.txt', 'cat sub/*.txt', 'cat inner/b.ts', 'cat node_modules/dep', '.venv/bin/python -V', 'grep -rn x sub', 'echo notes', 'cat /etc/hosts', "awk '{print $1}' sub/a.txt", 'find sub -name "*"', "grep '[a-z]*' sub/a.txt", 'git status']) expect(strayOperand(c, dir, dir), c).toBe(false);
+});
+
+it.skipIf(process.platform === 'win32')('链接指到项目外的照样展开成那个名字，由调用方按真实路径核对', () => {
+  put('sub/a.txt');
+  symlinkSync('/etc/hosts', join(dir, 'sub/notes'));
+  expect(expandGlobs('cat sub/*', dir)).toBe('cat sub/a.txt sub/notes');
+});

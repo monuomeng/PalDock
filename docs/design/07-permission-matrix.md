@@ -64,18 +64,19 @@
 | **认不得的 git 操作**（不在只读和本地写名单里的子命令、`git config` 写入、强改或删引用、带进来的配置不在无害名单里、命令名或子命令是变量或替换；2026-12-23） | 问你 | 否 | 否 | `gitAskOf`（`ask:git:<类>`）；当前工作区里强改或删引用归上面那条拒绝 | 命令文本；脚本文件和 npm run 里面调的看不见 | 沙箱里能跑的不来问 | 不交协调助手，不按本任务内同范围记住 |
 | 读项目里的真实 `.env`（2026-12-31 Willem：直接读要他批） | 第一次拒绝，把变量名（不带值）告诉它；这一轮里再读，问你。`.env.example` 这类样例照常放行；程序自己拿 `--env-file` 当配置的不算读 | 否 | 否 | `guardsCredentials`（`deny:env_names`） | 命令文本、读文件工具 | 沙箱里读，不来问；挡不住 | 无 |
 | 读项目里别的凭据文件（*.pem、*.key、id_rsa、.npmrc 这些） | 问你（敏感） | 否 | 否 | `guardsCredentials`、`readRoute` | 同上 | 同上 | 无 |
-| 递归搜索会扫到凭据文件 | 第一次拒绝并告诉它怎么排除，原样再来问你 | 否 | 否 | `guardsCredentials`（`deny:credential_sweep`） | 命令文本 | 同上 | 无 |
+| 递归搜索会扫到凭据文件（按各工具真的读得到的范围：rg 默认跳过点开头和被忽略的，git grep 只看已跟踪的，Claude 的 Grep 工具跳过被忽略的；grep -r 和 PowerShell 都读） | 第一次拒绝并告诉它怎么排除，原样再来问你 | 否 | 否 | `guardsCredentials`（`deny:credential_sweep`） | 命令文本 | 同上 | 无 |
 | package.json 里的脚本正文（npm test、npm run build） | 每次现读正文，按正文归类：有发布、远程变更、认不得的 git、直接打出凭据的问你；只读的轮次里脚本和任务开始时不一样、展开不全的代批 | 按归出来的类 | 同那一类 | `lookAtScripts`（`ask:script_credentials`） | 看得到正文；正文里 `node x.mjs` 那个文件、make、mvn、gradle 里面做什么看不到 | 沙箱里跑，不来问 | 无 |
 | 太长、有换行，席位看不全 | 第一次拒绝并告诉它拆成几条，这一轮里再来问你（「我来批」时直接问你） | 拆开后按各条 | 审批人 | `askToSplit`（`deny:split_request`） | 能收到说明 | 协议里没有放说明的地方，直接问你 | 无 |
 | 只读角色装依赖 | 第一次拒绝并说明不归它装，再来问你 | 否 | 审批人 | `routeByGrant`（`deny:readonly_install`） | 同上 | 同上 | 无 |
 | 宿主判断时自己出错 | 拒绝并说明，不放行、不让执行器干等 | 否 | 否 | `deny:judge_failed` | 同 | 拒绝，没有说明 | 无 |
-| 看远端地址（git remote -v、get-url） | 宿主先跑一遍：地址里没有凭据就按只列名字放行，有凭据就拒绝，把去掉凭据的结果给它 | 否 | 否 | `remoteLook`（`deny:git_remote_redacted`） | 同 | 同 | 无 |
+| 看远端地址（git remote -v、get-url） | 宿主先在它会跑的目录里跑一遍（目录不确定时项目根也看）：地址里没有凭据就按只列名字放行，有凭据就拒绝，把去掉凭据的结果给它 | 否 | 否 | `remoteLook`（`deny:git_remote_redacted`） | 同 | 同 | 无 |
 | 读 git 凭据（.git/config、.git-credentials、git config） | 问你（敏感） | 否 | 否 | `SENSITIVE_GIT` | 同 | 同 | 无 |
 | 叫醒看长任务结果那一轮读自己的日志 | 自动放行 | — | 否 | `readsOnlyJobLogs`（`allow:read_job_log`） | 同 | 同 | 无 |
 | 答复轮（@ 某个助手、它没在干活） | 只读命令、跑测试放行；别的问你 | 否 | 否 | `replyReadsOnly`、`runsTestsIn`（`allow:reply_readonly`） | 同 | 同 | 无 |
 | 只读角色（调研、审阅）的 Claude 命令 | 只读白名单、跑测试放行；别的：认得的形状（内联脚本、自己目录里的脚本文件、文本工具，决定 83 / 84）代批一次（`grantOp run_commands`、不带指纹），其余问你 | 认得的形状是 | 审批人 | `readOnlyCheck`、`runsTestsIn`；`READONLY_ROLE_OTHER_COMMANDS` | 见左 | Codex 用只读沙箱，不来问 | 无；第二层排除项目外、删除、联网、装依赖、git、写、系统、间接执行、往外发消息、远程变更、太长、看不见的字符 |
 | 每一句都只读但有变量展开不出 | 按 read_outside（代批） | 是 | 审批人 | `grantOpFor` | 同 | 同 | 无 |
-| 协调助手自己那一轮（对话） | 确定只读的命令放行（`allow:coordinator_readonly`），改文件问你，别的按只读角色走表一 | 跑测试、认得的形状、读项目外这些是 | 审批人；单人模式按单人设置 | `coordinatorReadsProject`、`routeByGrant` | 同 | 同 | 开着：跑测试拒绝（`deny:coordinator_test`），Claude 不给 PowerShell、Codex 不起子代理 |
+| 协调助手自己那一轮（对话） | 确定只读的命令放行（`allow:coordinator_readonly`），改文件问你，别的按只读角色走表一 | 跑测试、认得的形状、读项目外这些是；不是你本人说话开的那一轮只有认得的查看和跑测试是，别的直接问你 | 审批人；单人模式按单人设置 | `coordinatorReadsProject`、`routeByGrant` | 同 | 同 | 开着：跑测试拒绝（`deny:coordinator_test`），Claude 不给 PowerShell、Codex 不起子代理 |
+| 对话里只读的助手要跑测试、构建，项目目录里正有助手在改文件 | 拒绝并说明，等它交付再跑 | 否 | 工作区方式 | `othersEditing`（`deny:tests_while_editing`） | 同 | 问你，没有这条说明 | 无 |
 | 单人模式的那个助手 | 按单人设置的隔离和审批严格度（`runPolicy`；库里的 high_only 按 worktree_auto 算），默认和开发一样放行工作目录内的命令。不是用户本人在桌面或单聊里说的话开的那一轮（群里、外部客户端；外部客户端说过话之后、他再说话之前的任务事件）从只读起步：看和跑测试照常，改文件、会写的命令、联网、读项目外一律问你，卡片写明来源 | 按授权；从只读起步的那一轮否 | 单人设置 | `runPolicy`、`openedByOther` | 同开发 | 同开发 | 无 |
 
 **席位等待期间**：请求里提到的每个文件（脚本、数据）和运行目录的 package.json、.npmrc 变了，席位的允许就不算数，交回你；脚本再引用的别的文件看不到。「本任务内同范围」绑定命令、脚本内容、包配置、授权版本，12 小时过期。

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync, type Stats } from 'node:fs';
+import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { cdTarget, commandWords, gitAskOf, remoteChangeOf, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
@@ -35,13 +35,13 @@ export function statOf(path: string): Stats | undefined {
 }
 
 /** 从 dir 往上到 own，最近的一份 package.json（npm 也是这样找）。 */
-function packageOf(dir: string, own: string): { path: string; scripts: Record<string, string> } | null {
+function packageOf(dir: string, own: string): { path: string; scripts: Record<string, string>; name?: string } | null {
   for (let at = dir; isInsideReal(own, at); at = dirname(at)) {
     const path = join(at, 'package.json');
     if (statOf(path)?.isFile()) {
       try {
-        const scripts = (JSON.parse(readFileSync(path, 'utf8')) as { scripts?: unknown }).scripts ?? {};
-        return typeof scripts === 'object' && scripts !== null ? { path, scripts: scripts as Record<string, string> } : null;
+        const { scripts = {}, name } = JSON.parse(readFileSync(path, 'utf8')) as { scripts?: unknown; name?: unknown };
+        return typeof scripts === 'object' && scripts !== null ? { path, scripts: scripts as Record<string, string>, ...(typeof name === 'string' ? { name } : {}) } : null;
       } catch {
         return null;
       }
@@ -49,6 +49,41 @@ function packageOf(dir: string, own: string): { path: string; scripts: Record<st
     if (dirname(at) === at) break;
   }
   return null;
+}
+
+/** 换目录的命令，认不认得出去了哪里另说。 */
+export const CD_WORD = /^(?:cd|chdir|pushd|popd|sl|Set-Location)(?![\w-])/i;
+
+/** 项目里每一份 package.json（不进 node_modules 和点开头的目录）；太多的只看前面这些。 */
+const MAX_DIRS = 5_000;
+function packagesIn(own: string): NonNullable<ReturnType<typeof packageOf>>[] {
+  const out: NonNullable<ReturnType<typeof packageOf>>[] = [];
+  const queue = [own];
+  for (let i = 0; i < queue.length && i < MAX_DIRS; i++) {
+    const dir = queue[i]!;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    if (entries.some((e) => e.name === 'package.json')) {
+      const found = packageOf(dir, own);
+      if (found) out.push(found);
+    }
+    for (const e of entries) if (e.isDirectory() && e.name !== 'node_modules' && !e.name.startsWith('.')) queue.push(join(dir, e.name));
+  }
+  return out;
+}
+
+/** 换包的写法里写明的那一个包（目录或名字）；一个以上、所有工作区、递归的返回 undefined。 */
+function packageNamed(words: readonly string[]): string | undefined {
+  if (words.some((w) => /^(?:--workspaces|-r|--recursive|workspaces)$/.test(w))) return undefined;
+  const named = words.flatMap((w, i) => {
+    const m = /^(?:--prefix|-C|--dir|--cwd|-w|--workspace|--filter|-F)(?:=(.*))?$/.exec(w);
+    return m ? [m[1] ?? words[i + 1] ?? ''] : i === 0 && w === 'workspace' ? [words[1] ?? ''] : [];
+  });
+  return named.length === 1 && named[0] ? named[0] : undefined;
 }
 
 /** 按真实路径解析（跟随链接，.. 是真实上级）；还不存在的按最近存在的上级算。 */
@@ -60,27 +95,66 @@ export const realPath = (base: string, path: string): string | null => {
   }
 };
 
-/** 命令里跑了哪些脚本；一个都没有返回 null。 */
-export function lookAtScripts(command: string, own: string, cwd: string | undefined, shell: CommandContext['shell'], hint: string = own): ScriptLook | null {
+/**
+ * 命令里跑了哪些脚本；一个都没有返回 null。hint 是记下的目录，lost 是它不能当真（有过认不出的 cd）。
+ * 换了包（--prefix、-C、--filter、-w、yarn workspace）或目录不能当真时，项目里每一份有同名脚本的 package.json 都看，按最严的一份判。
+ */
+export function lookAtScripts(command: string, own: string, cwd: string | undefined, shell: CommandContext['shell'], hint: string = own, lost = false): ScriptLook | null {
   let dir = cwd ?? hint;
   let known = cwd !== undefined;
   const bodies: ScriptBody[] = [];
   const verdicts: ScriptsVerdict[] = [];
   const prints: ScriptLook['prints'] = [];
   let unclear: string | undefined;
+  const run = (found: { path: string; scripts: Record<string, string> }, name: string) => {
+    const at = dirname(found.path);
+    const full = scriptBodies(name, found.scripts);
+    if (full) verdicts.push(scriptsVerdict(full, { worktree: own, cwd: at, isInside: isInsideReal, realPath, shell }));
+    else unclear = '脚本里有展开不了的写法';
+    const read = full ?? [`pre${name}`, name, `post${name}`].flatMap((key) => (typeof found.scripts[key] === 'string' ? [{ name: key, body: found.scripts[key] }] : []));
+    bodies.push(...read);
+    for (const { body } of read) for (const s of segments(body) ?? []) if (PRINTS.test(s.text)) prints.push({ text: s.text, dir: at });
+  };
+  let packages: ReturnType<typeof packagesIn> | undefined;
+  /** 项目里每一份有这个脚本的；正文一样的只看一份。 */
+  const runEverywhere = (names: string[], which?: string) => {
+    const seen = new Set<string>();
+    const all = (packages ??= packagesIn(own));
+    // 写明了一个包（目录或名字）、找得到的只看那一份
+    const named = which === undefined ? [] : all.filter((p) => p.name === which || (!lost && isInsideReal(dirname(p.path), resolve(dir, which)) && isInsideReal(resolve(dir, which), dirname(p.path))));
+    for (const found of named.length > 0 ? named : all) for (const name of names) {
+      const key = JSON.stringify([name, scriptBodies(name, found.scripts) ?? found.scripts[name]]);
+      if (!Object.hasOwn(found.scripts, name) || seen.has(key)) continue;
+      seen.add(key);
+      run(found, name);
+    }
+  };
+  if (cwd !== undefined) lost = false;
   // 分不出段的（引号外换行、单个 &）按行、按 & 拆开看，只求多看不求准
   const texts = segments(command)?.map((s) => s.text) ?? command.split(/[\r\n;|&]+/).map((t) => t.trim());
   for (const text of texts) {
     const cd = cdTarget(text);
     if (cd !== null) {
-      known ||= isAbsolute(cd);
+      if (isAbsolute(cd)) [known, lost] = [true, false];
       dir = resolve(dir, cd);
+      continue;
+    }
+    if (CD_WORD.test(text)) {
+      lost = true;
       continue;
     }
     const call = scriptCallOf(text);
     if (call === null) continue;
     if (call === 'unknown') {
       unclear = '看不出跑的是哪个包的脚本';
+      // 脚本名混在选项和它们的值里认不准：每个词都当脚本名找一遍
+      const words = text.split(/\s+/).slice(1).map((w) => w.replace(/["']/g, ''));
+      runEverywhere([...new Set(words)], packageNamed(words));
+      continue;
+    }
+    if (lost) {
+      runEverywhere([call.name]);
+      if (!(packages ?? []).some((p) => Object.hasOwn(p.scripts, call.name)) && !call.bare) unclear = '不知道在哪个目录跑，项目里没有这个脚本';
       continue;
     }
     const found = packageOf(dir, own);
@@ -90,13 +164,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       if (!known) unclear = '不知道在哪个目录跑，项目根目录的 package.json 里没有这个脚本';
       continue;
     }
-    const at = dirname(found.path);
-    const full = scriptBodies(call.name, found.scripts);
-    if (full) verdicts.push(scriptsVerdict(full, { worktree: own, cwd: at, isInside: isInsideReal, realPath, shell }));
-    else unclear = '脚本里有展开不了的写法';
-    const read = full ?? [`pre${call.name}`, call.name, `post${call.name}`].flatMap((name) => (typeof found.scripts[name] === 'string' ? [{ name, body: found.scripts[name] }] : []));
-    bodies.push(...read);
-    for (const { body } of read) for (const s of segments(body) ?? []) if (PRINTS.test(s.text)) prints.push({ text: s.text, dir: at });
+    run(found, call.name);
   }
   if (bodies.length === 0 && unclear === undefined) return null;
   const pick = <T>(find: (body: string) => T | null): T | null => bodies.reduce<T | null>((hit, { body }) => hit ?? find(body), null);

@@ -1,25 +1,35 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
+import { cdTarget, segments } from '@paldock/domain';
+import { isInsideReal } from '@paldock/platform';
 
 /** 一条命令里的通配符最多展开成这么多个文件，再多就不由宿主判。 */
 const MAX_MATCHES = 200;
 const GLOB = /[*?]/;
+const QUOTED = /"[^"]*"|'[^']*'/g;
+const WORD = /(?:"[^"]*"|'[^']*'|[^\s,;|&'"])+/g;
+/** 文件名里只许这些字：别的（# ; & | $ 引号、换行……）放回命令以后会被读成别的结构；开头的 - 会变成选项，~ 会变成主目录。 */
+const SAFE_NAME = /^(?![-~])[\p{L}\p{N}_.@%+=:/-]+$/u;
 
 /**
  * 把命令里引号外面的通配符换成现在真的匹配到的文件，之后每个文件照普通路径判（2026-12-31 基线第 1、7 格 cat packages/report/src/*）。
- * 以点开头的也算进去：bash 不匹配、PowerShell 会匹配，按多的看。没有匹配、太多、匹配到的名字以 - 开头（会变成选项）、
- * 带 ** 或 .. 的返回 null。没有通配符时原样返回。
+ * 以点开头的也算进去：bash 不匹配、PowerShell 会匹配，按多的看。没有匹配、太多、带 ** 或 .. 的返回 null；
+ * 匹配到的名字放回命令里以后要还是一个普通的词，有一个不合（SAFE_NAME）就整条返回 null。没有通配符时原样返回。
  */
 export function expandGlobs(command: string, cwd: string): string | null {
   if (!GLOB.test(command)) return command;
   let total = 0;
   let failed = false;
-  // 引号里的一段原样跳过；引号紧挨着通配符的（"a"*）留在原地，后面的字符检查会拦
-  const out = command.replace(/"[^"]*"|'[^']*'|[^\s,;|&'"]+/g, (word) => {
-    if (failed || /^['"]/.test(word) || !GLOB.test(word)) return word;
+  const out = command.replace(WORD, (word) => {
+    if (failed || !GLOB.test(word.replace(QUOTED, ''))) return word;
+    // 引号和通配符在同一个词里（"a"*、sub/'li'n*）：不拼，整条不认
+    if (/['"]/.test(word)) {
+      failed = true;
+      return word;
+    }
     const found = matches(word, cwd);
     total += found?.length ?? 0;
-    if (!found?.length || total > MAX_MATCHES) {
+    if (!found?.length || total > MAX_MATCHES || !found.every((path) => SAFE_NAME.test(path))) {
       failed = true;
       return word;
     }
@@ -28,7 +38,45 @@ export function expandGlobs(command: string, cwd: string): string | null {
   return failed ? null : out;
 }
 
-function matches(pattern: string, cwd: string): string[] | null {
+/** 命令里的通配符在 dir 里会不会匹配到东西；命令里还换目录的、说不准的都算会。 */
+export function globsHit(command: string, dir: string): boolean {
+  if (!GLOB.test(command)) return false;
+  if (/(?<![\w-])(?:cd|chdir|pushd|popd|sl|Set-Location)(?![\w-])/i.test(command)) return true;
+  const words = (command.match(WORD) ?? []).filter((w) => GLOB.test(w.replace(QUOTED, '')));
+  return words.some((w) => /['"]/.test(w) || matches(w, dir)?.length !== 0);
+}
+
+/** 依赖和虚拟环境的目录里到处是指到外面的链接（工作树共用的 node_modules、.venv/bin/python），看它们不算读项目外。 */
+const LINKED_ON_PURPOSE = /(?:^|[\\/])(?:node_modules|\.?venv)(?:[\\/]|$)/;
+
+/**
+ * 命令里有没有写着在 own 里、其实是链接（或经过链接目录）指到 own 外面的路径；通配符按现在匹配到的看，方括号、花括号按 * 算。
+ * 匹配到 - 开头的文件名也算：Shell 展开以后会变成选项（rg --pre=x.sh、find -delete）。
+ * 从 dir 起跟着写明的 cd 走。命令文本里看不出这些，按词看项目外的规则也认不出。
+ */
+export function strayOperand(command: string, dir: string, own: string): boolean {
+  let at = dir;
+  return (segments(command) ?? [{ text: command }]).some(({ text }) => {
+    const leaves = (path: string) => {
+      const full = resolve(at, path);
+      return !/^\.\.(?:[\\/]|$)|^[A-Za-z]:/.test(relative(own, full)) && !LINKED_ON_PURPOSE.test(relative(own, full)) && existsSync(full) && !isInsideReal(own, full);
+    };
+    const words = (text.match(/(?:"[^"]*"|'[^']*'|[^\s<>()"'])+/g) ?? []).filter((w) => w.length < 1000);
+    const out = words.flatMap((w) => [w, ...(w.includes('=') ? [w.slice(w.indexOf('=') + 1)] : [])]).some((w) => {
+      // 只有引号外面的才是通配符；同一个词里引号中的那几个字按任意一个字算
+      const bare = /[*?[{]/.test(w.replace(QUOTED, ''));
+      const plain = (text: string) => text.replace(/["']/g, '');
+      if (!bare) return leaves(plain(w));
+      const pattern = plain(w.replace(QUOTED, (q) => q.replace(/[*?[\]{}]/g, '?')).replace(/\[[^\]]*\]|\{[^}]*\}|\*\*/g, '*'));
+      return (matches(pattern, at, 5000) ?? []).some((name) => name.startsWith('-') || leaves(name));
+    });
+    const to = cdTarget(text);
+    if (to !== null) at = resolve(at, to);
+    return out;
+  });
+}
+
+function matches(pattern: string, cwd: string, max = MAX_MATCHES): string[] | null {
   if (/\*\*|(?:^|[\\/])\.\.(?:[\\/]|$)|^-/.test(pattern)) return null;
   const parts = pattern.split(/[\\/]/);
   let found = [''];
@@ -40,7 +88,7 @@ function matches(pattern: string, cwd: string): string[] | null {
         if (part === '' || existsSync(resolve(cwd, at(part)))) next.push(at(part));
         continue;
       }
-      const shape = new RegExp(`^${part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, process.platform === 'win32' ? 'i' : '');
+      const shape = new RegExp(`^${part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, process.platform === 'win32' ? 'is' : 's');
       let names: string[];
       try {
         names = readdirSync(resolve(cwd, base === '' && i > 0 ? '/' : base || '.'));
@@ -48,9 +96,9 @@ function matches(pattern: string, cwd: string): string[] | null {
         continue;
       }
       next.push(...names.filter((name) => shape.test(name)).map(at));
-      if (next.length > MAX_MATCHES) return null;
+      if (next.length > max) return null;
     }
     found = next;
   }
-  return found.some((path) => path.startsWith('-') || /[\s,]/.test(path)) ? null : found;
+  return found;
 }

@@ -41,7 +41,7 @@ const TABLE: Record<GrantOp, { writer: GrantTier; readonly: GrantTier; me: Grant
 /** 表二的审计代码（宿主另外判的规则）。 */
 const HOST_CODES = [
   'deny:cancelled', 'deny:kickoff', 'deny:personal_readonly', 'deny:protected_path', 'deny:git_write', 'deny:readonly', 'ask:remote_change',
-  'allow:read_job_log', 'allow:reply_readonly', 'allow:coordinator_readonly', 'deny:coordinator_test', 'allow:grant:inventory_worktrees',
+  'allow:read_job_log', 'allow:reply_readonly', 'allow:coordinator_readonly', 'deny:coordinator_test', 'deny:tests_while_editing', 'allow:grant:inventory_worktrees',
   'allow:delegate_readonly', 'deny:delegate_seat', 'allow:look', 'deny:env_names', 'deny:credential_sweep', 'deny:git_remote_redacted', 'ask:script_credentials', 'deny:split_request', 'deny:readonly_install', 'deny:judge_failed',
 ];
 

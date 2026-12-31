@@ -101,7 +101,10 @@ describe('真实基线转给用户的 7 条，加等价写法', () => {
     const readonlyProject = [...own, ...table.filter((r) => r.轮次 === '单人（别人的话开始的）')];
     expect(readonlyProject.filter((r) => r.结果.startsWith('交协调助手'))).toEqual([]);
     expect(own.filter((r) => r.结果.startsWith('问你')).length).toBe(16);
-    expect(table.filter((r) => !readonlyProject.includes(r) && r.结果.startsWith('问你') && !readonlyInstall(r)).map((r) => `${r.轮次} ${r.格}${r.原文 ? '（原文）' : ''} ${r.命令.slice(0, 90)} ⟶ ${r.结果}`)).toEqual([]);
+    // 别人的话开的那一轮，席位只判认得的查看和跑测试，内联脚本、脚本文件、循环直接问用户，也另外数
+    const outside = table.filter((r) => r.轮次 === '协调助手（别人的话开始的）' && r.结果.startsWith('问你') && !readonlyInstall(r));
+    expect(outside.length).toBe(13);
+    expect(table.filter((r) => !outside.includes(r) && !readonlyProject.includes(r) && r.结果.startsWith('问你') && !readonlyInstall(r)).map((r) => `${r.轮次} ${r.格}${r.原文 ? '（原文）' : ''} ${r.命令.slice(0, 90)} ⟶ ${r.结果}`)).toEqual([]);
   });
 });
 afterAll(() => {

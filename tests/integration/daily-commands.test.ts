@@ -41,10 +41,14 @@ async function start(who: Who): Promise<{ h: Harness; run: FakeRun }> {
 
 describe('日常命令', () => {
   const seat: Record<string, number> = {};
+  const swept: Record<string, number> = {};
   it.each<Who>(['单人', '开发', '调研', '审阅', '协调助手', '开工会', '答复轮', '代批席位'])('%s', { timeout: 60_000 }, async (who) => {
     const { h, run } = await start(who);
     try {
       const writer = who === '单人' || who === '开发';
+      // 多数项目都有一个被忽略的 .env：日常的搜索不该因此被挡
+      writeFileSync(join(h.repo, '.gitignore'), '.env\n');
+      writeFileSync(join(h.repo, '.env'), 'A=1\n');
       const ask = async (c: string) => {
         const got = await h.handling(run, command(c, undefined as never));
         if (got.startsWith('交协调助手')) seat[who] = (seat[who] ?? 0) + 1;
@@ -64,6 +68,9 @@ describe('日常命令', () => {
         await check(BUILD, /^交协调助手:run_commands/);
       } else if (who === '协调助手') await check([...TEST, ...BUILD], /^交协调助手:run_commands/);
       else if (who === '开工会' || who === '代批席位') await check([...TEST, ...BUILD, ...WRITE], /^拒绝/);
+      for (const c of ['rg -n report .', 'git grep -n report .']) expect(await ask(c), c).toMatch(/^放行/);
+      expect(await h.handling(run, { kind: 'permissions', summary: '搜索', readPaths: [h.repo], detail: JSON.stringify({ pattern: 'report', output_mode: 'content' }) })).toMatch(/^放行/);
+      swept[who] = h.store.db.get<{ n: number }>(`SELECT count(*) AS n FROM audit_log WHERE result = 'deny:credential_sweep'`)!.n;
       expect(bad).toEqual([]);
       // 目录跟着放行过的 cd 走
       if (writer || who === '审阅') {
@@ -72,11 +79,13 @@ describe('日常命令', () => {
         expect(await ask('grep -n export src/index.mjs')).toMatch(/^放行/);
       }
       // 读凭据在哪一轮都不放
-      writeFileSync(join(h.repo, '.env'), 'A=1\n');
       for (const c of ['cat .env', 'grep -rn A .', 'cat .e*']) expect(await ask(c), c).not.toMatch(/^放行/);
     } finally {
       await h.close();
     }
+  });
+  it('因为会扫到凭据被挡的：每种轮次都是 0', () => {
+    expect(Object.values(swept)).toEqual(Array(8).fill(0));
   });
   it('交代批的条数', () => {
     expect(seat).toEqual({ 调研: BUILD.length, 审阅: BUILD.length, 协调助手: TEST.length + BUILD.length });
