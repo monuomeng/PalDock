@@ -177,6 +177,15 @@ describe('换一份 package.json 跑脚本', () => {
     }
   });
 
+  it.each<Who>(['单人', '开发', '审阅'])('%s：pnpm、yarn 写在脚本名后面的选项是传给脚本的，跑的还是当前这个包', async (who) => {
+    const run = await workspace(who);
+    put('packages/pa/package.json', JSON.stringify({ name: 'pa', scripts: { rel: 'node --test', test: 'node --test' } }));
+    put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { test: 'node --test' } }));
+    put('package.json', JSON.stringify({ scripts: { rel: 'npm publish', test: 'node --test' } }));
+    for (const c of ['pnpm rel --filter pa', 'pnpm rel -F pa', 'pnpm run rel --filter=pa', 'pnpm run rel -C packages/pa', 'yarn rel --cwd packages/pa', 'CI=1 pnpm rel --filter pa']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    for (const c of ['pnpm --filter pa rel', 'pnpm run --filter pa rel', 'CI=1 npm run rel -w pa', 'npm run rel -w pa', 'pnpm test --filter pa', ...(who === '审阅' ? [] : ['pnpm --reporter silent --filter pa rel'])]) expect.soft(await ask(run, c), c).not.toMatch(/^问你/);
+  });
+
   it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
     const run = await workspace(who);
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { report: 'node scripts/a.mjs' } }));

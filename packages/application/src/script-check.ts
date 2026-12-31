@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { cdTarget, commandWords, gitAskOf, listsDependencies, packageSwitch, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
+import { cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 
 /**
@@ -129,8 +129,12 @@ function packageDir(all: ReturnType<typeof packagesIn>, own: string, name: strin
   return found.length === 1 ? found[0] : undefined;
 }
 
-/** 换包的写法里写明的那一个包（目录或名字）；一个以上、所有工作区、递归的返回 undefined。 */
-function packageNamed(words: readonly string[]): string | undefined {
+/** 换包的写法里写明的那一个包（目录或名字）；一个以上、所有工作区、递归的，和 pnpm、yarn 写在脚本名后面的（归脚本）返回 undefined。 */
+function packageNamed(text: string): string | undefined {
+  const command = withoutPrefix(text);
+  const all = wordsIn(command);
+  // npm 自己的选项写在哪都算数；yarn workspace 名字 … 另有写法
+  const words = /^npm/i.test(command) || all[0] === 'workspace' ? all : all.slice(0, ownWords(all));
   if (words.some((w) => /^(?:--workspaces|-r|--recursive|workspaces)$/.test(w))) return undefined;
   const named = words.flatMap((w, i) => {
     const m = /^(?:--prefix|-C|--dir|--cwd|-w|--workspace|--filter|-F)(?:=(.*))?$/.exec(w);
@@ -208,7 +212,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       if (call === null || (call === 'unknown' && listsDependencies(text))) continue;
       if (call === 'unknown') {
         const words = wordsIn(text);
-        runEverywhere(words, packageNamed(words), at);
+        runEverywhere(words, packageNamed(text), at);
         continue;
       }
       const found = packageOf(at, own);
@@ -236,7 +240,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       unclear = '看不出跑的是哪个包的脚本';
       // 脚本名混在选项和它们的值里认不准：每个词都当脚本名找一遍
       const words = wordsIn(text);
-      runEverywhere(words, packageNamed(words));
+      runEverywhere(words, packageNamed(text));
       continue;
     }
     if (lost) {
