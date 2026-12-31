@@ -399,6 +399,8 @@ describe('上次的执行器没退干净', () => {
       await until(() => runtime.started.length > 0, '续做');
       await settle();
       expect({ round, started: started(), continues: continues() }).toEqual({ round, started: [ids.a], continues: [store().runs.runDetails(ids.a, { messages: false }).at(-2)!.run.id] });
+      // 新开的会话起来以后才报编号；报之前被杀，下次没有可接的
+      await until(() => store().runs.latestRun(ids.a)!.nativeThreadId !== null, '报了是哪一段会话');
       // 盘上这时的样子就是被强杀后留下的；锁由下一个进程接过去
       const killed = join(root, `killed-${round}`);
       cpSync(dataRoot, killed, { recursive: true, preserveTimestamps: true, filter: (from) => !/(paldock\.(lock|db-shm)|\.sock)$/.test(from) });
