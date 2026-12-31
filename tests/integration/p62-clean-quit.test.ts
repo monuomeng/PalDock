@@ -3,7 +3,7 @@
  * 崩溃后重启照旧自己续。模拟执行器，不花额度。
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CommandArgsOf, CommandName, CommandResultOf, EphemeralEvent, RunStartRequest, RuntimeAdapter, RuntimeEvent } from '@paldock/contracts';
@@ -15,6 +15,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { expectSendableEvents } from './sendable-events.js';
 import { userRound } from './user-round.js';
 
+/** 起来以后报不报是哪一段会话。 */
+let reports = true;
 class FakeRuntime implements RuntimeAdapter {
   readonly name = 'claude';
   readonly runs: { request: RunStartRequest; end(event: RuntimeEvent): void }[] = [];
@@ -23,7 +25,7 @@ class FakeRuntime implements RuntimeAdapter {
   }
   async start(request: RunStartRequest, onEvent: (event: RuntimeEvent) => void) {
     this.runs.push({ request, end: onEvent });
-    setImmediate(() => onEvent({ type: 'thread', threadId: request.resumeThreadId ?? `thr_${request.runId}` }));
+    setImmediate(() => reports && onEvent({ type: 'thread', threadId: request.resumeThreadId ?? `thr_${request.runId}` }));
     return { cancel: async () => onEvent({ type: 'interrupted' }), respondApproval: () => {}, dispose: async () => {} };
   }
   async checkTurn() {
@@ -137,7 +139,7 @@ async function crash(): Promise<void> {
   store().db.run(`VACUUM INTO '${copy}'`);
   await quit();
   for (const tail of ['-wal', '-shm']) rmSync(join(dataRoot, `paldock.db${tail}`), { force: true });
-  copyFileSync(copy, join(dataRoot, 'paldock.db'));
+  renameSync(copy, join(dataRoot, 'paldock.db'));
 }
 /** 收拾完了：恢复程序最后一件事做完。 */
 const recovered = () => until(() => (service as unknown as { recovering: boolean }).recovering !== true, '启动收拾完');
@@ -179,8 +181,10 @@ async function seed(): Promise<void> {
   for (const { request, end } of runtime.runs) if (store().runs.getRun(request.runId)!.sessionId === ids.session) end({ type: 'completed', finalMessage: '知道了' });
   await until(() => !talking(), '协调助手说完');
 }
-/** 做到一半的和在审的都自己起来了（协调助手看一眼的那一轮不算）。 */
-const bothBack = () => until(() => started().filter((x) => x !== '协调助手').join() === '审阅,干活:续', '两样都自己起来');
+/** 起来的每一轮都知道是哪一段会话了。新开的要等它起来以后报；报之前就断了，下次没有可接的，只能重新开始。 */
+const known = () => runtime.runs.every(({ request }) => store().runs.getRun(request.runId)!.nativeThreadId !== null);
+/** 做到一半的和在审的都自己起来了（协调助手看一眼的那一轮不算），这时退出或崩溃，下次才有得接。 */
+const bothBack = () => until(() => started().filter((x) => x !== '协调助手').join() === '审阅,干活:续' && known(), '两样都自己起来');
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), 'paldock-quit-'));
@@ -194,6 +198,7 @@ beforeEach(async () => {
   git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
   logs = [];
   nearby = [];
+  reports = true;
   await seed();
 });
 afterEach(async () => {
@@ -385,6 +390,33 @@ describe('正常退出再打开', () => {
     await bothBack();
     await until(() => runtime.runs.some((r) => r.request.prompt.includes('导出要带表头吗')), '没回完的话自己接着回');
     expect(told()).toEqual([]);
+  });
+
+  it('刚起来、还没报是哪一段会话就崩溃：没有可接的，重新开始，要做什么照整份交给它，只起一个', async () => {
+    await crash();
+    await edit((s) => s.db.run(`UPDATE runs SET native_thread_id = NULL WHERE id = ?`, s.runs.latestRun(ids.work)!.id));
+    await start();
+    await until(() => started().filter((x) => x !== '协调助手').join() === '审阅,干活:新', '重新开始');
+    await recovered();
+    await settle();
+    expect(started().filter((x) => x.startsWith('干活'))).toEqual(['干活:新']);
+    expect(runtime.runs.find((r) => store().runs.getRun(r.request.runId)!.subtaskId === ids.work)!.request.prompt).toContain('做写登录页');
+  });
+
+  it('接着做的刚起来、还没报就又崩溃：接的那一段早就记着，照样接着它', async () => {
+    const thread = store().runs.latestRun(ids.work)!.nativeThreadId;
+    const again = () => runtime.runs.find((r) => store().runs.getRun(r.request.runId)!.subtaskId === ids.work)!.request;
+    await crash();
+    reports = false;
+    await start();
+    await until(() => started().includes('干活:续'), '接着做的起来了');
+    expect(again().resumeThreadId).toBe(thread);
+    await recovered();
+    await crash();
+    reports = true;
+    await start();
+    await bothBack();
+    expect(again().resumeThreadId).toBe(thread);
   });
 
   it('崩溃后重启，旁边正好有个来路不明的进程：先都不接着；它一退，不用他点就都接着', async () => {
