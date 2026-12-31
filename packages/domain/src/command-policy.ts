@@ -1,6 +1,6 @@
 import type { OperationKind } from './approval-policy.js';
 import { commandReadings, gitCallsOf, gitVerbIsVariable, gitVerbUnknown, typographicReadings, hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
-import type { ShapeStep } from './delegable-shape.js';
+import { cdAlwaysRuns, cdTarget, segments, type ShapeStep } from './delegable-shape.js';
 import { remoteChangeOf } from './remote-change.js';
 import { oneSegmentPaths } from './root-paths.js';
 import { maskFilterPatterns } from './filter-patterns.js';
@@ -16,6 +16,11 @@ export interface CommandContext {
   /** 执行器报的工作目录；没有时按 worktree 处理。 */
   cwd?: string | undefined;
   isInside(root: string, path: string): boolean;
+  /**
+   * 从 base 起按真实路径（跟随链接，.. 是真实上级）解析 path；解析不了返回 null。
+   * 传了它，留在 worktree 里的 .. 才不算碰外面；不传时一出现 .. 就算。
+   */
+  realPath?(base: string, path: string): string | null;
 }
 
 /** git 子命令：`git` 和子命令之间允许带 `-C 目录` 之类的全局参数；可能误伤 commit 信息里的字样，误伤只会多一次审批。 */
@@ -63,8 +68,8 @@ const ABSOLUTE_PATHS = new RegExp(
   `(?<![A-Za-z0-9])[A-Za-z]:[\\\\/][^${STOP}]*|(?<=^|[\\s'"\`=])\\\\\\\\[^${STOP}]+|(?<=^|[\\s'"\`=])/[^${STOP}/]+/[^${STOP}]*`,
   'g',
 );
-/** 用 .. 跳出当前目录。 */
-const PARENT_ESCAPE = /(?:^|[\s'"`=\\/])\.\.(?:[\\/]|$|[\s'"`])/;
+/** 用 .. 跳出当前目录；C:..\x 是那个盘当前目录的上级，也算。 */
+const PARENT_ESCAPE = /(?:^|[\s'"`=\\/]|(?<![A-Za-z0-9])[A-Za-z]:)\.\.(?:[\\/]|$|[\s'"`])/;
 /**
  * 明确指向项目外位置的变量名（2026-12-10 监督线程定）：$名字、${名字} 两种写法都认，不分大小写。
  * 不把任意 $变量 都算外面（for f in …; do cat "$f" 这类会满屏卡片）。
@@ -109,8 +114,43 @@ function pathReason(text: string, ctx: CommandContext): OutsideReason | null {
  */
 const TO_DEV_NULL = /(?<![^\s;&|(])(?:2>>|2>|1>|&>|>>|>|0<|<)\s*\/dev\/null(?=$|[\s;&|)])/g;
 
+/** 前后是空白、= 或重定向符号的一个普通词（可以整个带引号），里面有 .. 这一段。 */
+const PARENT_WORD = /(?<=^|[\s=<>])(["']?)((?:[A-Za-z]:(?=[\\/]))?(?:[\w.@+-]*[\\/])*\.\.(?:[\\/][\w.@+-]*)*)\1(?=\s|$)/g;
+/** 会换目录、又不是 cd 写明目录的写法。 */
+const MOVES = /\b(?:cd|chdir|pushd|popd|Set-Location|Push-Location|Pop-Location|sl)\b/i;
+
+/**
+ * 留在 worktree 里的 .. 换成普通词（cd packages/a && cat ../../README.md，2026-12-31 监督线程同意一起修）：
+ * 跟着 cd 逐段走，每个带 .. 的词按当时的目录解析真实路径，都在 worktree 里才换。
+ * 命令里有变量、替换、子 shell，目录跟踪不了，或带 .. 的不是普通词，都原样返回，照旧算外面。
+ */
+function withoutInnerParents(command: string, ctx: CommandContext): string {
+  if (!ctx.realPath || !command.includes('..') || /[$`%(){}*?[\]]/.test(command)) return command;
+  const parts = segments(command);
+  if (!parts) return command;
+  let dir = ctx.cwd ?? ctx.worktree;
+  const inside = (path: string) => {
+    const real = ctx.realPath!(dir, path.replaceAll('\\', '/'));
+    return real !== null && ctx.isInside(ctx.worktree, real) ? real : null;
+  };
+  const out: string[] = [];
+  for (const [i, part] of parts.entries()) {
+    const target = cdTarget(part.text);
+    if (target === null && MOVES.test(part.text)) return command;
+    if (target !== null) {
+      const next = cdAlwaysRuns(parts, i) ? inside(target) : null;
+      if (next === null) return command;
+      dir = next;
+    }
+    const text = target !== null && target.includes('..') ? 'cd .' : part.text.replace(PARENT_WORD, (word, _quote, path: string) => (inside(path) ? 'x' : word));
+    if (PARENT_ESCAPE.test(text)) return command;
+    out.push(part.op, text);
+  }
+  return out.join(' ');
+}
+
 function touchesOutside(command: string, ctx: CommandContext, devNullInside = true): OutsideReason | null {
-  const located = maskFilterPatterns(command);
+  const located = withoutInnerParents(maskFilterPatterns(command), ctx);
   const args = (devNullInside ? located.replace(TO_DEV_NULL, ' ') : located).replace(LEADING_PROGRAM, '');
   const first = pathReason(args, ctx);
   if (first) return first;
@@ -242,7 +282,7 @@ export function isTestCommand(command: string): boolean {
 }
 
 /** 测试入口加普通词参数（12-04 的白名单本体）。 */
-function isTestEntry(command: string): boolean {
+export function isTestEntry(command: string): boolean {
   const text = command.trim();
   const entry = TEST_ENTRY.exec(text);
   if (!entry) return false;

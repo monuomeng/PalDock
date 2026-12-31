@@ -30,14 +30,20 @@ const SCRIPT = new RegExp(String.raw`^(?:node|python|python3|py)[ \t]+((?![-/~])
 const TAIL = /[ \t]+2>&1[ \t]*$/;
 
 /** 按引号外面的 ; && || | 分段（piped：这一段接在单个 | 后面）；单个 &（放到后台，>& 里的不算）、引号外的换行或引号没配对返回 null。 */
-export function segments(command: string): { text: string; piped: boolean }[] | null {
-  const out: { text: string; piped: boolean }[] = [];
+export interface Segment {
+  text: string;
+  piped: boolean;
+  /** 和前一段之间的分隔符；第一段是空串。 */
+  op: '' | ';' | '|' | '&&' | '||';
+}
+export function segments(command: string): Segment[] | null {
+  const out: Segment[] = [];
   let current = '';
-  let piped = false;
-  const cut = (next: boolean) => {
-    out.push({ text: current.trim(), piped });
+  let op: Segment['op'] = '';
+  const cut = (next: Segment['op']) => {
+    out.push({ text: current.trim(), piped: op === '|', op });
     current = '';
-    piped = next;
+    op = next;
   };
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < command.length; i++) {
@@ -55,17 +61,36 @@ export function segments(command: string): { text: string; piped: boolean }[] | 
     }
     const two = command.slice(i, i + 2);
     if (two === '&&' || two === '||') {
-      cut(false);
+      cut(two);
       i++;
-    } else if (ch === ';' || ch === '|') cut(ch === '|');
+    } else if (ch === ';' || ch === '|') cut(ch);
     else if (ch === '&' && command[i - 1] !== '>') return null;
     else if (ch === '\n' || ch === '\r') return null; // 引号外的换行就是另一条命令（监督线程 2026-12-14）
     else current += ch;
   }
   if (quote) return null;
-  cut(false);
+  cut('');
   return out;
 }
+
+/** cd 一个写明的目录（和跑测试的 cd 同样的写法）；不是这种写法、cd - 返回 null。 */
+export function cdTarget(text: string): string | null {
+  const cd = CD.exec(text);
+  const dir = cd && (cd[1] ?? cd[2] ?? cd[3]!);
+  return dir && !dir.startsWith('-') ? dir : null;
+}
+
+/**
+ * 按段跟着 cd 走时，后面的段跑到时目录是不是一定变了：不在管道里，前面是开头或 ;，或者前面用 && 连着的也全是 cd，
+ * 或者前后都是 &&（前面失败，后面的也不会跑）。npm test && cd x; cat y 这种，前面失败时 cd 不会跑，后面在哪个目录说不准。
+ */
+export const cdAlwaysRuns = (parts: readonly Segment[], at: number): boolean => {
+  if (parts[at + 1]?.op === '|') return false;
+  const op = parts[at]!.op;
+  if (op === '' || op === ';') return true;
+  if (op === '&&' && parts.slice(at + 1).every((p) => p.op === '&&' || p.op === '|')) return true;
+  return op === '&&' && cdTarget(parts[at - 1]!.text) !== null && cdAlwaysRuns(parts, at - 1);
+};
 
 /** 一段是哪种形状；都不是返回 null。 */
 function stepOf(segment: string, piped: boolean): ShapeStep | null {
@@ -78,10 +103,9 @@ function stepOf(segment: string, piped: boolean): ShapeStep | null {
 }
 
 function shapeOf(text: string, piped: boolean): ShapeStep | null {
-  const cd = CD.exec(text);
-  if (cd) {
-    const dir = cd[1] ?? cd[2] ?? cd[3]!;
-    return dir.startsWith('-') ? null : { kind: 'cd', dir };
+  if (CD.test(text)) {
+    const dir = cdTarget(text);
+    return dir === null ? null : { kind: 'cd', dir };
   }
   if (INLINE.test(text)) return { kind: 'inline' };
   const script = SCRIPT.exec(text);

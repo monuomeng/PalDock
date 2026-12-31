@@ -1,0 +1,61 @@
+import { isTestEntry } from './command-policy.js';
+import { cdAlwaysRuns, cdTarget, segments } from './delegable-shape.js';
+import { hasConfusableChars } from './shell-words.js';
+import { readOnlyCheck } from './task-grant.js';
+import { textStepOf } from './text-tools.js';
+
+/**
+ * 跑测试的组合命令按段认（2026-12-31 基线第 6、7 格：npm test 2>&1 | tail -50 问了 Willem）。每一段只能是：
+ * - cd 一个写明的目录（一定会执行的，见 cdAlwaysRuns；不许进 .git），后面各段从它算；
+ * - 跑测试的命令（isTestEntry 的白名单），前面可以有 CI、FORCE_COLOR、NO_COLOR、NODE_ENV 的赋值和 timeout 秒数；
+ * - 只读的一段，或文本工具认得的写法；管道右边只许这两种。$ 只认 $?。
+ * 段尾可以接 2>&1、空设备。单独的赋值、别的重定向、子 shell、替换、后台、引号外的换行都不认；不认的返回 null，由调用方走代批。
+ * 目录、文件操作数、只读段碰到的路径是不是在项目里、敏不敏感，由调用方按真实路径核对。
+ */
+export type TestStep =
+  | { kind: 'cd'; dir: string }
+  | { kind: 'test'; text: string }
+  | { kind: 'readonly'; text: string }
+  | { kind: 'text'; files: string[] };
+
+const ENV = String.raw`(?:(?:CI|FORCE_COLOR|NO_COLOR)=(?:0|1|true|false)|NODE_ENV=(?:test|development))`;
+const PREFIX = new RegExp(String.raw`^(?:${ENV}[ \t]+)*(?:timeout[ \t]+\d+[sm]?[ \t]+)?`);
+const TAIL = /[ \t]+(?:2>&1|(?:[12]?>|<)[ \t]*\/dev\/null|[12]?>[ \t]*\$null)[ \t]*$/i;
+/** 赋值、循环和分支的关键字、{ } 块：段和段之间会带着状态，不认。 */
+const STATEFUL = /^(?:[A-Za-z_]\w*=|\$|(?:for|foreach|while|if|do|done|then|else|fi|export|set)\b|[{}(])/i;
+
+/** 去掉段尾的 2>&1 和空设备重定向。 */
+function withoutTail(text: string): string {
+  let out = text;
+  while (TAIL.test(out)) out = out.replace(TAIL, '');
+  return out;
+}
+
+/** 去掉认得的环境变量赋值和 timeout 前缀。 */
+export const withoutPrefix = (text: string): string => text.replace(PREFIX, '');
+
+export function testShape(command: string): TestStep[] | null {
+  if (hasConfusableChars(command)) return null;
+  const parts = segments(command);
+  if (!parts || parts.some((p) => p.text === '')) return null;
+  const steps: TestStep[] = [];
+  for (const [i, part] of parts.entries()) {
+    const text = withoutTail(part.text);
+    const step = stepOf(text, part.piped);
+    if (!step || (step.kind === 'cd' && !cdAlwaysRuns(parts, i))) return null;
+    steps.push(step);
+  }
+  return steps.some((s) => s.kind === 'test') ? steps : null;
+}
+
+function stepOf(text: string, piped: boolean): TestStep | null {
+  const dir = cdTarget(text);
+  if (dir !== null) return dir.split(/[\\/]/).some((p) => p.toLowerCase() === '.git') ? null : { kind: 'cd', dir };
+  if (!piped && isTestEntry(withoutPrefix(text))) return { kind: 'test', text: withoutPrefix(text) };
+  const tool = textStepOf(text, piped);
+  if (tool) return { kind: 'text', files: tool.files };
+  if (STATEFUL.test(text) || /[$<]/.test(text.replace(/'[^']*'/g, '').replace(/\$\?/g, ''))) return null;
+  // 接在管道后面、没有参数的 cat 只是把上一段原样输出
+  if (piped && text === 'cat') return { kind: 'text', files: [] };
+  return readOnlyCheck(text).kind === 'readonly' ? { kind: 'readonly', text } : null;
+}

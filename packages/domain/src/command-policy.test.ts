@@ -144,6 +144,26 @@ describe('空设备当输入、过滤用的正则不算碰项目外（2026-12-31
       expect(kind(c), c).toBe('run_command_in_worktree');
   });
 
+  it('留在 worktree 里的 .. 不算外面；不传 realPath 时照旧', () => {
+    // 假的目录：/p/link 是指到 /out/deep 的链接，/p/inner 是指回 /p 的链接
+    const realPath = (base: string, path: string) => {
+      let at = path.startsWith('/') ? '' : base;
+      for (const part of path.split('/').filter((x) => x && x !== '.')) {
+        at = part === '..' ? at.replace(/\/[^/]*$/, '') : `${at}/${part}`;
+        if (at === '/p/link') at = '/out/deep';
+        if (at === '/p/inner') at = '/p';
+      }
+      return at || '/';
+    };
+    const at = (command: string, cwd?: string) => classifyCommand(command, { worktree: '/p', cwd, isInside: isInsideP, realPath });
+    for (const [c, cwd] of [['cd packages/a && cat ../../README.md'], ['cat ../b/x.js', '/p/packages/a'], ['cd a && ls .. && cd .. && npm test'], ["cd a; node --test '../b/x.test.js'"], ['cd a && tsc --project=../tsconfig.json > ../out.txt'], ['cat a/../b.txt']] as [string, string?][]) {
+      expect(at(c, cwd), c).toBe('run_command_in_worktree');
+      expect(classifyCommand(c, { worktree: '/p', cwd, isInside: isInsideP }), c).toBe('write_outside_worktree');
+    }
+    for (const c of ['cat ../x', 'cd a && cat ../../x', 'cd link && cat x', 'cat link/../x', 'cat inner/../x', 'cd a && cd ../..', 'npm test && cd a; cat ../x', 'cd a | cat; cat ../x', 'pushd a; cat ../x', 'cd a; cd $X; cat ../x', 'cd a; (cd b); cat ../x', 'cd a; cat ../*', 'cd a; cat "../b c/x"', 'cd a; cat ..""/../x', 'cd a; cat ../x /etc/y', 'cd a; cat C:../x', 'cd a; node -e "require(\'../x\')"', 'cd a; sh -c "cd /; cat ../x"'])
+      if (!/link && cat x$/.test(c)) expect(at(c), c).toBe('write_outside_worktree');
+  });
+
   it('结果还能当路径的、块里另有命令的、不在过滤块里的，照旧算外面', () => {
     for (const c of [
       `Get-Content ('a' -replace 'a','\\\\server\\share\\x.txt')`,

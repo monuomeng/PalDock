@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import { scriptBodies, scriptCallOf, scriptsVerdict } from './package-scripts.js';
+
+describe('scriptCallOf', () => {
+  it('认出跑的是哪个脚本', () => {
+    const cases: [string, string][] = [
+      ['npm test', 'test'], ['npm t', 'test'], ['npm run build', 'build'], ['npm run-script build -- --watch', 'build'], ['npm --silent run test:unit', 'test:unit'], ['npm.cmd start', 'start'],
+      ['pnpm run build', 'build'], ['pnpm build', 'build'], ['yarn lint', 'lint'], ['CI=1 timeout 60 npm test', 'test'],
+    ];
+    for (const [c, name] of cases) expect(scriptCallOf(c), c).toMatchObject({ name });
+  });
+
+  it('换了目录或认不全的是 unknown；不是跑脚本的是 null', () => {
+    for (const c of ['npm --prefix ../x test', 'npm test --prefix x', 'npm run build -w a', 'npm run build --workspaces', 'npm -C x run build', 'pnpm --filter a build', 'pnpm -r test', 'yarn --cwd x build', 'pnpm build --dir=x', 'npm run', 'npm run $X'])
+      expect(scriptCallOf(c), c).toBe('unknown');
+    for (const c of ['npm install', 'npm ci', 'pnpm add x', 'yarn install', 'node --test', 'npx vitest', 'npm']) expect(scriptCallOf(c), c).toBeNull();
+  });
+});
+
+describe('scriptBodies', () => {
+  it('带上 pre / post，往里展开 npm run', () => {
+    const scripts = { pretest: 'npm run build', test: 'node --test', build: 'tsc -b', posttest: 'cross-env CI=1 npm run lint', lint: 'eslint .' };
+    expect(scriptBodies('test', scripts)?.map((b) => b.name)).toEqual(['pretest', 'build', 'test', 'posttest', 'lint']);
+    expect(scriptBodies('all', { all: 'yarn vitest run' })?.map((b) => b.name)).toEqual(['all']);
+  });
+
+  it('缺名字、有环、太深、读法说不准的返回 null', () => {
+    const bad: Record<string, string>[] = [
+      {}, { test: 'npm run a', a: 'npm test' }, { test: 'npm run a' }, { test: 'npm run a', a: 'npm run b', b: 'npm run c', c: 'npm run d', d: 'x' },
+      { test: 'npm --prefix x run a', a: 'x' }, { test: 'run-s a b', a: 'x', b: 'y' }, { test: 'npx npm-run-all a', a: 'x' }, { test: 'FOO=1 npm run a', a: 'x' }, { test: 'node --run a', a: 'x' },
+      { test: 'echo %PATH%' }, { test: 'echo $X' }, { test: 'node x ^& del y' }, { test: "echo 'a && del x'" }, { test: 'node a & del x' }, { test: 'echo "a \\" & del x"' }, { test: 'node $(cat x)' }, { test: 'a\ndel x' },
+    ];
+    for (const scripts of bad) expect(scriptBodies('test', scripts), JSON.stringify(scripts)).toBeNull();
+    expect(scriptBodies('toString', {})).toBeNull();
+  });
+});
+
+describe('scriptsVerdict', () => {
+  const ctx = { worktree: '/proj', isInside: (root: string, path: string) => path === root || path.startsWith(`${root}/`) };
+  const verdict = (scripts: Record<string, string>) => scriptsVerdict(scriptBodies('test', scripts)!, ctx);
+
+  it('取最重的一类', () => {
+    expect(verdict({ test: 'node --test' })).toEqual({ remote: null, git: null, operation: 'run_command_in_worktree' });
+    expect(verdict({ pretest: 'rm -rf dist && tsc', test: 'node --test' }).operation).toBe('delete_in_worktree');
+    expect(verdict({ pretest: 'npm install', test: 'rm -rf dist' }).operation).toBe('install_dependencies');
+    expect(verdict({ test: 'node --test', posttest: 'git push' }).operation).toBe('push_remote');
+    expect(verdict({ test: 'node --test && cp a /etc/x' }).operation).toBe('write_outside_worktree');
+    expect(verdict({ test: 'npm publish' }).remote).not.toBeNull();
+    expect(verdict({ test: 'git config user.name x' }).git).not.toBeNull();
+  });
+});
