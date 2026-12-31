@@ -46,6 +46,8 @@ const FIND = /^find(?=\s|$)/i;
 const FIND_ACTS = /\s-(?:exec|execdir|ok|okdir)\b/;
 /** 替换里可以再跑一条读文件的命令：有它就不按「只看名字」算。 */
 const SUBSTITUTION = /\$\(|`|<\(/;
+/** PowerShell 的 cd (gc x)：括号里的先跑。 */
+const GROUPED = /\s\(\s*[\w.\\/]/;
 /** 第一个操作数是要找的内容，不是文件。 */
 const SEARCHES = /^(?:git\s+grep|[ef]?grep|rg|findstr|Select-String|sls)(?=\s|$)/i;
 const COPIES = /^(?:cp|copy|Copy-Item|mv|move|Move-Item)(?=\s|$)/i;
@@ -82,7 +84,7 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
     const set = /^(?:export\s+)?([A-Za-z_]\w*)=("[^"$`]*"|'[^']*'|[^\s"'$`]*)$/.exec(text);
     if (set) vars.set(set[1]!, unquote(set[2]!));
     const cd = text.match(/^(?:cd|pushd|chdir|sl|Set-Location)\s+(?:\/d\s+)?("[^"]*"|'[^']*'|\S+)$/i);
-    if (cd) {
+    if (cd && !SUBSTITUTION.test(cd[1]!)) {
       const to = unquote(cd[1]!);
       known ||= resolve('/x', to) === resolve('/y', to);
       dir = resolve(dir, to);
@@ -99,7 +101,7 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
     if (nested) for (const [, inner] of text.matchAll(INNER_LIST)) for (const file of listedFiles(inner!, dir, ctx, true)) read.add(file);
     const next = parts?.[to]?.piped ? texts[to]! : '';
     const feeds = FEEDS.test(next);
-    const names = !!parts && !SUBSTITUTION.test(text) && !feeds && (NAMES_ONLY.test(text) || (FIND.test(text) && !FIND_ACTS.test(text)));
+    const names = !!parts && !SUBSTITUTION.test(text) && !GROUPED.test(text.replace(/"[^"]*"|'[^']*'/g, '')) && !feeds && (NAMES_ONLY.test(text) || (FIND.test(text) && !FIND_ACTS.test(text)));
     if (names) continue;
     if (readsListed(texts.slice(to).join(' ; '), next, ctx)) for (const file of listedFiles(text, dir, ctx)) read.add(file);
     // findstr /s 的 *.* 是「搜哪些文件」，按递归搜索另判
