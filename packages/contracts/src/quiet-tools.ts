@@ -11,7 +11,7 @@ const Clock = z.string().regex(/^\d{2}:\d{2}$/, '钟点写成 HH:MM').optional()
 export const QUIET_TOOLS = {
   quiet_hours: {
     description:
-      '每天固定的安静时段：列（list）、加或改（set，带 id 和 version 是改那一条，没给的照旧）、暂停（pause）、恢复（resume）、删（remove）。他说「晚上十一点以后都别吵我」「把安静时段改到十二点开始」时用；只说接下来几小时的用 set_focus。改、停、删先 list 拿编号和版本。只有他这一轮亲口说了才改，说了就直接改、不要反问。applied 为 true 时回执 PalDock 已发，不用再说一遍；为 false 就是没改：有 ask 就原样问他，有 reason 就照着告诉他，不能说已经设好。只在周末、指定星期几的现在设不了，直接告诉他。管不了审批和授权。',
+      '每天固定的安静时段：列（list）、加或改（set，带 id 和 version 是改那一条，没给的照旧）、暂停（pause）、恢复（resume）、删（remove）。他说「晚上十一点以后都别吵我」「把安静时段改到十二点开始」时用；只说接下来几小时的用 set_focus。改、停、删先 list 拿编号和版本；接着改同一条，用上一步返回的编号和版本。只有他这一轮亲口说了才改，说了就直接改、不要反问。applied 为 true 时回执 PalDock 已发，不用再说一遍；为 false 就是没改：有 ask 就原样问他，有 reason 就照着告诉他，不能说已经设好。只在周末、指定星期几的现在设不了，直接告诉他。管不了审批和授权。',
     args: z
       .object({
         action: z.enum(['list', 'set', 'pause', 'resume', 'remove']),

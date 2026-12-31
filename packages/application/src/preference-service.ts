@@ -83,7 +83,7 @@ type SavedRule = { record: PreferenceRecord; overlapping: PreferenceRecord[]; dr
 
 type QuietToolResult =
   | { applied: true; rules: { id: string; version: number; rule: string; scope: string; paused: boolean }[]; temporary: string }
-  | { applied: true; receipt: string; note: string }
+  | { applied: true; id?: string; version?: number; receipt: string; note: string }
   | { applied: false; ask: string; note: string }
   | { applied: false; reason: string };
 
@@ -559,11 +559,12 @@ export class PreferenceService {
     if (old && old.version !== args.version) return failed('版本对不上，这条可能刚被改过：先 list 再看。');
     if (old?.workspaceId && args.scope === 'all') return failed('这条只管一个项目，改不成管所有项目的：另加一条管所有项目的，再删掉这条。');
     if (project && old && !old.workspaceId && args.scope !== 'all') return { applied: false, ask: `「${textOf(old)}」管的是所有项目，不只这个。要一起改吗？`, note: `${ASK_OWNER}他说要，scope 填 all。` };
-    const done = (what: string, target: string, receipt: string): QuietToolResult => {
+    // record 是办完以后的那条（改时段会换成新的一条，编号跟着变）；删掉的不给
+    const done = (what: string, target: string, receipt: string, record?: PreferenceRecord): QuietToolResult => {
       this.store.audit.append('assistant', what, target, 'ok');
       const text = `${receipt}${temporary}`;
       this.reply(round.sessionId, text);
-      return { applied: true, receipt: text, note: 'PalDock 已经发了回执，不用再说一遍' };
+      return { applied: true, ...(record ? { id: record.id, version: record.version } : {}), receipt: text, note: 'PalDock 已经发了回执，不用再说一遍' };
     };
     if (args.action === 'remove') {
       const text = textOf(old!);
@@ -575,7 +576,7 @@ export class PreferenceService {
       if (old!.status !== (pause ? 'active' : 'paused')) return failed(pause ? '这条已经暂停着了。' : '这条没有暂停，正在管着。');
       const { record, overlapping } = this.setPaused(old!, pause);
       const named = overlapping.length ? `原来的${overlapping.map((p) => `「${textOf(p)}」`).join('、')}和它时段重叠，不再算了。` : '';
-      return done('pref.update', record.id, pause ? `暂停了：${textOf(record)}。说一声就恢复。` : `恢复了：${textOf(record)}。${named}`);
+      return done('pref.update', record.id, pause ? `暂停了：${textOf(record)}。说一声就恢复。` : `恢复了：${textOf(record)}。${named}`, record);
     }
     return this.setQuiet(args, old, words, round, project, { failed, done });
   }
@@ -586,7 +587,7 @@ export class PreferenceService {
     words: MessageRecord,
     round: PreferenceRound,
     project: WorkspaceRecord | null,
-    { failed, done }: { failed(reason: string): QuietToolResult; done(what: string, target: string, receipt: string): QuietToolResult },
+    { failed, done }: { failed(reason: string): QuietToolResult; done(what: string, target: string, receipt: string, record?: PreferenceRecord): QuietToolResult },
   ): QuietToolResult {
     const was = old?.rule as QuietRule | undefined;
     const hours = { from: from ?? was?.from, to: to ?? was?.to, days: days ?? was?.days ?? 'every', tier: tier ?? was?.tier ?? 'quiet' } as const;
@@ -608,7 +609,7 @@ export class PreferenceService {
     const textOf = (p: PreferenceRecord) => (except?.length && p.id === saved.record?.id ? p.text : this.quietText(p, project));
     if (!saved.record) return failed(saved.same.id === old?.id ? '和现在的一样。' : `已经有一条一样的了：${textOf(saved.same)}。`);
     const paused = saved.record.status === 'paused' ? '这条还暂停着，要它管用就说恢复。' : '';
-    return done(old ? 'pref.update' : 'pref.add', saved.record.id, this.savedText(saved, old !== undefined, textOf, '（所有项目都算）') + paused);
+    return done(old ? 'pref.update' : 'pref.add', saved.record.id, this.savedText(saved, old !== undefined, textOf, '（所有项目都算）') + paused, saved.record);
   }
 
   /** 时段那一句。项目对话里，管所有项目的那几条点名的例外只写有几个，不写别的项目叫什么。 */

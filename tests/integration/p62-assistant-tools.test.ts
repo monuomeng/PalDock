@@ -674,7 +674,7 @@ describe('6 每天固定的安静时段', () => {
   it('「晚上十一点以后都别吵我，早上七点恢复」：加一条所有项目都算的，回执固定的和临时的都写；真的压得住，早上一起说；记着是他哪句话', async () => {
     const run = await say('晚上十一点以后都别吵我，早上七点恢复');
     const receipt = `加好了：每天 23:00 到第二天 07:00 按安静工作处理（所有项目都算）。${NOW_OFF}`;
-    expect(run.call('quiet_hours', { action: 'set', from: '23:00', to: '07:00' })).toEqual({ applied: true, receipt, note: 'PalDock 已经发了回执，不用再说一遍' });
+    expect(run.call('quiet_hours', { action: 'set', from: '23:00', to: '07:00' })).toEqual({ applied: true, id: quiet()[0]!.id, version: 1, receipt, note: 'PalDock 已经发了回执，不用再说一遍' });
     expect(lastSystem()).toBe(receipt);
     expect(quiet()).toMatchObject([{ scope: 'long', workspaceId: null, status: 'active', source: 'own_words', sourceQuote: '晚上十一点以后都别吵我，早上七点恢复', rule: { from: '23:00', to: '07:00', days: 'every', tier: 'quiet' } }]);
     once('倒垃圾', at(17, 23, 30));
@@ -686,16 +686,24 @@ describe('6 每天固定的安静时段', () => {
     const old = rule(null, '23:00', '07:00');
     const run = await say('把安静时段改到十二点开始，工作日才要，先停几天');
     expect(run.call('quiet_hours', { action: 'list' })).toEqual({ applied: true, rules: [{ id: old.id, version: 1, rule: '每天 23:00 到第二天 07:00 按安静工作处理', scope: '所有项目都算', paused: false }], temporary: NOW_OFF });
-    const act = (action: string, more: object = {}) => run.call('quiet_hours', { action, id: quiet()[0]!.id, version: quiet()[0]!.version, ...more });
+    // 每一步只用上一步返回的编号和版本：改时段会换成新的一条，编号跟着变
+    let at: { id: string; version: number } = { id: old.id, version: old.version };
+    const act = (action: string, more: object = {}) => {
+      const result = run.call('quiet_hours', { action, id: at.id, version: at.version, ...more });
+      if (result.id) at = { id: result.id, version: result.version };
+      return result;
+    };
     expect(act('set', { from: '23:00' })).toEqual({ applied: false, reason: '没改：和现在的一样。' });
     expect(act('set', { from: '00:00' }).receipt).toBe(`改好了：每天 00:00–07:00 按安静工作处理（所有项目都算）。${NOW_OFF}`);
+    expect(at.id).not.toBe(old.id);
+    expect(run.call('quiet_hours', { action: 'pause', id: old.id, version: old.version })).toEqual({ applied: false, reason: '没改：没有这条时段。' });
     expect(act('pause').receipt).toBe(`暂停了：每天 00:00–07:00 按安静工作处理。说一声就恢复。${NOW_OFF}`);
     expect(act('pause')).toEqual({ applied: false, reason: '没改：这条已经暂停着了。' });
     expect(act('set', { days: 'workday' }).receipt).toBe(`改好了：每周一到周五 00:00–07:00 按安静工作处理（所有项目都算）。这条还暂停着，要它管用就说恢复。${NOW_OFF}`);
     expect(quiet()).toMatchObject([{ status: 'paused', rule: { from: '00:00', to: '07:00', days: 'workday' } }]);
     expect(act('resume').receipt).toBe(`恢复了：每周一到周五 00:00–07:00 按安静工作处理。${NOW_OFF}`);
     expect(act('resume')).toEqual({ applied: false, reason: '没改：这条没有暂停，正在管着。' });
-    expect(act('remove').receipt).toBe(`删了：每周一到周五 00:00–07:00 按安静工作处理。要的话再说一遍。${NOW_OFF}`);
+    expect(act('remove')).toEqual({ applied: true, receipt: `删了：每周一到周五 00:00–07:00 按安静工作处理。要的话再说一遍。${NOW_OFF}`, note: 'PalDock 已经发了回执，不用再说一遍' });
     expect(quiet()).toEqual([]);
   });
 
