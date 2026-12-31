@@ -92,6 +92,10 @@ export interface Harness {
   roundOf(round: Round, role: AgentRole, executor: Executor): Promise<FakeRun>;
   /** 协调助手自己的一轮（在 session 这个主对话里说一句，缺省是演示项目的主对话）。 */
   coordinatorTurn(executor: Executor, session?: MainSessionRecord): Promise<FakeRun>;
+  /** 演示项目的主对话。 */
+  main: MainSessionRecord;
+  /** 某个执行器到现在起过的每一轮。 */
+  runsOf(executor: Executor): readonly FakeRun[];
   /** 协调助手服务（代批审批用）。 */
   coordinator(): CoordinatorService;
   /** 宿主当场的处理：「放行:审计代码」「拒绝:审计代码」，转成待批的是「交协调助手:授权类」或「问你:授权类」。 */
@@ -154,6 +158,7 @@ export async function harness(mode: 'worktree' | 'current', options: { solo?: bo
     supervisor,
     workspaceId,
     main,
+    main,
     async roundOf(round, role, executor) {
       if (round === 'work') return startNode(role, executor);
       const dev = await startNode('developer', 'claude');
@@ -171,6 +176,7 @@ export async function harness(mode: 'worktree' | 'current', options: { solo?: bo
       expect(store.runs.getRun(run.request.runId)!.purpose).toBe(round);
       return run;
     },
+    runsOf: (executor) => runtimes[executor].runs,
     coordinator: () => (coordinator ??= new CoordinatorService({ store, supervisor, publish, log: () => {} })),
     async coordinatorTurn(executor, session = main) {
       store.agents.setOverride(session.workspaceId, 'coordinator', executor);

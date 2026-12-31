@@ -309,7 +309,7 @@ export class CoordinatorRepository implements CoordinatorStorePort {
 
   addWake(input: NewWake): Change<WakeRecord> | undefined {
     return this.db.transaction(() => {
-      const record = this.db.get<WakeRecord>(SQL.insertWake, input.sessionId, input.trigger, input.dedupeKey, input.summary.slice(0, 2000), this.clock.iso());
+      const record = this.db.get<WakeRecord>(SQL.insertWake, input.sessionId, input.trigger, input.dedupeKey, input.summary.slice(0, input.maxLength ?? 2000), this.clock.iso());
       return record && { record, events: [this.wakeEvent(record)] };
     });
   }

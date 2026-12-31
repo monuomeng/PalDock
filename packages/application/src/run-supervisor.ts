@@ -61,6 +61,11 @@ import {
   launchTarget,
   routeByGrant,
   scopeBrief,
+  DELEGATE_SHOWN_MAX,
+  READONLY_DELEGATE_MAX,
+  REASON_MARK,
+  testShape,
+  visibleLine,
   tightenScope,
   scopeFingerprint,
   isAutoApproved, isGitWrite, outOfScope, readonlyDelegateBlock, delegableShape, type ShapeStep, testCommandOf, P1_DEFAULTS,
@@ -105,7 +110,7 @@ import {
   treeChangedFiles,
   workingDiffStat,
 } from './git.js';
-import { accessOf, modeOf, runPolicy, worksInProject, type RunPolicy } from './project-policy.js';
+import { isSolo, accessOf, modeOf, runPolicy, worksInProject, type RunPolicy } from './project-policy.js';
 import { redact } from './redact.js';
 
 /** 执行器的审批请求里给人看的文字先脱敏（说明、命令原文、细节、执行器自述）。 */
@@ -161,6 +166,35 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
   // 目录要存在：isInsideReal 对不存在的路径按最近的存在的上级算，目录都不存在时问一下
   const target = resolve(base, shape.cd);
   return !!statSync(target, { throwIfNoEntry: false })?.isDirectory() && isInsideReal(own, target);
+}
+
+/** 整条命令一行就能给席位看全：没有换行和看不见的字符，也不超长（席位看到的和要执行的是同一段文字）。 */
+const readableWhole = (request: RuntimeApprovalRequest) =>
+  !!request.command && !request.command.includes(REASON_MARK.trim()) && request.detail === request.command && request.command.length <= READONLY_DELEGATE_MAX && visibleLine(request.command) === request.command;
+
+/** 不知道执行器现在在哪个目录时也放心的只读段：不带文件操作数。 */
+const NO_OPERANDS = /^(?:ls|pwd|echo\b.*|git(?:\s+--no-pager)?\s+(?:status|diff|log|branch)(?:\s+-[\w-]+(?:=\w+)?)*)$/;
+
+/**
+ * 跑测试的组合命令（testShape，2026-12-31 基线第 6、7 格 npm test 2>&1 | tail -50）：从 base 起按顺序走，cd 的目录、文件操作数、
+ * 只读段碰到的路径都要在 own 里、不敏感。执行器没说现在在哪个目录（cwd 为空）时，带文件操作数的不认。
+ */
+function testsAndLooks(command: string, own: string, cwd: string | undefined, shell: RuntimeApprovalRequest['shell'], sensitive: (path: string) => boolean): boolean {
+  const steps = testShape(command);
+  if (!steps) return false;
+  let dir = cwd ?? own;
+  let known = cwd !== undefined;
+  for (const step of steps) {
+    if (step.kind === 'cd') {
+      known ||= isAbsolute(step.dir);
+      dir = resolve(dir, step.dir);
+      if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory() || !isInsideReal(own, dir)) return false;
+    } else if (step.kind === 'text') {
+      if (step.files.length > 0 && !known) return false;
+      if (!step.files.every((f) => statSync(resolve(dir, f), { throwIfNoEntry: false })?.isFile() && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return false;
+    } else if (step.kind === 'readonly' && !NO_OPERANDS.test(step.text) && !(known && coordinatorReadOnly(step.text, { cwd: dir, roots: [own], shell, sensitive }))) return false;
+  }
+  return true;
 }
 
 /**
@@ -385,6 +419,10 @@ interface LiveRun {
   guard: { headRef: string; gitDir: string; stop: () => void; tripped: boolean } | undefined;
   /** 审批合并展示：这次 Run 当前这一组的编号和开始时间。 */
   approvalGroup: { id: string; at: number } | undefined;
+  /** 代批席位那一轮（2026-12-31 Willem 补充三）：固定只读、不占项目目录、自己不能再申请任何批准。 */
+  seat: boolean;
+  /** 交给代批席位的审批 → 交出去那一刻的样子；席位的决定生效前要一样（见 staleDelegation）。 */
+  delegated: Map<string, { request: RuntimeApprovalRequest; state: string }>;
   /** 这次 Run 的任务授权范围（P4-14 记录、P4-15 按它放行）；对话 Run 和审阅 Run 没有。 */
   grant?: TaskGrantScope;
   /** 进度唤醒的协调回合（P4-19）：输出不写进主对话。 */
@@ -1048,6 +1086,7 @@ export class RunSupervisor {
   /** 释放本地记录；没有挂起的审批后 Run 回到 running。 */
   private releaseApproval(live: LiveRun, approvalId: string): void {
     live.approvals.delete(approvalId);
+    live.delegated.delete(approvalId);
     if (live.approvals.size === 0 && live.run.status === 'waiting_approval') this.publish(this.runTo(live, 'running'));
   }
 
@@ -1413,6 +1452,8 @@ export class RunSupervisor {
       handle: undefined,
       pendingReplies: [],
       approvals: new Map(),
+      delegated: new Map(),
+      seat: !!run.sessionId && this.deps.store.coordinator.getMainSession(run.sessionId)?.lane === 'delegate',
       output: '',
       flushTimer: undefined,
       cancelRequested: false,
@@ -1425,8 +1466,8 @@ export class RunSupervisor {
       approvalGroup: undefined,
       writeRequests: new Map(),
     };
-    // 开工会、答复轮：只读由宿主定（执行器按只读起），不按角色的隔离方式，也不占项目目录
-    const side = live.kickoff || live.reply;
+    // 开工会、答复轮、代批席位：只读由宿主定（执行器按只读起），不按角色的隔离方式，也不占项目目录
+    const side = live.kickoff || live.reply || live.seat;
     live.policy = side ? { ...this.policyOf(task, subtask, role, live.mode), isolation: 'readonly' } : this.policyOf(task, subtask, role, live.mode);
     live.inProject = !side && this.occupiesProject(task, subtask, role, live.mode);
     this.live.set(subtask.id, live);
@@ -1444,6 +1485,8 @@ export class RunSupervisor {
     if (live.kickoff || live.reply) return live.subtask.worktreePath && existsSync(live.subtask.worktreePath) ? live.subtask.worktreePath : workspace.rootPath;
     // 个人空间（AU-16）：不是 git 仓库，工作目录就是它的文件夹，不建 worktree、不拍快照
     if (workspace.kind === 'personal') return workspace.rootPath;
+    // 代批席位只看项目目录：单人模式设成独立工作目录时也不建、不用单人的那个工作树
+    if (live.seat) return workspace.rootPath;
     // 在项目目录里干活（当前工作区方式的计划节点与审阅、直接写入者、单人主会话）：工作目录就是项目根目录，不建 worktree，
     // 也不把它记成 worktree（记成 worktree 会被当成 PalDock 的目录清理）；记下开始前已有的改动，交付时不算进去
     const soloWorktree = live.task.kind === 'conversation' && this.deps.store.projectSettings.get(live.task.workspaceId).soloIsolation === 'worktree';
@@ -1806,6 +1849,12 @@ export class RunSupervisor {
       this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:kickoff');
       return this.reply(live, request.nativeRequestId, 'deny');
     }
+    // 代批席位自己不能再申请批准（不递归、不自批）：项目里不敏感的只读查看放行，别的一律拒绝，不转给任何人
+    if (live.seat) {
+      const reads = this.seatReads(live, request);
+      this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), reads ? 'allow:delegate_readonly' : 'deny:delegate_seat');
+      return this.reply(live, request.nativeRequestId, reads ? 'allow_once' : 'deny');
+    }
     // 个人空间（AU-16）只读由宿主保证：改文件、不是纯只读的命令、扩展权限一律拒绝，不转给你；读文件照现有规则往下走
     if (isPersonalSpace(this.deps.store, live.task.workspaceId) && !readsOnly(request)) {
       this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:personal_readonly');
@@ -1884,7 +1933,7 @@ export class RunSupervisor {
       // 项目设成只读时，所有角色和运行方式都一样（2026-12-31 Willem：项目授权是上限，自动放行不能绕过）
       const locked = this.projectReadOnly(live);
       const readonly = locked || live.policy.isolation === 'readonly';
-      const readonlyWrites = readonly && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !runsTestsIn(request.command ?? '', own, request.cwd ?? own);
+      const readonlyWrites = readonly && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !this.runsTests(live, request);
       const auto =
         !uncertain &&
         !readonlyWrites &&
@@ -1898,25 +1947,22 @@ export class RunSupervisor {
       // 决定 83（评估开关后面）：这类命令里宿主排除不了的，交协调助手判；调研（有授权）和审阅（没有授权）一样走这里
       // 决定 84：awk 的 ~ 和 /正则/ 让整条命令按词看像碰项目外（write_outside_worktree），这种也进来，由 readonlyCommandAsk 的第二层去掉认出的字面量再判项目外
       const delegable = operation === 'run_command_in_worktree' || operation === 'write_outside_worktree';
-      const delegated = !locked && readonlyWrites && delegable && check === 'no' ? this.readonlyCommandAsk(live, request) : null;
+      const scope = this.scopeOf(live);
+      // 对话里只读的助手（团队的协调助手、只读的单人助手）：确定只读、只碰项目里不敏感的，宿主放行
+      if (this.coordinatorRunsTests(live, request)) {
+        this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'deny:coordinator_test');
+        return this.reply(live, request.nativeRequestId, 'deny');
+      }
+      if (this.coordinatorReadsProject(live, request)) {
+        this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:coordinator_readonly');
+        return this.reply(live, request.nativeRequestId, 'allow_once');
+      }
+      const delegated = !locked && scope && readonlyWrites && delegable && check === 'no' ? this.readonlyCommandAsk(live, request) : null;
       if (delegated) return this.askApproval(live, request, undefined, delegated);
       const effective = readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation;
-      if (live.grant) return this.routeByGrant(live, request, effective);
-      // 单人、审阅没有任务授权：只读项目里的写同样问你，写明是项目设置，不能按「本任务内同范围」记住
-      if (locked && effective === 'write_in_worktree') return this.askApproval(live, request, undefined, this.readOnlyProjectAsk(live, request));
+      if (scope) return this.routeByGrant(live, request, effective, scope);
     }
     if (this.asksRemoteChange(live, request)) return;
-    // 协调助手那一轮不跑测试（评估中，监督线程 2026-12-09）：测试会执行项目代码、可能在项目目录里写文件；
-    // 直接拒绝、不出审批卡片，复现写进计划交给成员（提示词里有同一条）。别的非只读命令照旧问你
-    if (this.coordinatorRunsTests(live, request)) {
-      this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:coordinator_test');
-      return this.reply(live, request.nativeRequestId, 'deny');
-    }
-    // 协调助手那一轮自己查项目（评估中，research-task-analysis.md 2.5）：确定只读、只碰项目目录里不敏感的路径，宿主放行并记审计
-    if (this.coordinatorReadsProject(live, request)) {
-      this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'allow:coordinator_readonly');
-      return this.reply(live, request.nativeRequestId, 'allow_once');
-    }
     this.askApproval(live, request, request.readPaths?.length ? 'user' : undefined);
   }
 
@@ -1946,6 +1992,38 @@ export class RunSupervisor {
     return true;
   }
 
+  /** 代批席位的请求是不是只看项目里不敏感的东西。 */
+  private seatReads(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    const root = live.worktree;
+    if (!root || !readsOnly(request)) return false;
+    const sensitive = (p: string) => this.sensitive(p);
+    if (request.kind === 'command') return coordinatorReadOnly(request.command ?? '', { cwd: request.cwd ?? root, roots: [root], shell: request.shell, sensitive });
+    return request.readPaths!.every((p) => isInsideReal(root, p) && !sensitive(p));
+  }
+
+  /**
+   * 席位的决定要靠这些没变：项目授权、任务目标、要运行的文件的内容。哪样变了，按旧情况作的决定就不算数。
+   */
+  private delegationState(live: LiveRun, request: RuntimeApprovalRequest): string {
+    const { store } = this.deps;
+    const target = request.kind === 'command' ? launchTarget(request.command ?? '') : (request.paths ?? []).join('\n');
+    return JSON.stringify([
+      store.grants.project(live.task.workspaceId).version,
+      store.tasks.getTask(live.task.id)?.title ?? null,
+      store.tasks.getSubtask(live.subtask.id)?.goal ?? null,
+      this.artifactHash(request.cwd ?? live.worktree ?? '', target),
+    ]);
+  }
+
+  /** 席位要允许这一条时再核对一遍；不能照它的决定做的，说明原因（交回用户）。 */
+  staleDelegation(approval: ApprovalRecord): string | undefined {
+    const live = this.liveRun(approval.runId);
+    const asked = live?.delegated.get(approval.id);
+    if (!live || !asked || !live.approvals.has(approval.id)) return '发起请求的那一轮已经不在等了';
+    if (live.cancelRequested || this.stopRequested(live.task.id)) return '任务已经叫停';
+    return this.delegationState(live, asked.request) === asked.state ? undefined : '等待期间项目授权、任务目标或要运行的文件变了';
+  }
+
   /** 答复轮的命令只读、只碰这一轮的工作目录和项目目录里不敏感的路径（别的已登记工作树不算）。 */
   private replyReadsOnly(live: LiveRun, command: string, cwd: string, shell: RuntimeApprovalRequest['shell']): boolean {
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
@@ -1967,9 +2045,9 @@ export class RunSupervisor {
    * 不带指纹，协调助手只能批这一次，不能放行本任务内同范围的。审批内容不是整条命令的（不是 Claude 适配器给的）不交。decideApproval 不用改（交给它的、不敏感、带 grantOp 的才能判）。
    */
   private readonlyCommandAsk(live: LiveRun, request: RuntimeApprovalRequest): GrantAsk | null {
-    if (!coordinatorEvalOn() || !this.coordinatorAvailable(live)) return null;
+    if (!this.coordinatorAvailable(live)) return null;
     // 审批内容就是整条命令（Claude 适配器这样给）才交：协调助手看到的和要执行的是同一段文字，不会只看到截断的摘要
-    if (!request.command || request.detail !== request.command) return null;
+    if (!request.command || request.detail !== request.command || request.command.includes(REASON_MARK.trim())) return null;
     if (this.deps.store.grants.project(live.task.workspaceId).approver === 'me') return null;
     // 第一层：只交认得的形状（只读的段加 node / python 跑内联脚本或自己目录里的脚本文件），cd 和脚本文件按真实路径核对在自己目录里
     const steps = delegableShape(request.command);
@@ -1987,7 +2065,7 @@ export class RunSupervisor {
 
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）要跑的命令，按 coordinatorReadOnly 判断能不能直接放行。 */
   private coordinatorReadsProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
-    if (request.kind !== 'command' || !request.command || !this.coordinatorReadOnlyRound(live)) return false;
+    if (request.kind !== 'command' || !request.command || !this.readsOnlyRound(live)) return false;
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
     return !!root && coordinatorReadOnly(request.command, { cwd: request.cwd ?? root, roots: [root], shell: request.shell, sensitive: (p) => this.sensitive(p) });
   }
@@ -1996,10 +2074,10 @@ export class RunSupervisor {
    * 按任务授权处理（P4-15，2026-11-27 已定）：在范围内、或和本任务里批过的例外同范围 → 宿主直接放行并记审计；
    * 可以代批 → 交协调助手在代批席位里判断（独立协调回合，发起请求的 Run 不能自批）；其余问你，第一屏写清为了什么、和上次有何不同。
    */
-  private routeByGrant(live: LiveRun, request: RuntimeApprovalRequest, operation: OperationKind): void {
+  private routeByGrant(live: LiveRun, request: RuntimeApprovalRequest, operation: OperationKind, base: TaskGrantScope): void {
     const { store } = this.deps;
     // 开工以后项目授权收紧了，这一轮跟着收紧（放宽的等下一轮）
-    const scope = tightenScope(live.grant!, store.grants.project(live.task.workspaceId));
+    const scope = tightenScope(base, store.grants.project(live.task.workspaceId));
     let op = grantOpFor(operation, request, { shell: request.shell, sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
     const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '', request.shell) ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
@@ -2008,13 +2086,18 @@ export class RunSupervisor {
     const command = request.command ?? request.summary;
     const target = op === 'launch_outside_sandbox' ? launchTarget(command) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
     const upload = request.kind === 'command' && hasUpload(command);
-    const fingerprint = scopeFingerprint({ target, artifactSha256: this.artifactHash(request.cwd ?? live.worktree!, target), dirs: scope.writeDirs, network: scope.network, upload });
+    // 对话没有「任务结束」：不按「本任务内同范围」记住，每次都重新判
+    const fingerprint = live.task.kind === 'conversation' ? null : scopeFingerprint({ target, artifactSha256: this.artifactHash(request.cwd ?? live.worktree!, target), dirs: scope.writeDirs, network: scope.network, upload });
     const exceptions = store.grants.exceptions(live.task.id).filter((e) => e.op === op);
     const reused = scope.tiers[op] !== 'allowed';
     // 升级前把某个角色设成「每条都审批」的项目，按 2026-11-27 的决定已经升级成「我来批」（项目授权）：可以代批的问你，
     // 范围内的照常由宿主放行，不再逐条问（实测：工作树里的 mkdir -p 也被转成审批）
     const route = routeByGrant(scope, exceptions, op, fingerprint);
     const actor = `run:${live.run.id}`;
+    // 对话里只读的助手：能确定只读的上面已经放行，走到这里的（跑测试、带通配符的查看）交席位判，不按「跑命令」直接放行
+    if (route === 'allow' && op === 'run_commands' && this.readsOnlyRound(live)) {
+      return this.askApproval(live, request, undefined, { op, fingerprint: null, purpose: READONLY_COMMAND_PURPOSE(this.whoOf(live)), toCoordinator: this.coordinatorAvailable(live) && scope.tiers.read_outside === 'delegable' && readableWhole(request) });
+    }
     if (route === 'allow') {
       store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:grant:${op}${reused ? ':exception' : ''}`);
       if (reused) {
@@ -2024,18 +2107,12 @@ export class RunSupervisor {
       return this.reply(live, request.nativeRequestId, 'allow_once');
     }
     const ask = { op, tier: scope.tiers[op], role: scope.role, goal: live.task.title, who: this.whoOf(live), target, upload, previous: exceptions };
-    this.askApproval(live, request, undefined, { op, fingerprint, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live) });
+    this.askApproval(live, request, undefined, { op, fingerprint, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live) && (request.detail ?? command).length <= DELEGATE_SHOWN_MAX && command.length <= DELEGATE_SHOWN_MAX && !command.includes(REASON_MARK.trim()) });
   }
 
   /** 项目授权现在是不是「只读」。每次都读最新的：干活途中改成只读，下一个请求就按只读判。 */
   private projectReadOnly(live: LiveRun): boolean {
     return this.deps.store.grants.project(live.task.workspaceId).access === 'readonly';
-  }
-
-  private readOnlyProjectAsk(live: LiveRun, request: RuntimeApprovalRequest): GrantAsk {
-    const target = request.kind === 'file_change' ? (request.paths ?? []).join('\n') : (request.command ?? request.summary);
-    const ask = { op: 'write', tier: 'ask_user', role: live.role, goal: live.task.title, who: this.whoOf(live), target, upload: false, previous: [] } as const;
-    return { op: 'write', fingerprint: null, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: false };
   }
 
   /** 运行目标是一个现有文件时的内容哈希（同一个 EXE 才算同范围）；读不到或太大时为 null。 */
@@ -2056,10 +2133,49 @@ export class RunSupervisor {
     return (profile.success && this.deps.store.agents.getProfile(profile.data)?.displayName) || live.role;
   }
 
-  /** 有没有协调助手可以代批：服务开了协调代批、发起请求的不是协调助手自己、项目有主会话。 */
+  /**
+   * 有没有代批席位可以判（2026-12-31 Willem：单人、审阅、协调助手自己的请求也走席位）。席位是独立的一轮，不会回到发起的那个对话。
+   * 席位自己、个人空间、群里的对话不交。
+   */
   private coordinatorAvailable(live: LiveRun): boolean {
-    const isCoordinator = live.task.kind === 'conversation' || live.subtask.role === 'coordinator';
-    return (this.deps.coordinatorApprovals ?? false) && !isCoordinator && this.deps.store.coordinator.mainSessions(live.task.workspaceId).length > 0;
+    const { store } = this.deps;
+    const { workspaceId } = live.task;
+    if (!this.deps.coordinatorApprovals || live.seat || isPersonalSpace(store, workspaceId)) return false;
+    const chat = live.task.kind === 'conversation' && live.run.sessionId;
+    if (chat && store.channels.conversationOfMainSession(chat)?.kind === 'group') return false;
+    return store.coordinator.mainSessions(workspaceId).length > 0;
+  }
+
+  /** 对话里只读的那种（团队的协调助手、设成只读的单人助手）。 */
+  private readsOnlyRound(live: LiveRun): boolean {
+    return live.mode === 'conversation' && live.policy.isolation === 'readonly' && !live.seat && !isPersonalSpace(this.deps.store, live.task.workspaceId);
+  }
+
+  /**
+   * 这一轮的授权范围：成员干活的用开工时记下的那份；单人、审阅、协调助手按同一份项目授权现算（2026-12-31 Willem：项目授权是所有角色和
+   * 运行方式的上限，角色只能收紧）。库里留着「每条都审批」的单人、审阅不算范围，照旧每条都问。
+   */
+  private scopeOf(live: LiveRun): TaskGrantScope | undefined {
+    if (live.grant) return live.grant;
+    const { store } = this.deps;
+    const { workspaceId } = live.task;
+    const workspace = store.tasks.getWorkspace(workspaceId);
+    if (!workspace || !live.worktree || live.mode === 'work' || isPersonalSpace(store, workspaceId)) return undefined;
+    if (live.policy.approval === 'all' && !(live.mode === 'conversation' && !isSolo(store, workspaceId))) return undefined;
+    return deriveScope(store.grants.project(workspaceId), {
+      role: live.role,
+      readonly: live.policy.isolation === 'readonly',
+      workspaceMode: live.worktree === workspace.rootPath ? 'current' : 'worktree',
+      cwd: live.worktree,
+      projectRoot: workspace.rootPath,
+      verify: null,
+    });
+  }
+
+  private runsTests(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    const command = request.command ?? '';
+    const own = live.worktree!;
+    return runsTestsIn(command, own, request.cwd ?? own) || testsAndLooks(command, own, request.cwd, request.shell, (p) => this.sensitive(p));
   }
 
   /**
@@ -2101,7 +2217,7 @@ export class RunSupervisor {
       kind: request.kind,
       riskLevel,
       summary: request.summary,
-      detail: request.reason ? `${request.detail ?? ''}\n理由（执行器自述）：${request.reason}`.trim() : (request.detail ?? null),
+      detail: request.reason ? `${request.detail ?? ''}${REASON_MARK}${request.reason}`.trim() : (request.detail ?? null),
       cwd: request.cwd ?? null,
       nativeRequestId: request.nativeRequestId,
       ttlMs: this.limits.approvalTtlMs,
@@ -2120,7 +2236,10 @@ export class RunSupervisor {
       const cwd = request.cwd ?? live.worktree ?? '';
       (live.fileApprovals ??= new Map()).set(change.record.id, { keys: request.paths.map((p) => pathKey(cwd, p)), paths: request.paths });
     }
-    if (toCoordinator) this.coordinatorDeadline(change.record.id);
+    if (toCoordinator) {
+      live.delegated.set(change.record.id, { request, state: this.delegationState(live, request) });
+      this.coordinatorDeadline(change.record.id);
+    }
     // 审批请求可能先于 turn 事件到达（Run 仍是 starting），先进入 running
     const started = live.run.status === 'starting' ? this.runTo(live, 'running') : [];
     this.publish([...change.events, ...started, ...this.runTo(live, 'waiting_approval')]);

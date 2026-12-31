@@ -21,7 +21,7 @@ import {
   type UserActionRecord,
   type WakeRecord,
 } from '@paldock/contracts';
-import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isPlainConfirmation, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
+import { DELEGATE_SHOWN_MAX, REASON_MARK, memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isPlainConfirmation, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { beforeRestore } from './restore-cutoff.js';
 import { bodyForModel, clientLabel, clientSaid, clientSinceHeSpoke, handOverSaid, isOwnWords, openHandOvers, questionForModel, saidByUser, titleForModel } from './handover.js';
 import { coordinatorMember } from './members.js';
@@ -58,13 +58,16 @@ export const READONLY_COMMAND_WAKE = '这是只读角色要跑的命令：确认
 export const isReadonlyCommandAsk = (a: Pick<ApprovalRecord, 'grantOp' | 'access'>): boolean => a.grantOp === 'run_commands' && a.access !== 'read';
 /** 理由（执行器自述）在唤醒里最多给这么多字；命令本身全给。 */
 const READONLY_REASON_MAX = 300;
+/** 代批席位的唤醒：请求全文加上说明和「怎么回复」那句，不能被截掉。 */
+const APPROVAL_WAKE_MAX = DELEGATE_SHOWN_MAX + 4_500;
 /**
- * 决定 83 的命令全文：宿主只交 READONLY_DELEGATE_MAX 字以内、没有换行和看不见的字符的命令，所以审批内容的第一行就是整条命令；
+ * 决定 83 的命令全文：宿主只交 READONLY_DELEGATE_MAX 字以内、看得见全部字符的命令，REASON_MARK 之前的就是整条命令（引号里可以有换行）；
  * 后面是执行器自述的理由：压成一行、去掉看不见的字符（visibleLine），截到 READONLY_REASON_MAX。
  */
 function readonlyCommandText(detail: string): string {
-  const [command = '', ...rest] = detail.split('\n');
-  const reason = visibleLine(rest.join(' '));
+  const at = detail.indexOf(REASON_MARK);
+  const command = at < 0 ? detail : detail.slice(0, at);
+  const reason = at < 0 ? '' : visibleLine(detail.slice(at));
   return `\n命令全文（${command.length} 字，没有截断）：${command}${reason ? `\n${reason.slice(0, READONLY_REASON_MAX)}` : ''}`;
 }
 import type { RunPlan, RunSupervisor } from './run-supervisor.js';
@@ -97,6 +100,8 @@ export interface CoordinatorDeps {
     progress?: RunSupervisor['progress'];
     /** 记一条宿主核实得了的动静（协调助手调用了 PalDock 工具）：回执里的「最近在」（AU-15）。 */
     noteActivity?: RunSupervisor['noteActivity'];
+    /** 席位的允许生效前再核对一遍；不能采用时给出原因。 */
+    staleDelegation?: RunSupervisor['staleDelegation'];
   };
   publish(events: PersistentEvent[]): void;
   log(message: string): void;
@@ -749,7 +754,7 @@ export class CoordinatorService {
     const found = this.taskEvent(event, out);
     // 叫停的任务（P4-21）：之后的事件（迟到的交付、阻塞、审批结果）都不再唤醒协调助手
     if (!found || this.store.tasks.getTask(found.taskId)?.stopRequestedAt) return;
-    const wake = this.store.coordinator.addWake({ sessionId: found.sessionId, trigger: 'task_event', dedupeKey: `evt:${event.seq}:task:${found.taskId}`, summary: found.summary });
+    const wake = this.store.coordinator.addWake({ sessionId: found.sessionId, trigger: 'task_event', dedupeKey: `evt:${event.seq}:task:${found.taskId}`, summary: found.summary, ...(event.type.startsWith('approval.') ? { maxLength: APPROVAL_WAKE_MAX } : {}) });
     if (!wake) return;
     out.push(...wake.events);
     // 只记进度的（评估开关后）：不开轮，下次协调助手真的开轮时带上
@@ -778,7 +783,7 @@ export class CoordinatorService {
       if (wake) this.wakeEnded(wake, run.status, run.failureReason);
       if (wake && session.lane === 'delegate') this.handBack(wake);
       // 单人模式「改完让审阅助手看一遍」：这一轮成功、工作目录里有未提交的改动，先审再处理下一条消息
-      if (wake && run.status === 'succeeded' && run.purpose === 'work') {
+      if (wake && session.lane === 'chat' && run.status === 'succeeded' && run.purpose === 'work') {
         const settings = store.projectSettings.get(session.workspaceId);
         if (settings.mode === 'solo' && settings.soloReview && settings.soloIsolation !== 'readonly') {
           void this.soloReview(session).finally(() => this.schedule(session.sessionId));
@@ -830,8 +835,8 @@ export class CoordinatorService {
         const what = approval.purpose ? `\n${approval.purpose}` : '';
         const readonlyCommand = isReadonlyCommandAsk(approval);
         const kind = readonlyCommand ? READONLY_COMMAND_WAKE : approval.access === 'read' ? '只读、不含 shell' : '项目授权里这类操作可以由你代批';
-        // 决定 83 的只读角色命令给全文（宿主只交 READONLY_DELEGATE_MAX 字以内、不带换行和看不见的字符的）；别的照旧截 800 字
-        const content = approval.detail ? (readonlyCommand ? readonlyCommandText(approval.detail) : `\n请求内容：${approval.detail.slice(0, 800)}。`) : '';
+        // 决定 83 的只读角色命令给全文（宿主只交 READONLY_DELEGATE_MAX 字以内、不带换行和看不见的字符的）；别的也给全文，宿主只交 DELEGATE_SHOWN_MAX 以内的
+        const content = approval.detail ? (readonlyCommand ? readonlyCommandText(approval.detail) : `\n请求内容：${approval.detail.slice(0, DELEGATE_SHOWN_MAX + READONLY_REASON_MAX)}。`) : '';
         return {
           sessionId: desk.record.sessionId,
           taskId: task.id,
@@ -1068,7 +1073,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       // 代批席位的回合挂在那个任务的协调助手成员上（AU-04）
       const taskId = store.coordinator.wakeTask(wake.id);
       const member = taskId && store.tasks.getTask(taskId) ? { memberId: coordinatorMember(store, taskId) } : {};
-      return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project), wake: wakeText(wake), ...member });
+      return this.deps.supervisor.enqueue(session.subtaskId, { prompt: delegatePrompt(wake.summary), instructions: delegateInstructions(project), wake: wakeText(wake), readOnly: true, ...member });
     }
     // 「交给助手看看」那一轮（独立审查第 2 条）：开一个一次性的会话，不续用、也不当作发过什么；之后的轮次接回交接之前的那个。
     // 单人还是团队、什么隔离方式都按只读起（审 2b9b2f7 K6）
@@ -1413,7 +1418,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
 
   /**
    * decide_approval（审批分层，2026-11-26 已定；P4-15 扩到可代批的操作）：处理交给协调助手判断的审批——
-   * 项目外只读（不含敏感路径），或项目授权里可以代批的操作。必须是同一个项目的主会话或代批席位，发起请求的 Run 不能自己批。
+   * 项目外只读（不含敏感路径），或项目授权里可以代批的操作。必须是同一个项目的代批席位，发起请求的 Run 不能自己批。
    * allow / deny 记审计 approval.coordinator，unsure 回到用户那里；scope 'task' 记成本任务的同范围例外。
    */
   decideApproval(
@@ -1426,7 +1431,8 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   ): { status: string; next: string } {
     const { store } = this;
     const session = this.mainSessionOfRun(runId);
-    if (!session) throw new CodedError('bad_request', '只有主会话里的协调助手能处理审批');
+    // 只有代批席位能判（2026-12-31）：它每次是新的一轮，只带这一条审批；主对话里有别人说过的话，也可能就是发起请求的那个助手
+    if (session?.lane !== 'delegate') throw new CodedError('bad_request', '审批只在代批席位里判，对话里不能批');
     const approval = store.runs.getApproval(approvalId);
     if (!approval) throw new CodedError('not_found', '审批不存在');
     if (approval.runId === runId) throw new CodedError('bad_request', '不能批自己发起的请求');
@@ -1452,6 +1458,14 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
       if (change) this.deps.publish(change.events);
       store.audit.append(actor, 'approval.coordinator', approval.summary.slice(0, 200), `unsure: ${reason.slice(0, 200)}`);
       return { status: 'pending', next: '已交给用户处理' };
+    }
+    // 等待期间授权收紧、目标或文件变了、任务叫停：按旧情况作的允许不能执行，交回用户重新看
+    const stale = decision === 'allow' ? this.deps.supervisor.staleDelegation?.(approval) : undefined;
+    if (stale) {
+      const change = store.runs.routeApproval(approvalId, null, `协调助手的决定没有采用：${stale}`);
+      if (change) this.deps.publish(change.events);
+      store.audit.append(actor, 'approval.coordinator', approval.summary.slice(0, 200), `stale: ${stale}`);
+      return { status: 'pending', next: `没有采用：${stale}。已交给用户处理` };
     }
     const forTask = decision === 'allow' && scope === 'task' && !!approval.fingerprint;
     const change = store.transaction(() => {

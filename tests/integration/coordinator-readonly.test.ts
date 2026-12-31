@@ -301,16 +301,16 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     expect(audits()).toHaveLength(6);
   });
 
-  it('开关关着：和以前一样每条都问', async () => {
+  it('开关关着：提示词和工具不变；只读查看由宿主放行，跑测试交出去判（2026-12-31 起不看开关）', async () => {
     await setup();
     const run = await turnIn(store.tasks.ensureWorkspace('repo', repo).id);
     expect(run.request).not.toHaveProperty('disallowedTools');
     expect(run.request).not.toHaveProperty('disabledFeatures');
     expect(run.request.instructions).not.toContain('一条命令只做一件事');
-    expect(await decide(run, 'git log --oneline -3', repo)).toBe('ask');
+    expect(await decide(run, 'git log --oneline -3', repo)).toBe('allow_once');
     expect(await decide(run, 'pnpm test', repo)).toBe('ask');
     expect(run.request.instructions).not.toContain('不自己跑测试或构建');
-    expect(audits()).toEqual([]);
+    expect(audits()).toEqual(['allow:coordinator_readonly']);
   });
 
   it('个人空间不自动放行', async () => {

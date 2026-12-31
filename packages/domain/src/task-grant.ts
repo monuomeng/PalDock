@@ -23,9 +23,9 @@ const READONLY_ROLES = new Set(['reviewer', 'researcher']);
  */
 export function deriveScope(
   project: Pick<ProjectGrant, 'access' | 'approver' | 'network'>,
-  ctx: { role: string; workspaceMode: 'current' | 'worktree'; cwd: string; projectRoot: string; verify: TaskGrantScope['verify']; artifacts?: TaskGrantScope['artifacts'] },
+  ctx: { role: string; /** 这一轮本来就是只读的（角色之外的原因）：和只读角色一样没有写入。 */ readonly?: boolean; workspaceMode: 'current' | 'worktree'; cwd: string; projectRoot: string; verify: TaskGrantScope['verify']; artifacts?: TaskGrantScope['artifacts'] },
 ): TaskGrantScope {
-  const readonly = project.access === 'readonly' || READONLY_ROLES.has(ctx.role);
+  const readonly = project.access === 'readonly' || ctx.readonly || READONLY_ROLES.has(ctx.role);
   const full = project.access === 'full';
   const tiers: Record<GrantOp, GrantTier> = {
     read: 'allowed',

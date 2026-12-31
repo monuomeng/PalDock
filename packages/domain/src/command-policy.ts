@@ -295,6 +295,10 @@ export function isTestEntry(command: string): boolean {
 
 /** 交协调助手判的只读角色命令最长多少字（决定 83）：再长就问你，不让它只看前一半就放行。 */
 export const READONLY_DELEGATE_MAX = 2000;
+/** 交给席位代批的请求，内容最多这么长：唤醒里要能给全文，更长的直接问用户。 */
+export const DELEGATE_SHOWN_MAX = 3500;
+/** 审批内容里接在请求后面的执行器自述。请求本身带着这几个字的不交席位：分不清哪一段是真的命令。 */
+export const REASON_MARK = '\n理由（执行器自述）：';
 
 /**
  * 只读角色要跑的命令为什么不交协调助手判（决定 83，2026-12-14 Willem「协调助手来判吧」，评估开关后面）；能交的返回 null。

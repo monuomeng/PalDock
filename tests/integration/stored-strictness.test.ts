@@ -45,6 +45,9 @@ async function noGrant(round: 'review' | 'solo', executor: Executor, approval: S
 const ASK = '问你:null';
 const everyAsk = Object.fromEntries(COMMANDS.map((c) => [c, ASK]));
 
+/** Codex 来问的都是要越过沙箱的；装依赖按审阅算。 */
+const CODEX = { ...Object.fromEntries(COMMANDS.map((c) => [c, '问你:launch_outside_sandbox'])), 'npm install': '问你:install_dependencies' };
+
 describe('库里留着的审批严格度 all', () => {
   it('有任务授权的那一轮（开发、调研，Claude、Codex）：结果和默认逐条相同，只有审计代码 allow:run_command_in_worktree 换成 allow:grant:run_commands', async () => {
     for (const role of ['developer', 'researcher'] as const) {
@@ -63,19 +66,19 @@ describe('库里留着的审批严格度 all', () => {
   it('审阅那一轮（没有任务授权）：Claude 时 all 每条都问你，默认只读命令和跑测试直接放行；Codex 两边都问你', async () => {
     expect(await noGrant('review', 'claude', 'all')).toEqual(everyAsk);
     expect(await noGrant('review', 'claude', 'worktree_auto')).toEqual({
-      ...everyAsk,
+      'rm a.txt': '问你:write', 'echo a > f': '问你:write', 'npm install': '问你:install_dependencies', 'mkdir -p x': '问你:write',
       ls: '放行:allow:run_command_in_worktree',
       'cat package.json': '放行:allow:run_command_in_worktree',
       'pnpm test': '放行:allow:run_command_in_worktree',
     });
     expect(await noGrant('review', 'codex', 'all')).toEqual(everyAsk);
-    expect(await noGrant('review', 'codex', 'worktree_auto')).toEqual(everyAsk);
+    expect(await noGrant('review', 'codex', 'worktree_auto')).toEqual(CODEX);
   });
 
-  it('单人模式下协调助手那一轮（没有任务授权）：Claude 时 all 每条都问你，默认工作目录内的命令直接放行、装依赖问你；Codex 两边都问你', async () => {
+  it('单人模式下协调助手那一轮（没有任务授权）：Claude 时 all 每条都问你，默认工作目录内的命令直接放行、装依赖交代批；Codex 除了装依赖都问你', async () => {
     expect(await noGrant('solo', 'claude', 'all')).toEqual(everyAsk);
-    expect(await noGrant('solo', 'claude', 'worktree_auto')).toEqual({ ...Object.fromEntries(COMMANDS.map((c) => [c, '放行:allow:run_command_in_worktree'])), 'npm install': ASK });
+    expect(await noGrant('solo', 'claude', 'worktree_auto')).toEqual({ ...Object.fromEntries(COMMANDS.map((c) => [c, '放行:allow:run_command_in_worktree'])), 'npm install': '交协调助手:install_dependencies' });
     expect(await noGrant('solo', 'codex', 'all')).toEqual(everyAsk);
-    expect(await noGrant('solo', 'codex', 'worktree_auto')).toEqual(everyAsk);
+    expect(await noGrant('solo', 'codex', 'worktree_auto')).toEqual({ ...CODEX, 'npm install': '交协调助手:install_dependencies' });
   });
 });

@@ -42,6 +42,7 @@ const TABLE: Record<GrantOp, { writer: GrantTier; readonly: GrantTier; me: Grant
 const HOST_CODES = [
   'deny:cancelled', 'deny:kickoff', 'deny:personal_readonly', 'deny:protected_path', 'deny:git_write', 'deny:readonly', 'ask:remote_change',
   'allow:read_job_log', 'allow:reply_readonly', 'allow:coordinator_readonly', 'deny:coordinator_test', 'allow:grant:inventory_worktrees',
+  'allow:delegate_readonly', 'deny:delegate_seat',
 ];
 
 describe('权限矩阵（docs/design/07-permission-matrix.md）', () => {

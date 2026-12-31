@@ -416,8 +416,8 @@ describe('任务代批（P4-15）', () => {
     expect(entries.find((e) => e.kind === 'decision')?.text).toBe(`批准了 ${a!.id}；依据：验收要装测试依赖\n现在：协调助手已批准，等待执行`);
   });
 
-  it('设置首页保存后那两句（AU-07）和实际行为一致：正在跑的一步按开始时的授权做完、下一步按新的；旧授权批的同范围例外作废；外面的审批等级点的时候按现在的', async () => {
-    expect(SAVED_GRANT_NOTE).toBe('正在跑的那一步按它开始时的设置做完，之后开始的步骤按新的走；按旧设置批过的「同范围不再问」一并作废。');
+  it('设置首页保存后那两句（AU-07）和实际行为一致：收紧马上生效；旧授权批的同范围例外作废；外面的审批等级点的时候按现在的', async () => {
+    expect(SAVED_GRANT_NOTE).toBe('收紧的马上生效，正在跑的那一步下一次请求就按新的判；放宽的从之后开始的步骤算起。按旧设置批过的「同范围不再问」一并作废。');
     expect(SAVED_REMOTE_NOTE).toBe('在飞书 / Telegram 上能批到哪一级马上按新的，已经发出去的审批也在点的时候按新的判断。');
     await setup();
     const { run, taskId } = await startNode('tester', () => codex);
@@ -434,10 +434,10 @@ describe('任务代批（P4-15）', () => {
     publishAll(store.grants.setProject(workspaceId, grant.version, { approver: 'me', network: 'off' }).events);
     expect(store.grants.exceptions(taskId)).toEqual([]);
 
-    // 正在跑的这一步：还按开始时的快照（联网交协调助手），但旧例外不再放行
+    // 正在跑的这一步：收紧马上生效，不再交协调助手，旧例外也不再放行
     void run.ask(command('pnpm install --frozen-lockfile', cwd));
     const [b] = await until(pending, (p) => p.length === 1, '同一步再要联网');
-    expect(b).toMatchObject({ routed_to: 'coordinator', grant_op: 'install_dependencies' });
+    expect(b).toMatchObject({ routed_to: null, grant_op: 'install_dependencies' });
 
     // 之后开始的一步：按新的，直接问你
     codex.runs.length = 0;
@@ -461,7 +461,7 @@ describe('任务代批（P4-15）', () => {
     void run.ask(command(`"${join(run.request.cwd, 'dist', 'snake.exe')}"`, run.request.cwd));
     const [a] = await until(pending, (p) => p.length === 1, '问你');
     expect(a!.routed_to).toBeNull();
-    expect(() => coordinator.decideApproval(coordinatorRun, a!.id, 'allow', '看着没问题')).toThrow(/没有交给你判断/);
+    expect(() => coordinator.decideApproval(deskRun(), a!.id, 'allow', '看着没问题')).toThrow(/没有交给你判断/);
     void run.ask(command('git push origin HEAD', run.request.cwd));
     const [, push] = await until(pending, (p) => p.length === 2, '推送问你');
     expect(push).toMatchObject({ routed_to: null, grant_op: 'push' });
@@ -1176,7 +1176,13 @@ describe('环境位置的写法（2026-12-10 监督线程：${env:X} 和指向�
 
 // 决定 83（2026-12-14 Willem「协调助手来判吧」「其他的按你的来」，评估开关后面）：只读角色（调研有授权、审阅没有）的 Claude 命令
 // 不在只读白名单里、不是跑测试时，宿主排除下面那几类以后交协调助手判；协调助手不在、项目设成「我来批」的照旧问你
-describe('只读角色的命令交协调助手判（决定 83，评估开关后面）', () => {
+/** 代批席位的一轮（只有它能判审批）。 */
+function deskRun(): string {
+  const desk = store.coordinator.delegateSession(workspaceId).record;
+  return store.runs.createRun({ subtaskId: desk.subtaskId, sessionId: desk.sessionId, runtime: 'claude' }).record.id;
+}
+
+describe('只读角色的命令交协调助手判（决定 83）', () => {
   /** 宿主当场的处理：放行 / 拒绝带审计代码；转成待批的写交给谁、按哪类授权。 */
   async function handling(run: FakeRun, what: Omit<RuntimeApprovalRequest, 'nativeRequestId'>): Promise<string> {
     const before = total();
@@ -1231,9 +1237,8 @@ describe('只读角色的命令交协调助手判（决定 83，评估开关后�
         const { run } = await readonlyRun(role);
         const cwd = run.request.cwd;
         writeFileSync(join(cwd, '.env'), 'X=1\n');
-        const today = role === 'researcher' ? '问你:write' : '问你:null';
-        // 开关关着：照旧（调研按改文件问你，审阅没有授权、直接问你）
-        expect(await handling(run, claudeCommand(INLINE, cwd))).toBe(today);
+        // 2026-12-31 起不看评估开关：关着也交
+        expect(await handling(run, claudeCommand(INLINE, cwd))).toBe(DELEGATED);
         setCoordinatorEval(true);
         expect(await handling(run, claudeCommand(INLINE, cwd))).toBe(DELEGATED);
         const asked = pending().at(-1)!;
@@ -1505,7 +1510,7 @@ describe('只读角色的命令交协调助手判（决定 83，评估开关后�
         setCoordinatorEval(true);
         if (why === 'me') store.grants.setProject(workspaceId, store.grants.project(workspaceId).version, { approver: 'me' });
         const { run } = await readonlyRun(role);
-        expect(await handling(run, claudeCommand(INLINE, run.request.cwd))).toBe(role === 'researcher' ? '问你:write' : '问你:null');
+        expect(await handling(run, claudeCommand(INLINE, run.request.cwd))).toBe('问你:write');
       });
     }
   }
@@ -1551,17 +1556,18 @@ describe('只读角色的命令交协调助手判（决定 83，评估开关后�
     }
   }
 
-  it('钉住唤醒里加的那一句；别的代批（调研联网）唤醒照旧：请求内容截 800 字、不加那一句', async () => {
+  it('钉住唤醒里加的那一句；别的代批（调研联网）也给全文、不加那一句', async () => {
     expect(READONLY_COMMAND_WAKE).toBe('这是只读角色要跑的命令：确认它不写文件、不联网、不碰项目外的路径才 allow；看不出来就 unsure');
     await setup();
     setCoordinatorEval(true);
     const { run } = await readonlyRun('researcher');
-    const long = `curl https://example.com/${'x'.repeat(900)}`;
+    const long = `curl https://example.com/${'x'.repeat(3400)}`;
     expect(await handling(run, claudeCommand(long, run.request.cwd))).toBe('交协调助手:network');
     const asked = pending().at(-1)!;
     coordinator.onEvents(store.events.since(0, 10_000).filter((e) => e.aggregateId === asked.id));
     const wake = store.coordinator.nextPendingWake(store.coordinator.delegateSession(workspaceId).record.sessionId)!.summary;
-    expect(wake).toContain(`请求内容：${long.slice(0, 800)}。`);
+    expect(wake).toContain(`请求内容：${long}。`);
+    expect(wake).toContain('请用 decide_approval 回复');
     expect(wake).not.toContain(READONLY_COMMAND_WAKE);
   });
 
@@ -1576,7 +1582,7 @@ describe('只读角色的命令交协调助手判（决定 83，评估开关后�
     expect(wake).toContain(`没有截断）：${INLINE}\n理由（执行器自述）：核对 十一月 合计`);
   });
 
-  it('个人空间那一轮、单人模式改完后的审阅（只读）：不会交出去，和开关关着一样', async () => {
+  it('个人空间那一轮不会交出去；单人模式改完后的审阅（只读）和团队的审阅一样交', async () => {
     await setup({ coordinatorLoop: true });
     const space = ensurePersonalSpace(store, join(root, 'data'));
     const spaceMain = store.coordinator.createMainSession(space.id, '主会话').record;
@@ -1595,7 +1601,7 @@ describe('只读角色的命令交协调助手判（决定 83，评估开关后�
     await until(() => supervisor.liveRunOf(subtaskId)?.ready, Boolean, '审阅开好');
     for (const on of [false, true]) {
       setCoordinatorEval(on);
-      expect(await handling(review, claudeCommand(INLINE, review.request.cwd)), `单人审阅 开关${on}`).toBe('问你:null');
+      expect(await handling(review, claudeCommand(INLINE, review.request.cwd)), `单人审阅 开关${on}`).toBe(DELEGATED);
     }
   });
 
@@ -1603,7 +1609,7 @@ describe('只读角色的命令交协调助手判（决定 83，评估开关后�
     await setup();
     setCoordinatorEval(true);
     const { run } = await readonlyRun('reviewer');
-    expect(await handling(run, command(INLINE, run.request.cwd))).toBe('问你:null');
-    expect(await handling(run, { ...claudeCommand(INLINE, run.request.cwd), detail: INLINE.slice(0, 20) })).toBe('问你:null');
+    expect(await handling(run, command(INLINE, run.request.cwd))).toBe('问你:write');
+    expect(await handling(run, { ...claudeCommand(INLINE, run.request.cwd), detail: INLINE.slice(0, 20) })).toBe('问你:write');
   });
 });

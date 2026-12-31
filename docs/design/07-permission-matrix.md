@@ -10,11 +10,15 @@
 1. 强制拒绝的几条（表二上半）。
 2. 远程变更一律问你（决定 85）。
 3. 宿主直接放行的几条（敏感 git 例外问你）。
-4. 只读角色的 Claude 命令（评估开关开着时，认得的形状交协调助手判）。
-5. 按任务授权路由（表一）：`routeByGrant` → 放行 / 交协调助手 / 问你。
-6. 没有工作目录的那一轮（协调助手的对话轮）：远程变更、测试拒绝、只读放行，其余问你。
+4. 只读角色的 Claude 命令（认得的形状交代批席位判）。
+5. 按授权路由（表一）：`routeByGrant` → 放行 / 代批 / 问你。团队里干活的步骤用开工时记下的任务授权；单人、审阅、协调助手自己的对话按项目授权现算（`scopeOf`），项目授权中途收紧的马上跟着收紧（`tightenScope`）。
+6. 没有工作目录的请求：远程变更问你，其余问你。
 
-最后都落到 `askApproval`：远程变更、敏感路径不交协调助手；交给协调助手的由 `CoordinatorService.decideApproval`（packages/application/src/coordinator.ts）判，它只认 `routedTo = coordinator`、不敏感、带授权类别（或只读请求）、不是远程变更的审批，协调助手拿不准、没按时答的回到你。
+**代批席位**（2026-12-31 Willem）：文中「交协调助手」都是指它。每条审批另起一轮，固定只读、在项目目录里但不占它、不用单人的工作树；自己要的权限只放行项目里不敏感的只读查看（`allow:delegate_readonly`），别的一律拒绝、不再往下转（`deny:delegate_seat`）。只有席位能决定审批，任何对话里的回合都不能，不管那一轮由谁的话开始。
+席位的「允许」生效前再核对一次：项目授权的版本、任务标题和这一步的目标、要运行的文件、发起的那一轮还在不在、有没有叫停，对不上就交回你（`staleDelegation`）。请求超过 3500 字、席位看不全的直接问你。个人空间、接着群的对话不进席位。
+做不到的：席位也是模型，请求内容本身仍可能影响它的判断；所以远程变更、敏感路径、越过授权的操作不交给它。
+
+最后都落到 `askApproval`：远程变更、敏感路径不交席位；交过去的由 `CoordinatorService.decideApproval`（packages/application/src/coordinator.ts）判，它只认代批席位那一轮、 `routedTo = coordinator`、不敏感、带授权类别（或只读请求）、不是远程变更的审批，协调助手拿不准、没按时答的回到你。
 
 四种处理：**自动放行**（宿主直接回 allow，记审计 `approval.auto allow:…`）、**协调助手代批**（审批 `routed_to = coordinator`）、**问你**（出卡片）、**强制拒绝**（宿主直接回 deny，记 `deny:…`，不出卡片）。
 
@@ -26,7 +30,7 @@
 |---|---|---|---|---|---|---|---|---|
 | read 读项目文件 | 自动放行 | 自动放行 | — | 无 | 宿主 `readRoute`（项目里的放行） | 读工具不来问的不经宿主（见下面「从不到宿主的命令」） | read-only / workspace-write 沙箱里读，不来问 | 无 |
 | write 改项目文件 | 自动放行 | 问你 | 否 | 访问「只读」→ 问你（团队、单人、审阅都一样，不交协调助手；干活途中改成只读，下一个请求起生效）；角色隔离「只读」→ 强制拒绝 | 宿主：`projectReadOnly` 在 `isAutoApproved` 前面判、只读时 `deny:readonly` | 文件工具的改动和会写的命令来问；宿主只看得到命令文本，`npm test` 这类放行的命令里面写不写文件看不到 | 访问「只读」时按只读沙箱起；沙箱里的改动不来问，所以干活途中改成只读，已经在跑的那一轮要到下一轮才换成只读沙箱 | 无 |
-| run_commands 运行构建和测试 | 自动放行 | 只读白名单和测试命令放行，其余见表二「只读角色的命令」 | 否 | 无（库里留着的角色审批严格度见表一下面那段） | 宿主：`isAutoApproved`、`runsTestsIn` | 工作目录内的普通命令宿主放行（`allow:run_command_in_worktree`） | 沙箱里跑，不来问；来问的是要越过沙箱 → 归 launch_outside_sandbox | 只读角色：开着时认得的形状交协调助手（决定 83 / 84） |
+| run_commands 运行构建和测试 | 自动放行 | 只读白名单和测试命令放行，其余见表二「只读角色的命令」 | 否 | 无（库里留着的角色审批严格度见表一下面那段） | 宿主：`isAutoApproved`、`runsTestsIn` | 工作目录内的普通命令宿主放行（`allow:run_command_in_worktree`） | 沙箱里跑，不来问；来问的是要越过沙箱 → 归 launch_outside_sandbox | 无（2026-12-31 起认得的形状都交代批，不看开关；决定 83 / 84） |
 | inventory_worktrees 盘点已登记的工作树 | 自动放行 | 自动放行 | — | 无 | 宿主：`grantOpFor` 认盘点、`allow:grant:inventory_worktrees` | 宿主看命令文本 | 未实测 | 无 |
 | install_dependencies 联网安装依赖 | 代批（联网「可代批」时），否则问你 | 问你 | 是 | 联网、审批人 | 宿主看命令文本（`classifyCommand`） | 只认命令里写明的；脚本里装的挡不住（能力表 host_text） | 沙箱整轮关网，装依赖直接失败、不来问（能力表注释） | 无 |
 | network 其他联网 | 代批（联网「可代批」时），否则问你 | 同左 | 是 | 联网、审批人 | 宿主看命令文本 | 同上（host_text） | 外网被沙箱挡住、不来问，本机回环挡不住（能力表 none） | 无 |
@@ -61,9 +65,9 @@
 | 读 git 凭据（.git/config、.git-credentials、git config、git remote -v） | 问你（敏感） | 否 | 否 | `SENSITIVE_GIT` | 同 | 同 | 无 |
 | 叫醒看长任务结果那一轮读自己的日志 | 自动放行 | — | 否 | `readsOnlyJobLogs`（`allow:read_job_log`） | 同 | 同 | 无 |
 | 答复轮（@ 某个助手、它没在干活） | 只读命令、跑测试放行；别的问你 | 否 | 否 | `replyReadsOnly`、`runsTestsIn`（`allow:reply_readonly`） | 同 | 同 | 无 |
-| 只读角色（调研、审阅）的 Claude 命令 | 只读白名单、跑测试放行；别的：调研按 write 问你，审阅问你 | 开关关着否 | 否 | `readOnlyCheck`、`runsTestsIn`；`READONLY_ROLE_OTHER_COMMANDS` | 见左 | Codex 用只读沙箱，不来问 | 开着：认得的形状（内联脚本、自己目录里的脚本文件、文本工具，决定 83 / 84）交协调助手判一次（`grantOp run_commands`、不带指纹）；第二层排除项目外、删除、联网、装依赖、git、写、系统、间接执行、往外发消息、远程变更、太长、看不见的字符 |
+| 只读角色（调研、审阅）的 Claude 命令 | 只读白名单、跑测试放行；别的：认得的形状（内联脚本、自己目录里的脚本文件、文本工具，决定 83 / 84）代批一次（`grantOp run_commands`、不带指纹），其余问你 | 认得的形状是 | 审批人 | `readOnlyCheck`、`runsTestsIn`；`READONLY_ROLE_OTHER_COMMANDS` | 见左 | Codex 用只读沙箱，不来问 | 无；第二层排除项目外、删除、联网、装依赖、git、写、系统、间接执行、往外发消息、远程变更、太长、看不见的字符 |
 | 每一句都只读但有变量展开不出 | 按 read_outside（代批） | 是 | 审批人 | `grantOpFor` | 同 | 同 | 无 |
-| 协调助手自己那一轮（对话） | 一律问你 | 否 | 单人模式按单人设置 | `askApproval` | 同 | 同 | 开着：只读命令放行（`allow:coordinator_readonly`），跑测试拒绝（`deny:coordinator_test`），Claude 不给 PowerShell、Codex 不起子代理 |
+| 协调助手自己那一轮（对话） | 确定只读的命令放行（`allow:coordinator_readonly`），改文件问你，别的按只读角色走表一 | 跑测试、认得的形状、读项目外这些是 | 审批人；单人模式按单人设置 | `coordinatorReadsProject`、`routeByGrant` | 同 | 同 | 开着：跑测试拒绝（`deny:coordinator_test`），Claude 不给 PowerShell、Codex 不起子代理 |
 | 单人模式的那个助手 | 按单人设置的隔离和审批严格度（`runPolicy`；库里的 high_only 按 worktree_auto 算），默认和开发一样放行工作目录内的命令 | 按授权 | 单人设置 | `runPolicy` | 同开发 | 同开发 | 无 |
 
 ## 从不到宿主的命令（Claude）

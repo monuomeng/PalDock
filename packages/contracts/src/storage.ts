@@ -288,6 +288,8 @@ export interface NewWake {
   trigger: WakeTrigger;
   dedupeKey: string;
   summary: string;
+  /** 最多留多少字，缺省 2000；代批席位的唤醒要给请求全文，另外给大。 */
+  maxLength?: number;
 }
 
 /** 协调助手主会话：会话、唤醒、通知、滚动摘要。 */

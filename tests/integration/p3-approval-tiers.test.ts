@@ -151,6 +151,12 @@ const pending = () => store.db.all<{ id: string; risk_level: string; sensitive: 
 );
 const audit = (action: string) => store.db.all<{ result: string }>(`SELECT result FROM audit_log WHERE action = ? ORDER BY id`, action).map((r) => r.result);
 
+/** 代批席位的一轮（只有它能判审批）。 */
+function deskRun(): string {
+  const desk = store.coordinator.delegateSession(workspaceId).record;
+  return store.runs.createRun({ subtaskId: desk.subtaskId, sessionId: desk.sessionId, runtime: 'claude' }).record.id;
+}
+
 describe('项目外只读的审批分层', () => {
   it('助手这一轮自己生成的文件（Run 开始后在项目外新建）：自动放行，记 approval.auto', async () => {
     await setup();
@@ -169,7 +175,7 @@ describe('项目外只读的审批分层', () => {
     const answer = run.ask(read(join(homedir(), '.ssh', 'id_ed25519')));
     const [a] = await until(pending, (p) => p.length === 1, '待审批');
     expect(a).toMatchObject({ risk_level: 'high', sensitive: 1, routed_to: null, access: 'read' });
-    expect(() => coordinator.decideApproval(coordinatorRun, a!.id, 'allow', '看起来需要')).toThrow(/没有交给你判断/);
+    expect(() => coordinator.decideApproval(deskRun(), a!.id, 'allow', '看起来需要')).toThrow(/没有交给你判断/);
     tasks.decideApproval(a!.id, a!.version, 'allow_once');
     expect(await answer).toBe('allow_once');
   });
@@ -191,7 +197,9 @@ describe('项目外只读的审批分层', () => {
     const [a] = await until(pending, (p) => p.length === 1, '待审批');
     expect(a).toMatchObject({ risk_level: 'medium', routed_to: 'coordinator', sensitive: 0 });
     expect(() => coordinator.decideApproval(run.request.runId, a!.id, 'allow', '我自己批')).toThrow();
-    expect(coordinator.decideApproval(coordinatorRun, a!.id, 'allow', '要和参考图比对')).toMatchObject({ status: 'approved' });
+    // 主对话那一轮也不行：里面有别人说过的话
+    expect(() => coordinator.decideApproval(coordinatorRun, a!.id, 'allow', '主对话来批')).toThrow(/只在代批席位里判/);
+    expect(coordinator.decideApproval(deskRun(), a!.id, 'allow', '要和参考图比对')).toMatchObject({ status: 'approved' });
     expect(await answer).toBe('allow_once');
     expect(audit('approval.coordinator')).toEqual(['allow: 要和参考图比对']);
     expect(store.runs.getApproval(a!.id)!.decidedVia).toBe('coordinator');
@@ -202,7 +210,7 @@ describe('项目外只读的审批分层', () => {
     const run = await startNode();
     void run.ask(read(join(outside, 'reference.png')));
     const [a] = await until(pending, (p) => p.length === 1, '待审批');
-    coordinator.decideApproval(coordinatorRun, a!.id, 'unsure', '不确定是不是这张');
+    coordinator.decideApproval(deskRun(), a!.id, 'unsure', '不确定是不是这张');
     expect(store.runs.getApproval(a!.id)!.routedTo).toBeNull();
     // 第二个：没人答复，超时后交回
     void run.ask(read(join(outside, 'other.png')));

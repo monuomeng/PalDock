@@ -63,7 +63,7 @@ export function grantLines(rules: readonly GrantRule[]): string[] {
  * 授权在每一步（Run）开始时记一份快照，正在跑的那一步按快照做完；项目授权一改，按旧授权批过的同范围例外作废；
  * 外部渠道的审批等级在点按钮时按项目现在的等级判断。
  */
-export const SAVED_GRANT_NOTE = '正在跑的那一步按它开始时的设置做完，之后开始的步骤按新的走；按旧设置批过的「同范围不再问」一并作废。';
+export const SAVED_GRANT_NOTE = '收紧的马上生效，正在跑的那一步下一次请求就按新的判；放宽的从之后开始的步骤算起。按旧设置批过的「同范围不再问」一并作废。';
 export const SAVED_REMOTE_NOTE = '在飞书 / Telegram 上能批到哪一级马上按新的，已经发出去的审批也在点的时候按新的判断。';
 
 /** 共享当前分支时多说的一句（这条拒绝不在授权档位里，宿主按命令拦）。 */
