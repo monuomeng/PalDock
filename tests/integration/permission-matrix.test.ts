@@ -42,7 +42,7 @@ const TABLE: Record<GrantOp, { writer: GrantTier; readonly: GrantTier; me: Grant
 const HOST_CODES = [
   'deny:cancelled', 'deny:kickoff', 'deny:personal_readonly', 'deny:protected_path', 'deny:git_write', 'deny:readonly', 'ask:remote_change',
   'allow:read_job_log', 'allow:reply_readonly', 'allow:coordinator_readonly', 'deny:coordinator_test', 'allow:grant:inventory_worktrees',
-  'allow:delegate_readonly', 'deny:delegate_seat',
+  'allow:delegate_readonly', 'deny:delegate_seat', 'allow:look', 'deny:env_names', 'deny:credential_sweep', 'deny:git_remote_redacted', 'ask:script_credentials', 'deny:split_request', 'deny:readonly_install', 'deny:judge_failed',
 ];
 
 describe('权限矩阵（docs/design/07-permission-matrix.md）', () => {
@@ -89,8 +89,9 @@ describe('权限矩阵（docs/design/07-permission-matrix.md）', () => {
     expect(claude).toContain(`'--permission-mode', 'default'`);
     expect(claude).toContain(`'--setting-sources', ''`);
     expect(claude).toContain(`'--strict-mcp-config'`);
+    expect(claude).toContain(`ask: ['Bash', 'PowerShell', 'Grep'`);
     expect(read('packages/runtime-codex/src/codex-adapter.ts')).toContain(`const THREAD_POLICY = { sandbox: 'workspace-write', approvalPolicy: 'on-request' } as const;`);
-    for (const flag of ['--permission-mode default', "--setting-sources ''", '--strict-mcp-config', 'sandbox: workspace-write', 'approvalPolicy: on-request']) expect(DOC, flag).toContain(flag);
+    for (const flag of ['--permission-mode default', "--setting-sources ''", '--strict-mcp-config', '--settings', 'sandbox: workspace-write', 'approvalPolicy: on-request']) expect(DOC, flag).toContain(flag);
   });
 
   // P5-04：偏好只影响怎么说话和提醒。审批、权限、命令判定、授权都不读偏好表；读它的只有下面这几处（加一处先改这里；delivery.ts 是通知规则经 effectiveFocus 管「打不打断」和压住的事什么时候告诉你，不管「放不放行」；personal-data.ts 是偏好页「个人数据」导出时把偏好原样写进文件）

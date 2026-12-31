@@ -19,6 +19,9 @@ type RolePatch = Omit<CommandArgsOf<'project.setRole'>, 'workspaceId' | 'role' |
 type GrantPatch = Omit<CommandArgsOf<'project.setGrant'>, 'workspaceId' | 'expectedVersion' | 'confirmFull'>;
 
 const ISOLATION_OPTION: Record<RoleIsolation, string> = { worktree: '独立工作目录', direct: '直接在项目目录里改', readonly: '只读' };
+/** 「只读」挡不住的两处（2026-12-31 Willem：做不到的要在界面上说明，不能当成强制隔离）。 */
+const READONLY_LIMITS =
+  '只读有两处挡不住：Claude 运行放行的命令（例如 npm test）时，命令里面写不写文件 PalDock 看不到；Codex 正在跑的那一轮，要到它下一轮才换成只读。';
 const ACCESS_OPTION = { project: '当前项目', readonly: '只读', full: '完全访问' } as const;
 const APPROVER_OPTION = { coordinator: '协调助手代批', me: '我来批' } as const;
 const NETWORK_OPTION = { delegated: '联网安装依赖可由协调助手按任务代批', off: '联网一律问我' } as const;
@@ -493,6 +496,7 @@ function grantSection(view: ProjectAssistantsView, act: Act): HTMLElement {
     { class: 'grant' },
     h('p', { class: 'rule' }, view.grantRule),
     row({ key: 'access', label: '助手能碰的范围', options: ACCESS_OPTION, current: grant.access, confirm: (v) => (v === 'full' ? FULL_WARNING : null), save: (access) => setGrant({ access }, access === 'full') }),
+    grant.access === 'readonly' ? h('p', { class: 'hint' }, READONLY_LIMITS) : null,
     row({ key: 'approver', label: '需要批准时', options: APPROVER_OPTION, current: grant.approver, save: (approver) => setGrant({ approver }) }),
     row({ key: 'network', label: '联网', options: NETWORK_OPTION, current: grant.network, save: (network) => setGrant({ network }) }),
     row({

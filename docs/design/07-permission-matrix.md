@@ -54,7 +54,7 @@
 | 规则 | 处理 | 能代批吗 | 设置改得了吗 | 在哪判（审计代码） | Claude | Codex | 评估开关的差别 |
 |---|---|---|---|---|---|---|---|
 | 任务已叫停 | 回 cancel | 否 | 否 | `onApprovalRequest`（`deny:cancelled`） | 同 | 同 | 无 |
-| 开工会那一轮 | 强制拒绝一切 | 否 | 否 | `onApprovalRequest`（`deny:kickoff`） | 同 | 同 | 无 |
+| 开工会那一轮 | 只看项目里不敏感的东西放行，别的强制拒绝 | 否 | 否 | `justLooks`（`allow:look`）、`onApprovalRequest`（`deny:kickoff`） | 同 | 同 | 无 |
 | 个人空间里不是纯只读的请求 | 强制拒绝 | 否 | 否 | `onApprovalRequest` + `readsOnly`（`deny:personal_readonly`） | 同 | 同 | 无 |
 | 分支被移动了 | 强制拒绝 | 否 | 否 | `branchMoved` | 同 | 同 | 无 |
 | 写同仓库其他工作树、git 管理目录 | 强制拒绝 | 否 | 否 | `protectedWriteHit`（`deny:protected_path`） | 命令文本、文件工具、权限请求里看得到的 | 同左（沙箱另外也挡） | 无 |
@@ -62,7 +62,15 @@
 | 只读一轮改文件 | 强制拒绝 | 否 | 角色隔离 | `onApprovalRequest`（`deny:readonly`） | 同 | 只读沙箱本来就改不了 | 无 |
 | **远程变更**（发布、部署、远程登录和执行、远程传文件、云平台命令行、改凭据、上传、改 GitHub / GitLab、往外发邮件或消息、连别的机器上的数据库，决定 85） | 问你，每次都问，高风险，不带授权和指纹 | **否**（decideApproval 也拒） | 否（不看联网、审批人、完全访问、角色） | `asksRemoteChange` + `askApproval` 兜底，认法 `remoteChangeOf`（packages/domain/src/remote-change.ts）（`ask:remote_change:<类>`）；托管进程同样不按例外启动；决定 83 第二层返回 `remote` | 命令里写明的（含包装和转交、bash -c、cmd /c、powershell -Command、find -exec 里的，认法见 findings 决定 85）；包在项目脚本、make、变量里的，喂给 shell 的文字、内联脚本里起的进程、表里没登记的包装程序后面的命令、docker exec 进容器以后的命令、事先 export 的数据库地址和配置文件里的地址、只在跑测试或脚本时带的数据库地址（`DATABASE_URL=… npm test`）、别的迁移工具等认不出（指南「已知认不出来的写法」） | 来问的才看得到；沙箱默认关网，一般会来问；用户自己的 Codex 配置打开沙箱联网时看不到（未实测） | 无 |
 | **认不得的 git 操作**（不在只读和本地写名单里的子命令、`git config` 写入、强改或删引用、带进来的配置不在无害名单里、命令名或子命令是变量或替换；2026-12-23） | 问你 | 否 | 否 | `gitAskOf`（`ask:git:<类>`）；当前工作区里强改或删引用归上面那条拒绝 | 命令文本；脚本文件和 npm run 里面调的看不见 | 沙箱里能跑的不来问 | 不交协调助手，不按本任务内同范围记住 |
-| 读 git 凭据（.git/config、.git-credentials、git config、git remote -v） | 问你（敏感） | 否 | 否 | `SENSITIVE_GIT` | 同 | 同 | 无 |
+| 读项目里的真实 `.env`（2026-12-31 Willem：直接读要他批） | 第一次拒绝，把变量名（不带值）告诉它；这一轮里再读，问你。`.env.example` 这类样例照常放行；程序自己拿 `--env-file` 当配置的不算读 | 否 | 否 | `guardsCredentials`（`deny:env_names`） | 命令文本、读文件工具 | 沙箱里读，不来问；挡不住 | 无 |
+| 读项目里别的凭据文件（*.pem、*.key、id_rsa、.npmrc 这些） | 问你（敏感） | 否 | 否 | `guardsCredentials`、`readRoute` | 同上 | 同上 | 无 |
+| 递归搜索会扫到凭据文件 | 第一次拒绝并告诉它怎么排除，原样再来问你 | 否 | 否 | `guardsCredentials`（`deny:credential_sweep`） | 命令文本 | 同上 | 无 |
+| package.json 里的脚本正文（npm test、npm run build） | 每次现读正文，按正文归类：有发布、远程变更、认不得的 git、直接打出凭据的问你；只读的轮次里脚本和任务开始时不一样、展开不全的代批 | 按归出来的类 | 同那一类 | `lookAtScripts`（`ask:script_credentials`） | 看得到正文；正文里 `node x.mjs` 那个文件、make、mvn、gradle 里面做什么看不到 | 沙箱里跑，不来问 | 无 |
+| 太长、有换行，席位看不全 | 第一次拒绝并告诉它拆成几条，这一轮里再来问你（「我来批」时直接问你） | 拆开后按各条 | 审批人 | `askToSplit`（`deny:split_request`） | 能收到说明 | 协议里没有放说明的地方，直接问你 | 无 |
+| 只读角色装依赖 | 第一次拒绝并说明不归它装，再来问你 | 否 | 审批人 | `routeByGrant`（`deny:readonly_install`） | 同上 | 同上 | 无 |
+| 宿主判断时自己出错 | 拒绝并说明，不放行、不让执行器干等 | 否 | 否 | `deny:judge_failed` | 同 | 拒绝，没有说明 | 无 |
+| 看远端地址（git remote -v、get-url） | 宿主先跑一遍：地址里没有凭据就按只列名字放行，有凭据就拒绝，把去掉凭据的结果给它 | 否 | 否 | `remoteLook`（`deny:git_remote_redacted`） | 同 | 同 | 无 |
+| 读 git 凭据（.git/config、.git-credentials、git config） | 问你（敏感） | 否 | 否 | `SENSITIVE_GIT` | 同 | 同 | 无 |
 | 叫醒看长任务结果那一轮读自己的日志 | 自动放行 | — | 否 | `readsOnlyJobLogs`（`allow:read_job_log`） | 同 | 同 | 无 |
 | 答复轮（@ 某个助手、它没在干活） | 只读命令、跑测试放行；别的问你 | 否 | 否 | `replyReadsOnly`、`runsTestsIn`（`allow:reply_readonly`） | 同 | 同 | 无 |
 | 只读角色（调研、审阅）的 Claude 命令 | 只读白名单、跑测试放行；别的：认得的形状（内联脚本、自己目录里的脚本文件、文本工具，决定 83 / 84）代批一次（`grantOp run_commands`、不带指纹），其余问你 | 认得的形状是 | 审批人 | `readOnlyCheck`、`runsTestsIn`；`READONLY_ROLE_OTHER_COMMANDS` | 见左 | Codex 用只读沙箱，不来问 | 无；第二层排除项目外、删除、联网、装依赖、git、写、系统、间接执行、往外发消息、远程变更、太长、看不见的字符 |
@@ -70,12 +78,17 @@
 | 协调助手自己那一轮（对话） | 确定只读的命令放行（`allow:coordinator_readonly`），改文件问你，别的按只读角色走表一 | 跑测试、认得的形状、读项目外这些是 | 审批人；单人模式按单人设置 | `coordinatorReadsProject`、`routeByGrant` | 同 | 同 | 开着：跑测试拒绝（`deny:coordinator_test`），Claude 不给 PowerShell、Codex 不起子代理 |
 | 单人模式的那个助手 | 按单人设置的隔离和审批严格度（`runPolicy`；库里的 high_only 按 worktree_auto 算），默认和开发一样放行工作目录内的命令 | 按授权 | 单人设置 | `runPolicy` | 同开发 | 同开发 | 无 |
 
+**席位等待期间**：请求里提到的每个文件（脚本、数据）和运行目录的 package.json、.npmrc 变了，席位的允许就不算数，交回你；脚本再引用的别的文件看不到。「本任务内同范围」绑定命令、脚本内容、包配置、授权版本，12 小时过期。
+
+**Claude 的 Shell 停在哪**：`cd` 之后它会留在那个目录，请求里不带。宿主按放行过的 cd 记一个大概位置，只用来找文件；说不准时从项目根目录再看一遍，还说不准的代批。读凭据的判断两处都看。
+
 ## 从不到宿主的命令（Claude）
 
 PalDock 启动 Claude Code 用 `--permission-mode default`、`--setting-sources ''`、`--strict-mcp-config`（packages/runtime-claude/src/claude-adapter.ts），只对 PalDock 自己的 MCP 桥用 `--allowedTools mcp__<桥>`。宿主只能处理 Claude Code 来问的请求：
 
 - PalDock 的 MCP 工具：整体放行，不来问（交付、提计划这些由宿主自己的接口判）。
-- Claude Code 自己认为只读的：读文件、搜索（Read、Grep、Glob）和它自己内置的只读命令清单，**推测**不会来问宿主（未实测）。第四到第六次探针里审阅那一轮「cd 自己目录 && git status && cat …」这几条宿主没有记录，可能就是这个原因（未确认；d-eval 现在记 toolResults，真实验收时能看出来）。
+- Claude Code 自己认为只读的命令（cat、grep -r、git diff）**默认不来问**（2.1.358 离线实测；只写 Read 规则时 Bash 的 `cat .env` 照样不来问）。所以 PalDock 用 `--settings` 加了 ask 规则：Bash、PowerShell、Grep 全部来问，Read 只在文件名像凭据时来问；普通查看由宿主当场放行（`allow:look`），用户感觉不到。
+- 仍然不来问的：Read 读普通文件、Glob。脚本自己打开的文件宿主也看不到。
 - 所以表里「自动放行」以外的处理，只对**来问的**请求成立；脚本内部、运行时拼出来的动作宿主看不到（能力表的 host_text）。
 
 Codex 用 `sandbox: workspace-write`、`approvalPolicy: on-request`（只读一轮 `read-only`）（packages/runtime-codex/src/codex-adapter.ts）：沙箱里能做的不来问，来问的都是要越过沙箱的。沙箱的联网、写入范围还受用户自己的 `~/.codex/config.toml` 影响（未实测）。
