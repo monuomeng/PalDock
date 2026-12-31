@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { deletesRoot } from './root-delete.js';
+import { deletesCredentials, deletesRoot } from './deletes.js';
 
 const base = mkdtempSync(join(tmpdir(), 'paldock-root-delete-'));
 const own = join(base, 'repo');
@@ -38,4 +38,14 @@ describe('删的是不是整个项目', () => {
     expect(deletesRoot('rm -rf .', own, [join(own, 'src'), own])).toBe(true);
     expect(deletesRoot('rm -rf ..', own, [join(own, 'src')])).toBe(true);
   });
+});
+
+describe('点名删真实的凭据文件', () => {
+  for (const file of ['.env', 'packages/pa/.env', '.env.example', 'src/a.ts']) writeFileSync(join(own, file), 'x');
+  const found = (c: string) => deletesCredentials(c, [own], (p) => /[\\/]\.env$/.test(p));
+  it.each([
+    ...['rm .env', 'rm -f ./.env', 'rm src/a.ts .env', 'unlink .env', 'shred -u .env', 'cd packages/pa && rm .env', 'sudo rm .env', '(rm .env)', 'echo .env | xargs rm', 'bash -c "rm .env"'],
+    ...['del .env', 'del /q .env', 'erase .env', 'cmd /c "del .env"', 'Remove-Item .env', 'ri -Force .env', 'Remove-Item -LiteralPath:.env', 'Remove-Item src/a.ts,.env', "Start-Process cmd -ArgumentList '/c','del .env'", `node -e "require('fs').unlinkSync('.env')"`],
+  ])('算：%s', (command) => expect(found(command)).toBe(true));
+  it.each(['rm .env.example', 'rm src/a.ts', 'rm src/.env', 'rm -rf packages/pa', 'rm *.env', 'rm $F', 'echo rm .env', 'ls -la .env', 'git commit -m "rm .env"', 'grep rm .env'])('不算：%s', (command) => expect(found(command)).toBe(false));
 });

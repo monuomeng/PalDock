@@ -274,6 +274,15 @@ describe('换一份 package.json 跑脚本', () => {
     expect.soft(await ask(run, 'cd src && rm -rf .')).toBe('交协调助手:delete_in_project');
   });
 
+  it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：点名删凭据文件的问用户，样例和别的文件照旧', async (who) => {
+    const run = await workspace(who);
+    for (const f of ['.env', 'conf/.env', '.env.example', 'src/a.ts']) put(f, 'A_KEY=1');
+    for (const c of ['rm .env', 'unlink conf/.env', 'cd conf && rm .env', 'bash -c "rm -f .env"']) expect.soft(await ask(run, c), c).toBe('问你:null');
+    for (const c of ['Remove-Item .env', 'ri conf/.env', 'cmd /c "del .env"', 'erase .env']) expect.soft(await h.handling(run, { ...command(c, h.repo), shell: 'powershell' }), c).toBe('问你:null');
+    if (who === '审阅' || who === '协调助手') return;
+    for (const c of ['rm .env.example', 'rm src/a.ts']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+  });
+
   it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
     const run = await workspace(who);
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { report: 'node scripts/a.mjs' } }));

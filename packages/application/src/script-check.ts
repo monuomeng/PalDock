@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { CD_WORD, cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 import { dynamicNames, isComputed } from './dynamic-names.js';
-import { deletesRoot } from './root-delete.js';
+import { deletesRoot } from './deletes.js';
 
 /**
  * npm / pnpm / yarn 跑的脚本现在写的是什么（2026-12-31 Willem 补充二：测试和构建入口看实际脚本和它的变化，不能只信命令名）。

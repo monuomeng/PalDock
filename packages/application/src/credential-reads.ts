@@ -35,7 +35,7 @@ const SKIP_DIRS = new Set(['node_modules', '.pnpm-store', '.venv']);
 
 /** 只看名字、属性，或只往里写的段；后面接着把名字交给别的程序读的不算（见 FEEDS）。 */
 const NAMES_ONLY =
-  /^(?:ls|dir|gci|Get-ChildItem|stat|test|\[|Test-Path|Get-Item|Resolve-Path|realpath|basename|dirname|echo|printf|Write-(?:Output|Host)|rm|del|Remove-Item|touch|mkdir|chmod|cd|pushd|Set-Location|which|git(?:\s+--no-pager)?\s+(?:add|rm|status|commit|check-ignore|ls-files))(?=\s|$)/i;
+  /^(?:ls|dir|gci|Get-ChildItem|stat|test|\[|Test-Path|Get-Item|Resolve-Path|realpath|basename|dirname|echo|printf|Write-(?:Output|Host)|rm|unlink|del|erase|ri|Remove-Item|touch|mkdir|chmod|cd|pushd|Set-Location|which|git(?:\s+--no-pager)?\s+(?:add|rm|status|commit|check-ignore|ls-files))(?=\s|$)/i;
 const FEEDS = /^(?:xargs|parallel|while|cat|gc|type|Get-Content|Select-String|sls|ForEach-Object|foreach|%)(?=\s|$)/i;
 /** 夹在中间、只挑名字或只排序的段：后面接着读的还是前面列出来的那些。 */
 const PASSES = /^(?:Where-Object|where|\?|Sort-Object|sort|Select-Object|select|head|tail|uniq|[ef]?grep|sed|awk)(?=[\s{]|$)/i;

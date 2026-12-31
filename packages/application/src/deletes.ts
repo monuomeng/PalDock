@@ -1,14 +1,25 @@
 import { isAbsolute, resolve } from 'node:path';
 import { CD_WORD, cdTarget, inlineCode, programsOf, segments, wrappedScripts } from '@paldock/domain';
 import { isInsideReal } from '@paldock/platform';
+import { statOf } from './script-check.js';
 
 /**
  * 命令要删的是不是整个项目：根目录本身（. ./ "$PWD" ../项目名）、它的上级，或根目录下的全部（* ./* *.*）。
  * 只看命令里写出来的目标；from 是起跑的目录，说不准的几个都给。项目里别的目录（src、dist）不算。
  */
-export function deletesRoot(command: string, own: string, from: readonly string[]): boolean {
+export const deletesRoot = (command: string, own: string, from: readonly string[]): boolean => deletes(command, from, (word, dir) => coversRoot(word, dir, own));
+
+/** 命令里直接点名要删真实的凭据文件（读它要用户批的那一类；样例文件不算）。通配、整个目录、变量算出来的名字看不出来（已知限制）。 */
+export const deletesCredentials = (command: string, from: readonly string[], sensitive: (path: string) => boolean): boolean =>
+  deletes(command, from, (word, dir) => {
+    const path = resolve(dir, word);
+    return !/[*?$`%]/.test(word) && sensitive(path) && statOf(path)?.isFile() === true;
+  });
+
+/** 命令里写出来的删除目标，从 from 起的哪个目录算上符合 hits 就算。 */
+function deletes(command: string, from: readonly string[], hits: (word: string, dir: string) => boolean): boolean {
   let dirs = [...from];
-  const covers = (word: string): boolean => dirs.some((dir) => coversRoot(word, dir, own));
+  const covers = (word: string): boolean => dirs.some((dir) => hits(word, dir));
   const walk = (part: string): boolean => {
     const parts = segments(part) ?? part.split(/[\r\n;|&]+/).map((text) => ({ text: text.trim(), piped: false }));
     let source: string | null = null;
@@ -53,18 +64,18 @@ export function deletesRoot(command: string, own: string, from: readonly string[
   return walk(command.replace(HERE, '.'));
 }
 
-const DELETERS = /^(?:rm|rmdir|rd|del|erase|remove-item|ri|rimraf|del-cli|trash)$/;
+const DELETERS = /^(?:rm|rmdir|rd|del|erase|remove-item|ri|rimraf|del-cli|trash|unlink|shred)$/;
 /** 现在所在的目录，几种写法。 */
 const HERE = /\$\(\s*pwd\s*\)|`pwd`|\$\{PWD\}|\$PWD(?:\.Path)?\b|\(\s*(?:Get-Location|gl|pwd)\s*\)(?:\.Path)?|%CD%/gi;
 const FIND_DELETES = /(?:^|\s)-(?:delete|(?:exec|execdir|ok|okdir)\s+(?:\S*\/)?(?:rm|rmdir|unlink|shred))(?=\s|$)/;
 /** 内联代码里删目录的调用，目标是写死的字符串或当前目录。 */
-const CODE_DELETES = /\b(?:rm|rmSync|rmdir|rmdirSync|rmtree|rm_rf|rm_r|remove_dir|remove|removeSync|emptyDir|emptyDirSync|rimraf|rimrafSync|sync)\s*\(\s*(?:(["'`])(.*?)\1|process\.cwd\(\)|os\.getcwd\(\)|Dir\.pwd)/g;
+const CODE_DELETES = /\b(?:rm|rmSync|rmdir|rmdirSync|rmtree|rm_rf|rm_r|remove_dir|remove|removeSync|unlink|unlinkSync|emptyDir|emptyDirSync|rimraf|rimrafSync|sync)\s*\(\s*(?:(["'`])(.*?)\1|process\.cwd\(\)|os\.getcwd\(\)|Dir\.pwd)/g;
 const DOTNET_DELETES = /\bDirectory\]::Delete\(\s*(["'])(.*?)\1/gi;
 
-/** 不是选项的词；PowerShell 用逗号写几个目标，-Include、-Filter 限定了只删一部分。 */
+/** 不是选项的词，和写在冒号后面的值（-Path:a）；PowerShell 用逗号写几个目标，-Include、-Filter 限定了只删一部分。 */
 function operands(args: readonly string[]): string[] {
   if (args.some((a) => /^-(?:Include|Filter)$/i.test(a))) return [];
-  return args.filter((a, i) => !/^(?:-|\/[a-z](?:$|[:/]))/i.test(a) && !/^-(?:Exclude|ErrorAction|ea|Stream)$/i.test(args[i - 1] ?? '')).flatMap((a) => a.split(',')).filter(Boolean);
+  return args.filter((a, i) => !/^(?:-|\/[a-z](?:$|[:/]))/i.test(a) && !/^-(?:Exclude|ErrorAction|ea|Stream)$/i.test(args[i - 1] ?? '')).concat(args.flatMap((a) => /^-(?:Path|LiteralPath|LP|PSPath):(.+)$/i.exec(a)?.[1] ?? [])).flatMap((a) => a.split(',')).filter(Boolean);
 }
 
 /** 列目录的命令会把哪些目录下的东西全列出来；按名字、大小、时间筛过的不算。 */

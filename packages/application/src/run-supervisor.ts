@@ -161,7 +161,7 @@ import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type Proce
 import { HOST_SOURCE } from './stop-service.js';
 import { credentialRead, envNames, holdsCredentials, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
-import { deletesRoot } from './root-delete.js';
+import { deletesCredentials, deletesRoot } from './deletes.js';
 import { configSha256, fileState, inPackageDirs, lookAtScripts, scriptFinder, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
@@ -2128,11 +2128,16 @@ export class RunSupervisor {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:read_job_log');
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
+      const from = request.cwd ? [request.cwd] : [...new Set([live.shellDir ?? own, ...(live.shellLost ? [own] : [])])];
+      if (request.kind === 'command' && deletesCredentials(request.command ?? '', request.cwd ? from : [...from, own], (p) => this.sensitive(p))) {
+        this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'ask:delete_credential');
+        return this.askApproval(live, { ...request, userOnly: { kind: 'delete_credential', note: '会删掉真实的凭据文件（.env、密钥这类），一般不在 git 里，删了找不回来。' } }, undefined);
+      }
       if (this.guardsCredentials(live, request)) return;
       // 搜索里排除掉的名字（--exclude=.env）不是要读的东西，后面的规则按去掉它们判；审批里给人看的仍是原文
       if (request.kind === 'command' && request.command) request = judgedAs(request, withoutExcludes(request.command));
       if (this.asksGit(live, request)) return;
-      if (request.kind === 'command' && deletesRoot(request.command ?? '', own, request.cwd ? [request.cwd] : [...new Set([live.shellDir ?? own, ...(live.shellLost ? [own] : [])])])) return this.asksRootDelete(live, request);
+      if (request.kind === 'command' && deletesRoot(request.command ?? '', own, from)) return this.asksRootDelete(live, request);
       // 按词看像碰了项目外（grep "/api/users" src、awk 的 /正则/），但每一段都认得、位置都核对过在自己目录里：不算
       if (operation === 'write_outside_worktree' && this.looks(live, request)?.sure) operation = 'run_command_in_worktree';
       // npm test、npm run build 这类：按 package.json 里现在写的正文判，不只看命令名
