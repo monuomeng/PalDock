@@ -288,16 +288,16 @@ describe('换一份 package.json 跑脚本', () => {
   it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：改写已有凭据文件的问用户，直接写和写在脚本里一样；第一次生成、写样例和别的文件照旧', async (who) => {
     const run = await workspace(who);
     for (const f of ['.env', 'conf/.env', '.env.example', 'src/a.ts']) put(f, 'A_KEY=1');
-    put('package.json', JSON.stringify({ scripts: { clear: 'rm .env', reset: 'cp .env.example .env', fill: 'npm run fill2', fill2: 'echo A=1 >> .env', sample: 'cp .env.example src/sample.txt' } }));
+    put('package.json', JSON.stringify({ scripts: { clear: 'rm .env', reset: 'cp .env.example .env', fill: 'npm run fill2', fill2: 'echo A=1 >> .env', sample: 'cp .env.example src/sample.txt', key: 'echo "KEY=$(uuidgen)" > ".env"', back: 'cp conf/.env .' } }));
     const asked = async (what: Ask, c: string) => {
       expect.soft(await h.handling(run, what), c).toBe('问你:null');
       expect.soft(h.lastApproval().routed_to, c).toBeNull();
     };
-    for (const c of ['echo A=1 > .env', 'echo A=1 >> .env', '> .env', 'npm test > .env 2>&1', 'cat > .env <<EOF\nA=1\nEOF', 'cd conf && echo x > .env', 'bash -c "echo x > conf/.env"', 'cp src/a.ts .env', 'cp .env.example .env', 'mv src/a.ts conf/.env']) await asked(command(c, h.repo), c);
-    for (const c of ['"x" > .env', '"x" >> .env', 'Copy-Item src/a.ts .env', 'cmd /c "echo x > .env"']) await asked({ ...command(c, h.repo), shell: 'powershell' }, c);
-    for (const c of ['npm run clear', 'npm run reset', 'npm run fill']) await asked(command(c, h.repo), c);
+    for (const c of ['echo A=1 > .env', 'echo A=1 >> .env', '> .env', 'npm test > .env 2>&1', 'cat > .env <<EOF\nA=1\nEOF', 'cd conf && echo x > .env', 'bash -c "echo x > conf/.env"', 'cp src/a.ts .env', 'cp .env.example .env', 'mv src/a.ts conf/.env', 'echo "KEY=$(uuidgen)" >> "$PWD/.env"', 'echo "$(date)" > ".env" && echo "done"', 'printf "S=%s\\n" "`date`" > ".env"', 'echo x >& .env', 'cp --target-directory=. conf/.env']) await asked(command(c, h.repo), c);
+    for (const c of ['"x" > .env', '"x" >> .env', '"KEY=$(New-Guid)" > ".env"', 'Copy-Item src/a.ts .env', 'cmd /c "echo x > .env"']) await asked({ ...command(c, h.repo), shell: 'powershell' }, c);
+    for (const c of ['npm run clear', 'npm run reset', 'npm run fill', 'npm run key', 'npm run back']) await asked(command(c, h.repo), c);
     if (who === '审阅' || who === '协调助手') return;
-    for (const c of ['echo x > .env.example', 'echo x > notes.md', 'npm test > out.log 2>&1', 'cat > src/a.ts <<EOF\nx\nEOF', 'cp .env.example src/.env', 'npm run sample']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+    for (const c of ['echo x > .env.example', 'echo x > notes.md', 'npm test > out.log 2>&1', 'cat > src/a.ts <<EOF\nx\nEOF', 'cp .env.example src/.env', 'npm run sample', 'echo "$(date)" > "notes.md"', 'echo "KEY=$(uuidgen)" > ".env.example"', 'echo "KEY=$(uuidgen)" > "src/.env"']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
   it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：代码从标准输入喂给解释器的，正文和 -e 带的一样看；喂给别的程序的不看', async (who) => {

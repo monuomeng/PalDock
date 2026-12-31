@@ -58,11 +58,16 @@ describe('改写已有的真实凭据文件', () => {
   it.each([
     ...['> .env', ': > .env', 'echo x > .env', 'echo x>.env', 'echo x >> .env', 'echo x >| .env', 'ls &> .env', 'ls &>> .env', 'ls 2> .env', 'exec 3> .env', `echo x > '.env'`, 'echo x > "$PWD/.env"', 'echo x > "$ROOT/.env"', 'cp a "$(dirname "$0")/.env"', 'python a.py > .env 2>&1', 'ls & echo x > .env'],
     ...['cd packages/pa && echo x > .env', '(echo x > .env)', '{ echo a; echo b; } > .env', 'for i in 1; do echo $i >> .env; done', 'echo "$(echo x > .env)"', 'bash -c "echo x > .env"', `cmd /c "echo x>.env"`, `echo it's; echo x > .env`, '"x" *> .env'],
+    // 前面的文字带 $(…) 或反引号、目标也加了引号的：引号不能配错
+    ...['echo "KEY=$(uuidgen)" > ".env"', 'echo "KEY=$(uuidgen)" >> "$PWD/.env"', 'echo "KEY=$(uuidgen)" >> "$ROOT/.env"', 'echo "$(date)" > "packages/pa/.env"', 'printf "S=%s\\n" "$(openssl rand -hex 32)" > ".env"', 'echo "`date`" > ".env"', 'echo "a$(date)c" > .env 2> "err.log"', 'echo "$(date)" > .env "x"'],
+    ...['echo "${A:-$(date)}" > ".env"', 'echo "$(date "+%F")" > ".env"', '(echo "$(date)" > ".env")', `bash -c 'echo "$(date)" > ".env"'`, 'echo "$(date)" > "$(pwd)/.env"', 'echo x > "$(git rev-parse --show-toplevel)/.env"', 'echo "a" "$(date)" > ".env" && echo "done"', '"KEY=$(New-Guid)" > ".env"', '"a`"$(New-Guid)" >> ".env"'],
+    ...['echo x >& .env', 'echo x >&.env', 'cp packages/pa/.env .', 'cp -t . packages/pa/.env', 'cp --target-directory=. packages/pa/.env', 'cp --target-directory packages/pa .env', 'mv -f .env packages/pa/', 'Move-Item .env -Destination packages/pa', 'Copy-Item src/a.ts 2>$null -Destination .env', 'cp -T src/a.ts .env'],
     ...['cat > .env <<EOF\nA=1\nEOF', 'cat <<EOF >> .env\nA=1\nEOF', 'cat > src/a.ts <<EOF\nx\nEOF\necho x > .env', 'bash <<EOF\necho x > .env\nEOF', 'cat <<EOF | sh\necho x > .env\nEOF'],
     ...['cp src/a.ts .env', 'cp -f src/a.ts ./.env', 'cp .env.example .env', 'cp src/a.ts .env 2>/dev/null', 'cp a b packages/pa/.env', 'mv src/a.ts .env', 'copy /y a .env', 'Copy-Item src/a.ts .env -Force', 'Copy-Item -Destination .env -Path src/a.ts', 'mi src/a.ts -Destination:.env', 'env X=1 cp a .env', 'find . -name x | xargs cp a .env'],
   ])('算：%s', (command) => expect(found(command)).toBe(true));
   it.each([
     ...['echo x > .env.example', 'echo x > notes.md', 'npm test > out.log 2>&1', 'npm test 2>/dev/null', 'cat .env > x', 'cat < .env', 'echo x > src/.env', 'echo x > "$F"', 'echo x > "$TMP/server.pem"', 'echo x > "$ROOT/notes.md"', 'echo x > *.env'],
+    ...['echo "$(date)" > "notes.md"', 'echo "KEY=$(uuidgen)" > ".env.example"', 'echo "$(date)" > "src/.env"', 'echo "a > .env" "$(date)"', 'ls >&2', 'npm test > "out.log" 2>&1', 'cp .env.example packages/pa/', 'cp src/a.ts .'],
     ...['echo "a > .env"', `grep -n '> .env' src/a.ts`, 'git commit -m "write > .env"', 'cat > src/a.ts <<EOF\necho x > .env\nEOF', `cat > run.sh <<'EOF'\ncp a .env\nEOF`, 'cat > src/a.ts <<EOF\nEOF\nls'],
     ...['cp .env.example src/.env', 'cp .env src/', 'mv a b', 'cp .env', 'ls -la .env', 'rm .env', 'node --env-file=.env a.mjs > out.log'],
   ])('不算：%s', (command) => expect(found(command)).toBe(false));

@@ -76,7 +76,7 @@ function deletes(command: string, from: readonly string[], hits: (word: string, 
       if (targets.some(covers)) return true;
       if (source !== null && targets.every((t) => /^(?:\{\}|\$_.*|\$PSItem.*)$/i.test(t)) && programsOf(source).some((s) => listed(s.program, s.args).some(covers))) return true;
     }
-    if (writes) return [...text.matchAll(REDIRECTED)].some((m) => m[1] !== undefined && covers(m[1].replace(/["']/g, '')));
+    if (writes) return redirectedTo(text).some(covers);
     return [...text.matchAll(DOTNET_DELETES)].some((m) => covers(m[2]!));
   };
   const text = command.replace(HERE, '.');
@@ -88,16 +88,57 @@ function deletes(command: string, from: readonly string[], hits: (word: string, 
 
 const DELETERS = /^(?:rm|rmdir|rd|del|erase|remove-item|ri|rimraf|del-cli|trash|unlink|shred)$/;
 const COPIERS = /^(?:cp|copy|copy-item|cpi|mv|move|move-item|mi)$/;
-/** cp、mv 写到哪：PowerShell 点明的 -Destination，否则是最后一个操作数。 */
+/** cp、mv 写到哪：点明的 -Destination、-t，否则是最后一个操作数；那是个目录时，写的是里面同名的文件。 */
 function copiedTo(args: readonly string[]): string[] {
-  const named = args.flatMap((a, i) => (/^-Dest\w*$/i.test(a) ? [args[i + 1] ?? ''] : (/^-Dest\w*:(.+)$/i.exec(a)?.[1] ?? [])));
   const redirected = args.findIndex((a) => /^(?:\d|&)?[<>]/.test(a));
-  return named.length > 0 ? named : operands(args.slice(0, redirected < 0 ? undefined : redirected)).slice(1).slice(-1);
+  const valueOf = (option: RegExp) => args.flatMap((a, i) => (a.replace(option, '') === '' ? [args[i + 1] ?? ''] : option.test(a) && /[:=]/.test(a) ? [a.replace(option, '').slice(1)] : []));
+  const named = valueOf(/^-Dest\w*/i);
+  const words = operands(args.slice(0, redirected < 0 ? undefined : redirected));
+  const names = words.map((w) => w.split(/[\\/]/).at(-1)!);
+  return (named.length > 0 ? named : [...valueOf(/^(?:-t$|--target-directory)/), ...words.slice(1).slice(-1)]).flatMap((to) => [to, ...names.map((name) => `${to.replace(/[\\/]+$/, '')}/${name}`)]);
 }
-/** 引号外面的输出重定向写到的文件（m[1]）；双引号里有 $(…) 的，里面也看。 */
+/**
+ * 输出重定向写到的文件。引号有几种读法，都算：bash（反斜杠转义，反引号是替换）、PowerShell（反引号转义）、
+ * 只按引号两两配对（引号本身不成对时靠它）。前两种会走进双引号里的 $(…)，出来以后还在原来的引号里。
+ */
+const redirectedTo = (text: string): string[] => [...redirects(text, '\\'), ...redirects(text, '`'), ...[...text.matchAll(REDIRECTED)].flatMap((m) => m[1] ?? [])].map((word) => word.replace(/["']/g, ''));
+function redirects(text: string, escape: '\\' | '`'): string[] {
+  const out: string[] = [];
+  /** 还没合上的引号、括号、反引号，记的是合上它的那个字符。 */
+  const open: string[] = [];
+  let word: { from: number; depth: number } | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    const top = open.at(-1);
+    if (ch === escape && top !== "'") {
+      i++;
+      continue;
+    }
+    const quoted = top === '"' || top === "'";
+    if (word && !quoted && open.length === word.depth && /[\s;|&()<>]/.test(ch)) {
+      out.push(text.slice(word.from, i));
+      word = null;
+    }
+    if (ch === top) open.pop();
+    else if (top === "'") continue;
+    else if (ch === '"' || ch === '`') open.push(ch);
+    else if (ch === '$' && text[i + 1] === '(') {
+      open.push(')');
+      i++;
+    } else if (quoted) continue;
+    else if (ch === "'") open.push(ch);
+    else if (ch === '(') open.push(')');
+    else if (ch === '>') {
+      i += /^>>?\s*/.exec(text.slice(i))![0].length - 1;
+      word = { from: i + 1, depth: open.length };
+    }
+  }
+  if (word) out.push(text.slice(word.from));
+  return out.filter(Boolean);
+}
 const REDIRECTED = /"(?:[^"\\$`]|\\.|\$(?!\())*"|'[^']*'|>>?\s*((?:"[^"]*"|'[^']*'|[^\s;|&()<>"'])+)/g;
-/** &>、>|、PowerShell 的 *>：按普通的重定向看，免得里面的 & 和 | 被当成分隔符。 */
-const REDIRECTS_ALL = /&>>?|\*>>?|>\|/g;
+/** &>、>&、>|、PowerShell 的 *>：按普通的重定向看，免得里面的 & 和 | 被当成分隔符。2>&1 不是写文件。 */
+const REDIRECTS_ALL = /&>>?|\*>>?|>\||>&(?!\s*[\d-])/g;
 /** heredoc：打开它的那一行和正文。写进文件的正文不是命令，喂给 shell 的是。 */
 const HEREDOC_BODY = /^(.*(?<!<)<<-?[ \t]*(["']?)([\w.-]+)\2.*\r?\n)(?:[\s\S]*?\n)??[ \t]*\3(?=[ \t]*(?:\r?\n|$(?![\s\S])))/gm;
 const SHELL_READS = /(?:^|[\s|;&(])(?:\S*\/)?(?:ba|z|da|k)?sh(?=\s|$)/;
