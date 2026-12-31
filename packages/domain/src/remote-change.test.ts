@@ -69,6 +69,7 @@ const BYPASS: readonly string[] = [
   'npm run build; npm publish', 'npm test && npm publish', 'npm test || ssh host', 'npm test\nnpm publish', 'npm test\r\nscp a host:b', 'cat a | ssh host',
   'bash -c "npm publish"', 'sh -lc \'npm publish\'', 'cmd /c npm publish', 'cmd /c "npm publish"', 'powershell -Command "npm publish"', 'pwsh -c "scp a host:b"',
   `powershell -EncodedCommand ${btoa(String.fromCharCode(...Array.from('npm publish').flatMap((c) => [c.charCodeAt(0), 0])))}`,
+  'Start-Process -NoN npm -WindowStyle Hidden publish', 'Start-Process -Wi Hidden -NoN npm -Pass publish', 'start -Wo . npm -Wa publish', "Start-Process npm -a 'publish', '--tag', 'x'", "Start-Process -Arg 'publish', 'x' -FileP npm -Wait",
   'eval "npm publish"', "trap 'npm publish' EXIT", 'trap -- "npm publish" EXIT INT', 'iex "ssh host"', 'Invoke-Expression "npm publish"', 'echo $(ssh host uptime)', 'echo `ssh host uptime`', '(npm publish)', '{ npm publish; }',
   '& "C:\\tools\\scp.exe" a host:b', 'Start-Process npm -ArgumentList publish', 'Start-Process -FilePath npm -ArgumentList "publish","--access","public"',
   "Start-Process npm 'publish'", 'Start-Process npm publish -Wait', "Start-Process -Wait -WindowStyle Hidden npm 'publish','--access','public'", 'Start-Process -FilePath npm publish',
@@ -104,6 +105,7 @@ const NOT_REMOTE: readonly string[] = [
 /** 认不出的（藏在脚本、变量、别的程序里）：照旧按原来的规则走，写进指南的已知限制和矩阵。 */
 const UNRECOGNIZED: readonly string[] = [
   'npm run deploy', 'npm run release', 'pnpm release', 'yarn deploy', 'make release', 'make deploy', './deploy.sh', 'bash deploy.sh', 'node scripts/release.js',
+  'Start-Process git status -WindowStyle Hidden', 'Start-Process npm -WorkingDirectory src test',
   'python publish.py', 'powershell -File deploy.ps1', '$P publish', '& $cmd', 'eval "$X"', 'iex $script', 'n$(echo p)m publish', '$(which npm) publish',
   // 单字母主机名和盘符分不开（rsync -a d/ h:/x 和 C:/x 一样），按本地路径算
   'rsync -a d/ h:/x',

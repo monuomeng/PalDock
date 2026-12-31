@@ -356,24 +356,35 @@ const pythonModule: Special = (words, i, walk) => {
   return undefined;
 };
 
+/** Start-Process 的选项（可以缩写到不混淆为止）：不带值的开关、程序、参数；别的都带一个值。 */
+const SP_SWITCH = /^-(?:wa|n|pa|l|u|wh|con|verbo|d)/i;
+const SP_FILE = /^-(?:f|ps)/i;
+const SP_ARGS = /^-a/i;
 /** Start-Process -FilePath x -ArgumentList "a b"（选项名可以不写）：程序和参数拼起来再认。 */
 const startProcess: Special = (words, i, walk) => {
   const args = words.slice(i + 1);
-  const named = (names: RegExp) => {
-    const at = args.findIndex((a) => names.test(a));
-    return at >= 0 ? args[at + 1] : undefined;
-  };
-  // 没写选项名的：先是程序，再是参数。一个选项后面跟的是它的值，还是它只是开关，缩写时分不清：两种读法都认
-  const plain = args.filter((a) => !a.startsWith('-'));
-  const afterValues = args.filter((a, k) => !a.startsWith('-') && !/^-(?!(?:Wait|NoNewWindow|PassThru|LoadUserProfile|UseNewEnvironment|WhatIf|Confirm)$)/i.test(args[k - 1] ?? ''));
-  for (const bare of [plain, afterValues]) {
-    const file = named(/^-(?:FilePath|File|FileP|PSPath)$/i) ?? bare.shift();
-    const list = named(/^-(?:ArgumentList|Args|Arg|ArgumentL)$/i) ?? bare.shift() ?? '';
-    const found = file ? scan(`${file} ${list.replace(/,/g, ' ')}`, deeper(walk)) : null;
-    if (found) return { found };
-  }
-  return { found: null };
+  const found = startReadings(args)
+    .filter(([file]) => file)
+    .map((call) => scan(call.join(' ').replace(/,/g, ' '), deeper(walk)))
+    .find(Boolean);
+  return { found: found ?? null };
 };
+
+/** 三种读法：按选项的规矩认；万一认错了，再把每个选项都当开关、都当带一个值，各读一遍。 */
+function startReadings(args: readonly string[]): string[][] {
+  const [file, list, bare] = [[], [], []] as [string[], string[], string[]];
+  for (let i = 0; i < args.length; i++) {
+    const [, name = '', inline] = /^(-[^:]*):?(.*)$/s.exec(args[i]!) ?? [];
+    const into = !name ? bare : SP_FILE.test(name) ? file : SP_ARGS.test(name) ? list : null;
+    if (into === null && SP_SWITCH.test(name)) continue;
+    // 用逗号写的几个值算一个
+    const value = name ? [inline || (args[++i] ?? '')] : [args[i]!];
+    while (value.at(-1)!.endsWith(',') && i + 1 < args.length) value.push(args[++i]!);
+    into?.push(value.join(' '));
+  }
+  const loose = [args.filter((a) => !a.startsWith('-')), args.filter((a, k) => !a.startsWith('-') && !args[k - 1]?.startsWith('-'))];
+  return [[file[0] ?? bare.shift() ?? '', list[0] ?? bare.shift() ?? ''], ...loose.map((words) => words.slice(0, 2))];
+}
 
 /** find -exec / -execdir / -ok / -okdir 后面到 ; 或 + 为止是一条命令；find 自己也算一个。 */
 const findExec: Special = (words, i, walk) => {
