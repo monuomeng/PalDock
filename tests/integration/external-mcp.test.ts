@@ -300,6 +300,7 @@ describe('对外 MCP 接口（试验）', () => {
       expect(read).not.toContain('two');
       // 助手那一轮确实调了、被拒了，拒的话里也没有标题
       expect(read).toContain('要改这个项目的待办吗？是哪一条、改成什么？');
+      expect(read).toContain('不列这个项目的待办');
       expect(read).toContain('不列他的安静时段');
       expect(read).toContain('要改每天固定的安静时段吗？');
       expect(read).not.toMatch(/私事甲|别处乙/);

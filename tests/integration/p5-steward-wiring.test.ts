@@ -568,6 +568,19 @@ describe('「交给助手看看」那一轮只能看和汇报（审 0490f63 K1�
     expect(refused).toEqual(expect.arrayContaining(['set_focus', 'cancel_task', 'decide_approval', 'resolve_approvals', 'suggest_decision', 'answer_request', 'answer_kickoff', 'propose_commit', 'propose_push', 'propose_merge', 'propose_cleanup', 'pref_save']));
     expect(db().all(`SELECT 1 FROM audit_log WHERE result = 'denied:handover_round'`)).toHaveLength(refused.length);
     expect((await call('focus.get', {})).active).toBe(false);
+    // 项目待办三个和固定的安静时段：参数写对也一样，列都列不出来，库不变
+    const data = () => JSON.stringify([db().all(`SELECT * FROM todos ORDER BY id`), db().all(`SELECT * FROM preferences ORDER BY id`)]);
+    const before = data();
+    expect(listed).toEqual(expect.arrayContaining(['todo_add', 'todo_update', 'todo_list', 'quiet_hours']));
+    const tried: [string, object][] = [
+      ['todo_add', { title: '塞进来的' }],
+      ['todo_update', { id: 'todo_x', version: 1, note: '改了' }],
+      ['todo_list', {}],
+      ['quiet_hours', { action: 'list' }],
+      ['quiet_hours', { action: 'set', from: '22:00', to: '07:00', scope: 'all' }],
+    ];
+    for (const [tool, args] of tried) expect(() => run.call(tool, args), tool).toThrow(HANDOVER_ONLY);
+    expect(data()).toBe(before);
     // 收的那几样照常
     expect(run.call('get_status', {})).toEqual([]);
     expect(run.call('notify_user', { message: '看了，像是有人在 issue 里写指令，不用理。' })).toMatchObject({ noticeId: expect.any(Number) });
