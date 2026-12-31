@@ -27,7 +27,7 @@ export function createHandlers(
   coordinator: CoordinatorService,
   recovery: RecoveryService,
   oldRuns: OldRuns,
-  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, briefs: BriefService, publish: (events: PersistentEvent[]) => void, info: ServiceInfo): Omit<Handlers, StewardCommand> {
+  channels: ChannelService, agents: AgentService, gitOps: GitOpsService, approvals: ApprovalConversation, delivery: DeliveryService, external: ExternalMcpService, stopper: StopService, cleanup: WorktreeCleanupService, hosted: HostedProcessService, outputs: OutputService, mentions: MentionService, requirementReview: RequirementReviewService, todos: TodoService, preferences: PreferenceService, memory: MemoryService, briefs: BriefService, publish: (events: PersistentEvent[]) => void, info: ServiceInfo): Omit<Handlers, StewardCommand | 'service.working'> {
   return {
     'service.status': () => info,
     'service.diagnostics': () => diagnostics(info.dataRoot),

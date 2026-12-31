@@ -134,6 +134,7 @@ import { HOST_SOURCE } from './stop-service.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
+import { nodeTitle } from './task-graph-scheduler.js';
 import { repeatedChange, unclearChangesNote } from './repeated-changes.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
@@ -576,6 +577,34 @@ export class RunSupervisor {
     return !!done && !done.late && done.value.verdict.state === 'exited';
   }
 
+  /** 正常退出后重开、收拾上次留下的这一会儿：这些任务里不是他点的都先不起（要花额度），由 RecoveryService 收走。 */
+  private parked?: { tasks: Set<string>; plans: Map<string, RunPlan> } | undefined;
+
+  holdTasks(taskIds: readonly string[]): void {
+    this.parked = { tasks: new Set(taskIds), plans: new Map() };
+  }
+
+  /** 他动了这个任务：接着的照常起。 */
+  freeTask(taskId: string): void {
+    this.parked?.tasks.delete(taskId);
+  }
+
+  /** 收拾完了：以后照常起，返回这一会儿没起的那些。 */
+  takeParked(): Map<string, RunPlan> {
+    const plans = this.parked?.plans ?? new Map<string, RunPlan>();
+    this.parked = undefined;
+    return plans;
+  }
+
+  /** 正在干活的都是谁（退出前问他用）：步骤的名字、审阅、协调助手在回他的话。收尾取证的也算。 */
+  working(): string[] {
+    return [...this.live.values()].map((live) => {
+      if (live.mode === 'conversation') return '协调助手正在回你的话';
+      const title = nodeTitle(this.deps.store, live.subtask);
+      return live.kickoff ? `「${title}」的开工会` : live.reply ? `「${title}」正在答复你` : live.mode === 'review' ? `「${title}」的审阅` : `「${title}」`;
+    });
+  }
+
   /**
    * 调用方已把子任务置为 queued；全局或所在任务的并发已满时排队。
    * 同一子任务（也就是同一助手会话）同时只有一次 Run：已在执行或排队的再次入队会被忽略。
@@ -584,6 +613,7 @@ export class RunSupervisor {
     const subtask = this.deps.store.tasks.getSubtask(subtaskId);
     if (!subtask) return this.deps.log(`subtask ${subtaskId} 不存在`);
     if (this.stopRequested(subtask.taskId)) return this.refuseStopped(subtaskId);
+    if (plan.origin !== 'you' && this.parked?.tasks.has(subtask.taskId)) return void this.parked.plans.set(subtaskId, plan);
     // 答复轮给正式的 Run 让路（AU-09 3b）：排着还没起的答复轮换掉（排着的 @ 由正式的 Run 开工时带上），
     // 正在跑的答复轮跑完再起正式的；其余情况同一子任务已在执行或排队的再次入队忽略
     const queued = this.queue.findIndex((q) => q.subtaskId === subtaskId);

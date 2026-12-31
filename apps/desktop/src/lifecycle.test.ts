@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_PET } from './pet.js';
-import { DEFAULT_DESKTOP_SETTINGS, jobQuitDialog, loadDesktopSettings, loginItemFor, loginItemRepair, onWindowClose, saveDesktopSettings, startsHidden, trayStateOf, trayTooltip } from './lifecycle.js';
+import { DEFAULT_DESKTOP_SETTINGS, loadDesktopSettings, loginItemFor, loginItemRepair, onWindowClose, quitDialog, saveDesktopSettings, startsHidden, trayStateOf, trayTooltip } from './lifecycle.js';
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -53,10 +53,21 @@ describe('生命周期模式（P4-01）', () => {
 
 describe('退出时有长任务在跑（AU-14）', () => {
   it('没有在跑的不问；有的先问「等它跑完 / 现在停掉」，按 Esc 等于等它跑完', () => {
-    expect(jobQuitDialog(0)).toBeUndefined();
-    expect(jobQuitDialog(2)!.detail).toContain('先留在托盘里');
-    expect(jobQuitDialog(2, true)!.detail).toContain('这次先别装');
-    expect(jobQuitDialog(2)).toMatchObject({ message: '还有 2 个长任务在跑', buttons: ['等它跑完', '现在停掉并退出'], defaultId: 0, cancelId: 0 });
+    expect(quitDialog(0)).toBeUndefined();
+    expect(quitDialog(2)!.detail).toContain('先留在托盘里');
+    expect(quitDialog(2, true)!.detail).toContain('这次先别装');
+    expect(quitDialog(2)).toMatchObject({ message: '还有 2 个长任务在跑', buttons: ['等它跑完', '现在停掉并退出'], defaultId: 0, cancelId: 0 });
+  });
+
+  it('退出时有助手在干活（0.6.0-p6.2）：没有长任务也先问，写明是谁、文件还在、下次不会自己接着做；缺省是不退出', () => {
+    const one = quitDialog(0, false, ['「写文档」'])!;
+    expect(one).toMatchObject({ message: '还有 1 个助手在干活', buttons: ['等它们做完', '现在停下并退出'], defaultId: 0, cancelId: 0 });
+    for (const part of ['「写文档」', '已经改的文件都留着', '不会自己接着做', '先留在托盘里']) expect(one.detail).toContain(part);
+    expect(one.detail).not.toContain('长任务');
+    const many = quitDialog(2, true, ['「甲」', '「乙」', '「丙」的审阅', '「丁」'])!;
+    expect(many.message).toBe('还有 4 个助手在干活、2 个长任务在跑');
+    expect(many.detail).toContain('「甲」、「乙」、「丙」的审阅等');
+    for (const part of ['记为未达成', '这次先别装']) expect(many.detail).toContain(part);
   });
 
   it('设了开机启动，系统里那一项没了或指着旧目录就补；对的、没设的不动', () => {

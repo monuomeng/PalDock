@@ -44,11 +44,28 @@ export function saveDesktopSettings(path: string, settings: DesktopSettings): vo
  */
 export const QUIT_FOR_INSTALL_ARG = '--quit-for-install';
 
+const WORKING_SHOWN = 3;
+
 /**
- * 退出时有长任务在跑（AU-14）：先问你「等它跑完 / 现在停掉」，不默默停。返回对话框内容；没有在跑的不问。
+ * 退出时有长任务在跑（AU-14）、有助手在干活（0.6.0-p6.2）：先问你「等它跑完 / 现在停掉」，不默默停。返回对话框内容；都没有的不问。
  * 按钮 0 是「等它跑完」（不退出），也是按 Esc 时的选择。forInstall：是安装或卸载程序要它退出的。
+ * working：在干活的都是谁，从服务问来的。
  */
-export function jobQuitDialog(running: number, forInstall = false): { title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0 } | undefined {
+export function quitDialog(running: number, forInstall = false, working: readonly string[] = []): { title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0 } | undefined {
+  if (working.length > 0) {
+    const names = `${working.slice(0, WORKING_SHOWN).join('、')}${working.length > WORKING_SHOWN ? '等' : ''}`;
+    return {
+      title: 'PalDock',
+      message: `还有 ${working.length} 个助手在干活${running > 0 ? `、${running} 个长任务在跑` : ''}`,
+      detail:
+        `${names}。\n现在退出会停下它们，已经改的文件都留着；下次打开 PalDock 不会自己接着做，会提醒你停着哪几件，由你点了再接着。` +
+        (running > 0 ? '长任务会停掉，没跑完的记为未达成，不会自动重新启动。' : '') +
+        (forInstall ? '安装或卸载要先退出 PalDock；等它们做完的话，这次先别装，做完再来。' : '等它们做完再退出的话，PalDock 先留在托盘里。'),
+      buttons: ['等它们做完', '现在停下并退出'],
+      defaultId: 0,
+      cancelId: 0,
+    };
+  }
   if (running === 0) return undefined;
   return {
     title: 'PalDock',

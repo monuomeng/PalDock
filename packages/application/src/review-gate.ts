@@ -1,7 +1,7 @@
 import type { AutoDecisionKind, PersistentEvent, RunRecord, RunResultRecord, StorePort, SubtaskRecord, TaskRecord } from '@paldock/contracts';
 import { AgentRole, CodedError } from '@paldock/contracts';
 import { HOSTED_PENDING, type HostedProcessRecord } from '@paldock/contracts';
-import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, runMachine } from '@paldock/domain';
+import { checkFailedText, gateAfterReview, gateAfterWork, P1_DEFAULTS, REASON, reviewFailed, runMachine } from '@paldock/domain';
 import { REVIEW_AGAIN, REVIEW_AGAIN_NOTE } from './node-decisions.js';
 import { commandLine, hostedGate, type HostedGate } from './hosted-processes.js';
 import { outputTail, readCheckOutput } from './check-output.js';
@@ -186,6 +186,16 @@ export class ReviewGate {
     const result = work && store.runs.getResult(work.id);
     if (!work || !result) return false;
     this.startReview(subtask, work, result);
+    return true;
+  }
+
+  /** 审阅停在上次正常退出那里：不自己重新审（要花额度），交给他，他点「再审一次」。 */
+  pauseReview(subtaskId: string, why: string): boolean {
+    const { store } = this.deps;
+    const subtask = store.tasks.getSubtask(subtaskId);
+    if (subtask?.status !== 'review' || subtask.gateStage !== 'review') return false;
+    const runId = store.runs.latestRun(subtask.id)?.id ?? '';
+    this.deps.publish(store.tasks.setGateStage(subtask.id, subtask.version, 'human', { stage: 'review', outcome: 'human', runId, reason: reviewFailed(why), kind: 'stuck' }).events);
     return true;
   }
 

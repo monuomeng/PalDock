@@ -3,7 +3,7 @@ import type { Server, Socket } from 'node:net';
 import { hostname } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentService, ApprovalConversation, ensurePersonalSpace, lastSeen, OldRuns, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
+import { HOST_SOURCE, noteQuit, stoppedAtQuit, stoppedLines, stoppedText, takeQuit, AgentService, ApprovalConversation, ensurePersonalSpace, lastSeen, OldRuns, setCoordinatorEval, HostedProcessService, OutputService, UserActionService, MentionService, RequirementReviewService, CachedRuntime, ChannelService, CoordinatorService, DeliveryService, TodoService, BriefService, DayEndService, PreferenceService, MemoryService, ExternalMcpService, FocusIntent, GithubReader, InspectionService, IntegrationService, KickoffService, StewardService, RecoveryService, GitOpsService, WorktreeCleanupService, McpGateway, PlanService, ReviewGate, PlanConfirmIntent, RunSupervisor, StopService, revokeOnTaskEnd, TaskGraphScheduler, voidAfterRestore, TaskService, type McpCaller, type AdapterFactory, type CredentialPort, type GithubFetch } from '@paldock/application';
 import { RestoreGuard } from './restore-guard.js';
 import {
   ClientFrame,
@@ -533,7 +533,7 @@ export class LocalService {
       service.mentions = new MentionService({ store, supervisor: service.supervisor, publish, poke: (sessionId) => service.coordinator.poke(sessionId), log, requirementDiffs: (taskId) => gitOps.requirementDiffs(taskId), requirementReview: () => service.requirementReview });
       plans = new PlanService({ store, scheduler: service.scheduler, integration, supervisor: service.supervisor, kickoff: service.kickoff, publish, log });
       service.plans = plans;
-      const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, gate: service.gate, dataRoot, publish, oldRuns });
+      const tasks = new TaskService({ store, supervisor: service.supervisor, scheduler: service.scheduler, integration, gate: service.gate, kickoff: () => service.kickoff, touched: (taskId) => service.touched(taskId), dataRoot, publish, oldRuns });
       service.oldRuns = oldRuns;
       // 停止任务（P4-12）：对话里的「结束这个任务」和协调助手的 cancel_task 落到同一个宿主取消
       service.stopper = new StopService({
@@ -579,6 +579,7 @@ export class LocalService {
         pruneCandidates: () => service.preferences.pruneCandidates(),
         focusChanged: () => void service.briefs?.focusChanged(),
         busy: () => service.busy,
+        listening: () => service.clients.size > 0,
       });
       // 每日简报和回到电脑时的那一份（P5 第四片）：宿主拼，只在桌面，不叫模型
       service.briefs = new BriefService({
@@ -616,7 +617,7 @@ export class LocalService {
       const launch = { command: process.execPath, args: [externalBridgePath()], env: { ...nodeRuntimeEnv(process.execPath), PALDOCK_DATA_ROOT: dataRoot } };
       service.external = new ExternalMcpService({ store, coordinator: service.coordinator, tasks, launch: () => launch });
       const steward = stewardHandlers({ store, steward: service.steward, inspection: service.inspection, coordinator: service.coordinator, tokens, enabling, log });
-      service.handlers = { ...steward, ...createHandlers(store, tasks, plans, integration, service.coordinator, recovery, oldRuns, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, service.mentions, service.requirementReview, service.todos, service.preferences, service.memory, service.briefs, publish, {
+      service.handlers = { ...steward, 'service.working': () => service.supervisor.working(), ...createHandlers(store, tasks, plans, integration, service.coordinator, recovery, oldRuns, service.channels, agents, gitOps, service.approvals, service.delivery, service.external, service.stopper, cleanup, service.hosted, service.outputs, service.mentions, service.requirementReview, service.todos, service.preferences, service.memory, service.briefs, publish, {
         version: SERVICE_VERSION,
         dbVersion: store.migration.to,
         startedAt: new Date().toISOString(),
@@ -644,7 +645,14 @@ export class LocalService {
       // 一个代码项目都没有时先给个人空间备好对话：桌宠和渠道有地方说话（有项目的老用户不动，桌宠落点不变）
       if (!store.tasks.listWorkspaces().some((w) => w.kind === 'project')) service.coordinator.sessions(personal.id);
       service.supervisor.start();
-      void recovery.recover(recoveryReport).catch((error) => log(`recovery failed: ${(error as Error).message}`));
+      // 上次是正常退出：停下的都等他点，不自己接着花额度（0.6.0-p6.2）。有一点对不上的（锁没放、还有没收尾的、换过数据）按崩溃走
+      const quitAt = takeQuit(store);
+      const quiet = quitAt !== undefined && !lock.leftover && !restored && interruptedRuns === 0 && recoveryReport.blockedSubtasks.length === 0;
+      void recovery
+        .recover(recoveryReport, quiet)
+        .then(() => quiet && service.tellStopped(quitAt))
+        .catch((error) => log(`recovery failed: ${(error as Error).message}`))
+        .finally(() => (service.recovering = false));
       void service.mentions.recoverSending().catch((error) => log(`mention recovery failed: ${(error as Error).message}`));
       service.channels.start();
       service.delivery.start();
@@ -760,6 +768,7 @@ export class LocalService {
         if (frame.afterSeq !== undefined) this.replay(socket, frame.afterSeq);
         send({ kind: 'welcome', schemaVersion: SCHEMA_VERSION, serviceVersion: SERVICE_VERSION, headSeq: this.store.events.headSeq() });
         this.clients.add(socket);
+        this.delivery.sayHere();
         return;
       }
       if (frame.kind !== 'command') return drop('unexpected frame');
@@ -847,6 +856,28 @@ export class LocalService {
     for (const client of this.clients) client.write(text);
   }
 
+  /** 他动了这个任务：正常退出后重开时压着的，这个任务和提出它的对话都放开。 */
+  private touched(taskId: string): void {
+    this.supervisor.freeTask(taskId);
+    const sessionId = this.coordinator.sessionOfTask(taskId);
+    if (sessionId) this.coordinator.free(sessionId);
+  }
+
+  /** 正常退出后重开，提醒一次还停着哪几件：相关的对话里各写一条，他在电脑前时弹一句；都只在电脑上，不往手机发。 */
+  private tellStopped(since: Date): void {
+    const items = stoppedAtQuit(this.store, since, { sessionOfTask: (id) => this.coordinator.sessionOfTask(id), heldMessages: this.coordinator.heldMessages(), plans: [] });
+    if (items.length === 0) return;
+    for (const sessionId of new Set(items.map((i) => i.sessionId))) {
+      if (!sessionId || !this.store.coordinator.getMainSession(sessionId)) continue;
+      const body = stoppedLines(items.filter((i) => i.sessionId === sessionId));
+      this.broadcast(this.store.messages.append(sessionId, 'system', body, null, null, HOST_SOURCE).events);
+    }
+    this.delivery.tellHere({ key: `app-quit:${since.toISOString()}`, ...stoppedText(items) });
+  }
+
+  /** 启动收拾还没做完（测试等它）。 */
+  private recovering = true;
+
   private runningJobs = 0;
 
   /** 在跑的长任务数有变化时告诉主进程。 */
@@ -915,6 +946,7 @@ export class LocalService {
     await Promise.all(this.mentions?.diffsPending ?? []);
     // 没核实退了的执行器一起记下，下次打开先核实；正常退出的不自动接着做（他自己点「继续」）
     this.broadcast(this.store.interruptActiveWork('应用退出', 'app_quit', { ...lastSeen(quitAt), exited, resume: false }).events);
+    noteQuit(this.store, new Date(quitAt));
     for (const socket of this.sockets) socket.end();
     // 外部客户端不一定配合关连接：给一点时间收尾，然后强制断开
     const linger = setTimeout(() => {

@@ -82,6 +82,8 @@ const Version = z.number().int().nonnegative();
 /** 命令名 → 参数 schema。新增命令只在这里登记，服务端和客户端共用。 */
 export const CommandArgs = {
   'service.status': z.object({}),
+  /** 正在干活的助手（退出前问他用）。 */
+  'service.working': z.object({}),
   /** 设置首页「高级 → 诊断」（AU-07）：数据目录、日志目录、备份几份。只读。 */
   'service.diagnostics': z.object({}),
   /** 数据目录各项占多少（P6-04）：要一个个文件看过去，点了才算。只读。 */
@@ -505,6 +507,7 @@ export interface BackupResult {
 /** 各命令的返回值；服务端处理函数与客户端调用共用，返回 void 的命令结果为 null。 */
 export interface CommandResults {
   'service.status': { version: string; /** 数据库迁移到第几版。 */ dbVersion: number; startedAt: string; interruptedRuns: number; runtime: string; dataRoot: string };
+  'service.working': string[];
   'service.diagnostics': ServiceDiagnostics;
   'service.diskUse': DiskUse;
   'oldFiles.list': OldFilesFound;

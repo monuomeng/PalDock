@@ -45,6 +45,7 @@ import { readCheckOutput } from './check-output.js';
 import { commitStaged } from './git.js';
 import * as setup from './project-setup.js';
 import { continuationPrompt, firstRunPrompt, nextStepPrompt, resumePrompt, titleOf } from './prompts.js';
+import type { KickoffService } from './kickoff.js';
 import type { ReviewGate } from './review-gate.js';
 import type { RunSupervisor } from './run-supervisor.js';
 import { agentOfRole, executorOfRole } from './agent-service.js';
@@ -91,6 +92,10 @@ export interface TaskServiceDeps {
   integration?: IntegrationService;
   /** 验收闸门：审阅没出结论的，你点了再审一次。缺省时没有（测试）。 */
   gate?: Pick<ReviewGate, 'reviewAgain'>;
+  /** 开工会（AU-13）：正常退出后重开，在它挂着的节点上点了接着做，由它接着开。缺省时没有（测试）。 */
+  kickoff?: () => Pick<KickoffService, 'carryOn'> | undefined;
+  /** 他动了这个任务（接着做、重新开始、再审、验收）：正常退出后重开时为它压着的照常起。 */
+  touched?: (taskId: string) => void;
   /** 上次没退干净的执行器（P6-03）；缺省时没有（测试）。 */
   oldRuns?: Pick<OldRuns, 'list' | 'get'>;
   dataRoot: string;
@@ -101,7 +106,7 @@ export interface TaskServiceDeps {
 const DEVELOPER = 'developer';
 
 /** 被中断、或者停在额度上的 Run，有原生会话才能续做（新 Run 指回它、沿用同一 thread）。 */
-function resumePlan(latest: RunRecord | undefined): { threadId: string; resumesRunId: string } | undefined {
+export function resumePlan(latest: RunRecord | undefined): { threadId: string; resumesRunId: string } | undefined {
   // 被中断的；或打断并纠偏时停下的那一轮（干活的 Run 记了取消、这一步却没取消，AU-09 第 6 条）：调用方只对阻塞的这一步用
   // 额度用完停下的（A2）：会话还在，额度恢复后他点「继续」接着做；到了时间也不自动续
   const resumable = latest?.status === 'interrupted' || (latest?.status === 'cancelled' && latest.purpose === 'work') || latest?.endCode === 'run_quota' || latest?.endCode === 'resume_quota';
@@ -724,6 +729,8 @@ export class TaskService {
     const subtask = requireSubtask(this.store, subtaskId, 'review', expectedVersion);
     // 计划节点审阅中（审阅 Run 在跑或排队）时不能人工覆盖，等这一轮结束
     if (this.deps.supervisor.isActive(subtaskId)) throw new CodedError('conflict', '审阅助手正在审这次交付，请等它结束');
+    const touched = this.store.tasks.getSubtask(subtaskId);
+    if (touched) this.deps.touched?.(touched.taskId);
     const run = this.store.runs.latestRun(subtaskId)!;
     const task = this.store.tasks.getTask(subtask.taskId)!;
 
@@ -775,12 +782,16 @@ export class TaskService {
     if (action === 'review') {
       const subtask = requireSubtask(this.store, subtaskId, 'review', expectedVersion);
       if (!this.deps.gate || !actionsOf(subtask, undefined, this.deps.supervisor.isActive(subtaskId)).reviewAgain) throw new CodedError('conflict', '这一步现在不用再审');
+      this.deps.touched?.(subtask.taskId);
       return this.deps.gate.reviewAgain(subtask);
     }
     if (action === 'abandon' && this.store.tasks.getSubtask(subtaskId)?.gateStage === 'human') return this.abandonNode(subtaskId, expectedVersion);
     const subtask = requireSubtask(this.store, subtaskId, 'blocked', expectedVersion);
     if (action === 'abandon') return this.close(subtask, 'failed', '用户放弃', 'user');
 
+    this.deps.touched?.(subtask.taskId);
+    // 开工会还没开完、退出时打断的：先把会开完，不跳过去直接干活
+    if (this.deps.kickoff?.()?.carryOn(subtask)) return;
     const plan = action === 'resume' ? resumePlan(this.store.runs.latestRun(subtaskId)) : {};
     if (!plan) throw new CodedError('bad_request', '这次执行无法续做，请选择重新开始或放弃');
     const task = this.store.tasks.getTask(subtask.taskId)!;

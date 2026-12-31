@@ -167,6 +167,10 @@ export class CoordinatorService {
   private readonly capNoticeDay = new Map<string, number>();
   /** 这次服务起来以后按事件游标补过唤醒没有（AU-09 第 5 条）。 */
   private replayed = false;
+  /** 正常退出后重开（0.6.0-p6.2）：压着不开轮的唤醒。start 以前的是上次留下的，end 以前的是启动收拾时生成的；没压着时没有。 */
+  private held?: { start: number; end: number };
+  /** 压着的里面，他已经动过（说了话、点了接着做）的对话。 */
+  private readonly freed = new Set<string>();
 
   constructor(private readonly deps: CoordinatorDeps) {
     this.limits = { ...P3_DEFAULTS, ...deps.limits };
@@ -182,13 +186,48 @@ export class CoordinatorService {
   /**
    * 服务启动：上次没跑完的唤醒（Run 已被中断）放回队列，沿用原生会话重新处理；频率计数按库里的开始时间照旧。
    * 返回放回队列的唤醒（重启恢复记事件用）。
+   * quiet：上次是正常退出，唤醒照样放回队列，但不替他开轮（要花额度），等他在那段对话里说话时一起处理；收拾完调 endQuiet。
    */
-  start(): WakeRecord[] {
+  start(quiet = false): WakeRecord[] {
+    if (quiet) this.held = { start: this.lastPending(), end: Infinity };
     const { record, events } = this.store.coordinator.requeueRunningWakes('服务重启，重新处理');
+    if (this.held && record.length > 0) this.held.start = Math.max(this.held.start, ...record.map((w) => w.id));
     this.deps.publish(events);
     this.replayUnwokenEvents();
     for (const sessionId of this.store.coordinator.sessionsWithPendingWakes()) this.schedule(sessionId);
     return record;
+  }
+
+  /** 启动收拾完了：之后新来的唤醒照常开轮，在这之前的继续压着。 */
+  endQuiet(): void {
+    if (this.held) this.held.end = this.lastPending();
+  }
+
+  /** 他在这段对话提出的任务上点了接着做：这里压着的一起放开。 */
+  free(sessionId: string): void {
+    if (!this.held) return;
+    this.freed.add(sessionId);
+    this.schedule(sessionId);
+  }
+
+  /** 正常退出时留下、还压着没处理的他说的话在哪些对话里。 */
+  heldMessages(): string[] {
+    const { coordinator } = this.store;
+    if (!this.held) return [];
+    return coordinator.sessionsWithPendingWakes().filter((id) => this.heldBack(id) && coordinator.pendingWakes(id).some((w) => w.trigger === 'user_message'));
+  }
+
+  private lastPending(): number {
+    const { coordinator } = this.store;
+    return Math.max(0, ...coordinator.sessionsWithPendingWakes().flatMap((id) => coordinator.pendingWakes(id).map((w) => w.id)));
+  }
+
+  private heldBack(sessionId: string): boolean {
+    const { held } = this;
+    if (!held || this.freed.has(sessionId)) return false;
+    const back = this.store.coordinator.pendingWakes(sessionId).every((w) => w.id <= held.start || (w.id <= held.end && w.trigger !== 'user_message'));
+    if (!back) this.freed.add(sessionId);
+    return back;
   }
 
   stop(): void {
@@ -933,7 +972,7 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
   private pump(sessionId: string): void {
     const { coordinator } = this.store;
     const session = coordinator.getMainSession(sessionId);
-    if (!session || coordinator.runningWake(sessionId) || this.deps.supervisor.isActive(session.subtaskId)) return;
+    if (!session || coordinator.runningWake(sessionId) || this.deps.supervisor.isActive(session.subtaskId) || this.heldBack(sessionId)) return;
     // 项目记忆那一层要先从垫片读出正文：还没读过就先读，读完（读不到也算）再来；
     // 最多等 MEMORY_WAIT_MS（R3），到点这一轮不带这一层先走，下一轮照「变了才重发」补上
     const memory = this.memoryFor(session);

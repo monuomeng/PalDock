@@ -12,7 +12,7 @@ import { openedHere, readBootstrap, writeBootstrap } from './bootstrap.js';
 import { listBackups, restoreDialog, restoreState } from './backups.js';
 import { defaultDataRoot, installDirOf, rejectDataRoot } from './data-root.js';
 import { diagnosticEntries, readLogs, type DiagnosticEntry } from './diagnostic-bundle.js';
-import { jobQuitDialog, LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, loginItemRepair, onWindowClose, PAGE_RELOADS, pageCrashDialog, QUIT_FOR_INSTALL_ARG, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
+import { LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, loginItemRepair, onWindowClose, PAGE_RELOADS, pageCrashDialog, quitDialog, QUIT_FOR_INSTALL_ARG, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
 import { watchPresence, type Presence } from './presence.js';
@@ -82,6 +82,8 @@ let quitting = false;
 /** 为什么退出（正常退出时写进 desktop 日志，查「它怎么没了」用）：第一个原因算数；没记上的是系统信号之类，写 other。 */
 let quitReason: string | null = null;
 const INSTALLER_QUIT = 'installer';
+/** 退出前问服务「谁在干活」最多等多久。 */
+const WORKING_WAIT_MS = 1500;
 function quitFor(reason: string): void {
   quitReason ??= reason;
   app.quit();
@@ -928,24 +930,45 @@ async function boot(): Promise<void> {
   // 退出（托盘菜单、随界面退出模式下关窗口、系统关机）：先让服务收尾再退出
   // 收尾期间再来的退出请求（比如关窗口后 window-all-closed 又调一次 app.quit）也要挡住，收尾完才真正退出：
   // 否则主进程先退了，服务还在收尾，锁和套接字没删（2026-12-02 冒烟偶发）
+  let asking = false;
   let stopping = false;
   let stopped = false;
+  /** 有长任务在跑（AU-14）、有助手在干活：先问「等它做完 / 现在停掉」。返回 false：选了等，不退出，留在托盘。 */
+  const mayQuit = async (): Promise<boolean> => {
+    // 服务没连上、一时答不上来的不等：照只知道的长任务数问
+    const working = connected ? await Promise.race([client.request('service.working', {}).catch(() => []), new Promise<string[]>((resolve) => setTimeout(() => resolve([]), WORKING_WAIT_MS))]) : [];
+    const ask = quitDialog(runningJobs, quitReason === INSTALLER_QUIT, working);
+    if (!ask) return true;
+    surfaced('quit-dialog');
+    // 不用会卡住主进程的那种：开着这个框的时候关机、注销，照样来得及把库关好
+    if ((await dialog.showMessageBox(ask)).response !== 0) return true;
+    quitting = false;
+    quitReason = null;
+    // 随界面退出模式下窗口已经关了：重新打开，不留一个看不见的进程
+    if (!window || window.isDestroyed()) createWindow();
+    return false;
+  };
   app.on('before-quit', (event) => {
     quitting = true;
     if (stopped) return;
     event.preventDefault();
+    if (stopping || asking) return;
+    // 测试时不弹框，照常停；系统在关机、注销的不问，问了会卡住关机
+    if (tests.hidden || quitReason === 'system-shutdown') return shutDown();
+    asking = true;
+    void mayQuit()
+      .catch((error: unknown) => {
+        // 问不成的照退：他要退，不能退不掉
+        desktopLog(`quit dialog failed: ${(error as Error).message}`);
+        return true;
+      })
+      .then((go) => {
+        asking = false;
+        if (go) shutDown();
+      });
+  });
+  const shutDown = (): void => {
     if (stopping) return;
-    // 有长任务在跑（AU-14）：先问「等它跑完 / 现在停掉」；选等就不退出，留在托盘
-    // 测试时不弹框，照常停
-    const ask = tests.hidden ? undefined : jobQuitDialog(runningJobs, quitReason === INSTALLER_QUIT);
-    if (ask) surfaced('quit-dialog');
-    if (ask && dialog.showMessageBoxSync(ask) === 0) {
-      quitting = false;
-      quitReason = null;
-      // 随界面退出模式下窗口已经关了：重新打开，不留一个看不见的进程
-      if (!window || window.isDestroyed()) createWindow();
-      return;
-    }
     stopping = true;
     sessionWatcher?.destroy();
     const startedAt = Date.now();
@@ -961,7 +984,7 @@ async function boot(): Promise<void> {
         stopped = true;
         app.quit();
       });
-  });
+  };
   // 托盘常驻时窗口全关也不退出
   app.on('window-all-closed', () => {
     if (settings.lifecycle === 'exit') quitFor('window-all-closed');

@@ -12,13 +12,16 @@ import type { ReviewGate } from './review-gate.js';
 import type { RunPlan } from './run-supervisor.js';
 import { HOST_SOURCE } from './stop-service.js';
 import type { TaskGraphScheduler } from './task-graph-scheduler.js';
-import { settleTask } from './transitions.js';
+import { moveSubtask, settleTask } from './transitions.js';
 import { errorText } from './util.js';
 
 export interface RecoveryDeps {
   store: StorePort;
   supervisor: {
     enqueue(subtaskId: string, plan: RunPlan): void;
+    /** 正常退出后重开：收拾的这一会儿，这些任务里不是他点的先不起，收拾完取走。 */
+    holdTasks(taskIds: readonly string[]): void;
+    takeParked(): Map<string, RunPlan>;
     adoptCompleted(runId: string, finalMessage: string | null): void;
     /** 目录解开了，排着的再推一次。 */
     kick?(): void;
@@ -32,7 +35,7 @@ export interface RecoveryDeps {
   /** 重启前叫停的任务收拾完后，在提出它的对话里如实说一句（StopService.reportAfterRestart）。 */
   stops?: { reportAfterRestart(taskId: string, runIds: string[]): void };
   /** 开工会（AU-13）：还开着的接着走（交过问题的不再问）。 */
-  kickoff?: { resume(): number };
+  kickoff?: { resume(): number; rehold(): void };
   /** 上次没退干净的执行器（P6-03）：被打断的先核实它和它跑的命令，都没了才续做。缺省时不核实（测试）。 */
   oldRuns?: OldRuns;
   /** 列进程（重启后核实叫停时追踪到的进程，测试替换）；缺省用 platform 的实现。重启后只核实、不补杀。 */
@@ -43,12 +46,17 @@ export interface RecoveryDeps {
 }
 
 const STOPPED = '已叫停，重启后不再续做';
+/** 上次是正常退出：停在那时候的事都不自己接着做，写上这一句等他点。 */
+export const QUIT_STOPPED = '上次退出 PalDock 时停下了';
 
 /**
  * 服务启动时收拾 P3 的中间状态（存储层的 interruptActiveWork 已先跑过）：计划节点被中断的 Run 按原生会话查实后
  * 补记、续做或重做；排队中被打断的节点重新排队；审阅中的节点用新会话重新审；没结束的合并补记、重做或交给人；
  * 唤醒放回队列；通知照常升级；最后调度器重新推进每个没结束的任务图。每一项写一条 recovery.performed 事件。
  * P1 / P2 的单子任务不在这里自动恢复，仍由用户在「待我处理」里选。
+ *
+ * 上次是正常退出的（quiet，0.6.0-p6.2）：只收拾不花额度的（合并补记、清理），要起执行器的一律不自己起：审阅停在
+ * 「再审一次」，该放行的步骤停在「重新开始」，唤醒压着等他说话，开工会等他点。分不清是不是正常退出的按崩溃走。
  */
 export class RecoveryService {
   private readonly items: RecoveryItem[] = [];
@@ -70,7 +78,37 @@ export class RecoveryService {
     this.items.push({ kind, targetId, outcome, detail, at: this.now().toISOString() });
   }
 
-  async recover(report: RecoveryReport): Promise<RecoveryItem[]> {
+  async recover(report: RecoveryReport, quiet = false): Promise<RecoveryItem[]> {
+    if (!quiet) return this.recoverAll(report, false);
+    this.deps.supervisor.holdTasks(this.deps.store.plans.openPlanTasks());
+    try {
+      return await this.recoverAll(report, true);
+    } finally {
+      // 重做的合并在后台跑，合完会放行下游：等它合完
+      await this.deps.integration?.idle();
+      await new Promise((resolve) => setImmediate(resolve));
+      for (const [subtaskId, plan] of this.deps.supervisor.takeParked()) this.attempt(`park ${subtaskId}`, () => this.park(subtaskId, plan));
+      // 上面这几件的事件也可能要叫醒协调助手：等它们记下来，再划线
+      await new Promise((resolve) => setImmediate(resolve));
+      this.deps.coordinator?.endQuiet();
+    }
+  }
+
+  /** 收拾时本来要起的这一步：不起，停在他能点的地方。 */
+  private park(subtaskId: string, plan: RunPlan): void {
+    const { store } = this.deps;
+    const subtask = store.tasks.getSubtask(subtaskId);
+    // 开工会、答复轮不改步骤的状态，原来停在哪就在哪
+    if (!subtask || plan.kickoff || plan.reply) return;
+    if (plan.review) return void this.deps.gate.pauseReview(subtaskId, QUIT_STOPPED);
+    if (subtask.status !== 'queued') return;
+    const why = subtask.statusReason ? `${QUIT_STOPPED}；${subtask.statusReason}` : QUIT_STOPPED;
+    // 和起不来时一样的走法：排队 → 执行中 → 阻塞，没有真的起 Run
+    this.deps.publish(store.transaction(() => [...moveSubtask(store, subtask.id, 'running').events, ...moveSubtask(store, subtask.id, 'blocked', why).events, ...settleTask(store, subtask.taskId)]));
+    this.record('queued', subtask.id, '没有自己接着做', '上次是正常退出：等你点');
+  }
+
+  private async recoverAll(report: RecoveryReport, quiet: boolean): Promise<RecoveryItem[]> {
     const { store, oldRuns } = this.deps;
     for (const run of report.interruptedRuns) this.ahead.add(run.id);
     // 先核实上次的执行器退了没有：没退干净的锁着目录，下面排队的、重新审阅的都等它
@@ -85,7 +123,7 @@ export class RecoveryService {
     const handled = this.attempt('stops', () => this.settleStops(processes)) ?? new Set<string>();
     this.attempt('stopped messages', () => this.dropStoppedMessages());
     // 唤醒放回队列：后面哪一项出错都不影响主会话继续处理
-    const wakes = this.attempt('wakes', () => this.deps.coordinator?.start() ?? []) ?? [];
+    const wakes = this.attempt('wakes', () => this.deps.coordinator?.start(quiet) ?? []) ?? [];
     for (const wake of wakes) this.record('wake', wake.sessionId, '唤醒放回队列', wake.summary.slice(0, 200));
     for (const interrupted of report.interruptedRuns) {
       this.ahead.delete(interrupted.id);
@@ -113,9 +151,9 @@ export class RecoveryService {
       if (store.kickoffs.holding(subtask.taskId, id)) this.attempt(`rehold ${id}`, () => this.rehold(subtask));
       else this.attempt(`requeue ${id}`, () => this.requeueQueued(subtask));
     }
-    const kickoffs = this.attempt('kickoffs', () => this.deps.kickoff?.resume() ?? 0) ?? 0;
+    const kickoffs = this.attempt('kickoffs', () => (quiet ? (this.deps.kickoff?.rehold(), 0) : (this.deps.kickoff?.resume() ?? 0))) ?? 0;
     if (kickoffs > 0) this.record('kickoff', 'kickoffs', '开工会接着开', `${kickoffs} 次开工会还没开完：交过问题的不再问，没交的重新问一轮`);
-    this.attempt('reviews', () => this.restartReviews());
+    this.attempt('reviews', () => this.restartReviews(quiet));
     // 在重新审阅之后：重走判定时派出的审阅不会再被上面重派一次
     this.attempt('gates', () => this.redoGates());
     const notices = store.coordinator.unescalatedNotices().length;
@@ -278,9 +316,10 @@ export class RecoveryService {
   }
 
   /** 审阅中的节点（审阅 Run 已被中断）：新的独立会话重新审。 */
-  private restartReviews(): void {
+  private restartReviews(quiet: boolean): void {
     for (const subtask of this.deps.store.tasks.subtasksInReview()) {
-      if (this.attempt(`review ${subtask.id}`, () => this.deps.gate.restartReview(subtask.id))) this.record('review', subtask.id, '用新会话重新审阅');
+      if (quiet) this.attempt(`review ${subtask.id}`, () => this.deps.gate.pauseReview(subtask.id, QUIT_STOPPED));
+      else if (this.attempt(`review ${subtask.id}`, () => this.deps.gate.restartReview(subtask.id))) this.record('review', subtask.id, '用新会话重新审阅');
     }
   }
 

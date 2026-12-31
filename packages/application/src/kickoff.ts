@@ -22,6 +22,7 @@ import type { RunPlan } from './run-supervisor.js';
 import { HOST_SOURCE } from './stop-service.js';
 import { nodeOf, nodeTitle } from './task-graph-scheduler.js';
 import { roleName } from './task-service.js';
+import { settleTask } from './transitions.js';
 import { MicroBatch } from './util.js';
 import { PROGRESS_WAKE_MARK } from './wake-marks.js';
 
@@ -100,16 +101,40 @@ export class KickoffService {
         this.stopKickoff(kickoff);
         continue;
       }
-      if (kickoff.status === 'answering') {
-        this.resumeAnswering(kickoff);
-        continue;
-      }
-      if (kickoff.status !== 'asking') continue;
-      const waiting = this.store.kickoffs.members(kickoff.id).filter((m) => !done(m.status));
-      for (const member of waiting) this.startRound(kickoff, member);
-      if (waiting.length === 0) this.settle(kickoff.id);
+      this.resumeOne(kickoff);
     }
     return open.length;
+  }
+
+  private resumeOne(kickoff: KickoffRecord): void {
+    if (kickoff.status === 'answering') return this.resumeAnswering(kickoff);
+    if (kickoff.status !== 'asking') return;
+    const waiting = this.store.kickoffs.members(kickoff.id).filter((m) => !done(m.status));
+    for (const member of waiting) this.startRound(kickoff, member);
+    if (waiting.length === 0) this.settle(kickoff.id);
+  }
+
+  /**
+   * 正常退出后重开（0.6.0-p6.2）：不自己接着开（要花额度）。只等他回答的那些，把退出时打断的节点放回排队，他答完照常开工；
+   * 还在问成员、等协调助手作答的留着，他在挂起的节点上点「重新开始」时由 carryOn 接着开。
+   */
+  rehold(): void {
+    for (const kickoff of this.store.kickoffs.open()) if (kickoff.status === 'waiting_user') this.requeueHeld(kickoff);
+  }
+
+  /** 他在开工会挂着的节点上点了接着做：开工会从停下的地方接着开。这个节点没被开工会挂着时返回 false。 */
+  carryOn(subtask: SubtaskRecord): boolean {
+    const kickoff = this.store.kickoffs.holding(subtask.taskId, subtask.id);
+    if (!kickoff) return false;
+    this.requeueHeld(kickoff);
+    if (kickoff.status !== 'waiting_user') this.resumeOne(kickoff);
+    return true;
+  }
+
+  private requeueHeld(kickoff: KickoffRecord): void {
+    const { store } = this;
+    const blocked = kickoff.held.map((id) => store.tasks.getSubtask(id)).filter((s): s is SubtaskRecord => s?.status === 'blocked');
+    this.publish(store.transaction(() => [...blocked.flatMap((s) => store.tasks.transitionSubtask(s.id, s.version, 'queued').events), ...settleTask(store, kickoff.taskId)]));
   }
 
   stop(): void {

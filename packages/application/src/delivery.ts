@@ -34,6 +34,8 @@ export interface DeliveryDeps {
    * 没有可发的返回 false。缺省时不发单聊，只打扰桌面。
    */
   toWatchPhone?(build: (conversationId: string) => Card, subject: string): boolean;
+  /** 有没有桌面连着；缺省当有。 */
+  listening?(): boolean;
   /** 往手机上发、还排着没发出去的（P6-05）：看有哪些主题，把确定没发出去的一条拿回来。缺省时不撤回。 */
   unsent?: Pick<OutboxPort, 'waiting' | 'takeBack' | 'unsure'>;
   /** 发给手机的这个主题还值得说吗（做完了、处理掉了就不说）；缺省都值得。 */
@@ -179,6 +181,7 @@ export class DeliveryService {
     try {
       this.takeBack();
       this.tellUnsure();
+      this.sayHere();
     } catch (error) {
       this.deps.log(`delivery take back failed: ${(error as Error).message}`);
     }
@@ -241,6 +244,27 @@ export class DeliveryService {
     });
     const rest = what.length > UNSURE_SHOWN ? `；还有 ${what.length - UNSURE_SHOWN} 条` : '';
     this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: `${UNSURE_KEY}${fresh.at(-1)!.id}`, title: '不确定手机上收到没有', body: `有 ${what.length} 条提醒不确定手机上收到没有：${what.slice(0, UNSURE_SHOWN).join('；')}${rest}`, why: null, sessionId: null, taskId: null, sensitive: false });
+  }
+
+  /** 等他在电脑前时说的那一句。 */
+  private waitingHere?: { key: string; title: string; body: string } | undefined;
+
+  /** 只在电脑上说一次：人已经在就现在说，不在就等桌面报他在了再说；免打扰时不弹，也不往手机发（正文在对话里都有）。 */
+  tellHere(what: { key: string; title: string; body: string }): void {
+    this.waitingHere = what;
+    this.sayHere();
+  }
+
+  /** 桌面刚连上时也调一次：它报在不在常常比连上早，那时说了没人听见。 */
+  sayHere(): void {
+    const what = this.waitingHere;
+    if (!what || !this.here() || this.deps.listening?.() === false) return;
+    this.waitingHere = undefined;
+    this.store.focus.track({ matterKey: what.key, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: what.body });
+    if (!mayInterrupt(this.focusFor(''), { class: 'result', workspaceId: '', taskId: null }, this.now().getTime()).interrupt) return void this.store.focus.resolve(what.key);
+    this.store.focus.recordInterrupt(what.key, 'desktop', null);
+    this.store.focus.resolve(what.key);
+    this.deps.publishEphemeral({ type: 'delivery.interrupt', matterKey: what.key, title: what.title, body: what.body, why: null, sessionId: null, taskId: null, sensitive: false });
   }
 
   /** 人就在电脑前（桌面报过才算）。 */
