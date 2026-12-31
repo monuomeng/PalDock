@@ -219,6 +219,18 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of ['npm run rel && cd packages/pa && (npm run rel)', '(cd packages/pa && npm run rel)', 'bash -c "cd packages/pa && (npm run rel)"', 'cd packages/pb && npm test; cd ../pa && npm run rel']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：编码过的 PowerShell 命令按解出来的判，解不出来的问用户', async (who) => {
+    const run = await workspace(who);
+    put('conf/.env', 'API_KEY=not-a-real-one\n');
+    put('package.json', JSON.stringify({ scripts: { rel: 'npm publish', test: 'node --test' } }));
+    const enc = (text: string) => Buffer.from(text, 'utf16le').toString('base64');
+    const ps = (c: string) => h.handling(run, { ...command(c, h.repo), shell: 'powershell' });
+    expect.soft(await ps(`powershell -enc ${enc('gc conf/.env')}`)).toBe('拒绝:deny:env_names');
+    for (const c of ['gc conf/.env', 'npm run rel', 'Get-Clipboard']) expect.soft(await ps(`pwsh -NoProfile -enc ${enc(c)}`), c).toMatch(/^问你/);
+    for (const c of ['powershell -enc $x', 'powershell -EncodedCommand abc', 'cmd /c "powershell -enc"']) expect.soft(await ps(c), c).toMatch(/^问你/);
+    for (const c of ['npm test', 'git status']) expect.soft(await ps(`powershell -enc ${enc(c)}`), c).toBe(await ps(`powershell -Command "${c}"`));
+  });
+
   it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
     const run = await workspace(who);
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { report: 'node scripts/a.mjs' } }));

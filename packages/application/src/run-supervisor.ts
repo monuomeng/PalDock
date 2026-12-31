@@ -70,6 +70,7 @@ import {
   unwrapShell,
   lookStepOf,
   lookSteps,
+  plainEncoded,
   printedCredentials,
   readsWithGit,
   withoutHarmlessVars,
@@ -192,7 +193,7 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
 }
 
 /** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它；script 是 Codex 套在 shell 外壳里的那一段；readsOutside 是每一段都认得是查看、只是看的在项目外；printsCredentials 是会打印名字像凭据的变量（按脱敏之前的原文看，脱敏会把 ${API_KEY:…} 冒号后面换掉）。 */
-type Judged = RuntimeApprovalRequest & { original?: string; script?: string; readsOutside?: true; printsCredentials?: true; userOnly?: UserOnly };
+type Judged = RuntimeApprovalRequest & { original?: string; script?: string; readsOutside?: true; printsCredentials?: true; userOnly?: UserOnly; decoded?: string };
 const originalOf = (request: Judged): string => request.original ?? request.command ?? '';
 const judgedAs = (request: Judged, command: string): Judged => (command === request.command ? request : { ...request, command, original: originalOf(request) });
 
@@ -2020,7 +2021,10 @@ export class RunSupervisor {
     // Codex 报的是整个进程（/bin/zsh -lc '…'）：按里面那一段判，给人和席位看的仍是原文
     const inner = live.run.runtime === 'codex' && request.kind === 'command' && request.command ? unwrapShell(request.command) : null;
     if (inner) request = { ...judgedAs(request, inner.command), shell: request.shell ?? inner.shell, script: inner.command };
-    const written = (inner && original.command && unwrapShell(original.command)?.command) || (original.command ?? '');
+    // -EncodedCommand 解出来再判；解不出来的只能他批
+    const encoded = request.kind === 'command' && request.command ? plainEncoded(request.command) : null;
+    if (encoded?.scripts.length) request = { ...judgedAs(request, encoded.command), script: encoded.command, decoded: encoded.scripts.join('\n') };
+    const written = plainEncoded((inner && original.command && unwrapShell(original.command)?.command) || (original.command ?? '')).command;
     if (request.kind === 'command' && [written, withoutBackticks(written) ?? written].some((c) => printedCredentials(environmentCalls(c), envValue).length > 0)) request = { ...request, printsCredentials: true };
     // 连网络路径、读剪贴板、提权只能他批。网络路径要在碰文件系统之前认出来：去看一眼它在不在，本身就连过去了
     const network = [request.cwd, ...(request.readPaths ?? [])].find((p) => p !== undefined && isNetworkPath(p) && (process.platform === 'win32' || p.startsWith('\\\\')));
@@ -2030,7 +2034,7 @@ export class RunSupervisor {
     const raw = request.command ?? '';
     if (request.kind === 'command' && request.command && request.shell === 'powershell') request = judgedAs(request, plainPowershell(request.command, { drive: windows ? /^([A-Za-z]):/.exec(request.cwd ?? live.shellDir ?? live.ownDir ?? '')?.[1] : undefined }));
     if (request.kind === 'command' && request.command) request = judgedAs(request, plainPatterns(request.command, request.shell));
-    const his = network !== undefined && !onNetwork ? networkNote(network) : request.kind === 'command' ? (userOnly(plainPatterns(raw, request.shell), request.shell, windows, !onNetwork) ?? userOnly(request.command ?? '', request.shell, windows, !onNetwork)) : null;
+    const his = network !== undefined && !onNetwork ? networkNote(network) : request.kind === 'command' ? (userOnly(plainPatterns(raw, request.shell), request.shell, windows, !onNetwork) ?? userOnly(request.command ?? '', request.shell, windows, !onNetwork) ?? (encoded?.unread ? { kind: 'encoded' as const, note: '命令是编码过的，解不出里面写的是什么。' } : null)) : null;
     if (his) request = { ...request, userOnly: his };
     // Windows 上一个文件有好几种写法（短文件名、/c/x）：都换成真名再判
     if (windows && his?.kind !== 'network_path' && live.ownDir) {
@@ -2671,7 +2675,8 @@ export class RunSupervisor {
     // 写着项目里、其实在外面的：看的人要知道真实位置
     const where = request.userOnly ? visibleLine(redact(request.userOnly.note)) : this.realPlaces(live, request);
     const repeated = remote ? repeatedChange(this.deps.store, live.task.id, request.summary) : undefined;
-    const notes = [live.openedBy, repeated, where].filter((x) => x !== undefined);
+    const decoded = request.decoded === undefined ? undefined : `命令是编码过的，解出来是：${visibleLine(redact(request.decoded))}`;
+    const notes = [live.openedBy, repeated, where, decoded].filter((x) => x !== undefined);
     if (live.openedBy && !remote && !git && !sensitive) content.askWhy = '不是你本人说话开的这一轮，改东西、联网、读项目外的都由你决定。';
     const change = this.deps.store.runs.requestApproval({
       runId: live.run.id,
