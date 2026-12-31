@@ -166,7 +166,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { repeatedChange, unclearChangesNote } from './repeated-changes.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
-import { windowsWords, plainNames } from './windows-words.js';
+import { dirsFrom, windowsWords, plainNames } from './windows-words.js';
 import { expandGlobs, expandLooks, followsLinks, globsHit, strayOperand, strayTargets } from './glob-words.js';
 
 /**
@@ -312,17 +312,6 @@ function nextShellDir(command: string, { dir, lost }: ShellAt, own: string): She
     } else if (CD_WORD.test(text)) [at, lost] = [own, true];
   }
   return { dir: statOf(at)?.isDirectory() ? at : own, lost };
-}
-
-/** 命令里的相对路径可能从哪几个目录算：现在的目录、项目根，和写明 cd 去的。 */
-function dirsFrom(command: string, at: string, own: string): string[] {
-  const dirs = [at, own];
-  for (const { text } of segments(command) ?? []) {
-    const to = cdTarget(text);
-    if (to !== null) dirs.push(...dirs.map((d) => resolve(d, to)));
-    if (dirs.length > 16) break;
-  }
-  return [...new Set(dirs)];
 }
 
 /** 一段里不是选项、数字、通配符的词，都是 dir 下现在就有的东西（通配符另外按现在匹配到的展开）。 */
@@ -2047,7 +2036,7 @@ export class RunSupervisor {
     if (windows && his?.kind !== 'network_path' && live.ownDir) {
       const long = (p: string) => (isNetworkPath(p) ? p : longPath(plainNames(p), request.cwd ?? live.ownDir));
       request = { ...request, ...(request.cwd ? { cwd: long(request.cwd) } : {}), ...(request.readPaths ? { readPaths: request.readPaths.map(long) } : {}), ...(request.paths ? { paths: request.paths.map(long) } : {}) };
-      if (request.kind === 'command' && request.command) request = judgedAs(request, windowsWords(request.command, request.shell, dirsFrom(request.command, request.cwd ?? live.shellDir ?? live.ownDir, live.ownDir)));
+      if (request.kind === 'command' && request.command) request = judgedAs(request, windowsWords(request.command, request.shell, dirsFrom(request.command, [request.cwd ?? live.shellDir ?? live.ownDir, live.ownDir])));
     }
     if (request.kind === 'command' && request.command && request.shell !== 'posix') request = judgedAs(request, environmentCalls(request.command));
     // echo $HOME 这类只打印几个无害变量的，按打印普通文字判

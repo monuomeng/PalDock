@@ -1,5 +1,6 @@
 import { longPath } from '@paldock/platform';
 import { describe, expect, it } from 'vitest';
+import { resolve } from 'node:path';
 import { windowsWords } from './windows-words.js';
 
 const REAL: Record<string, string> = { 'RUNNER~1': 'runneradmin', 'ENV~1': '.env', 'SSH~1': '.ssh', 'MYDOCU~1': 'My Documents' };
@@ -40,6 +41,41 @@ describe('Windows 上同一个文件的几种写法', () => {
   it.each(['cmd /c "findstr /d:keys x id_rsa"', 'cmd /c "type a.txt & rd /s /q src"', 'bash -c "cat README.md /etc/hosts"', "bash -c 'rm -rf src /x'", 'node -e "f(1) / 2"'])('整条命令写在引号里：词和词之间的空格不动：%s', (command) => {
     expect(posix(command)).toBe(command);
     expect(powershell(command)).toBe(command);
+  });
+
+  it.each([
+    ['cmd /c "type ENV~1"', 'cmd /c "type .env"'],
+    ['cmd /c "type .env::$DATA & dir"', 'cmd /c "type .env & dir"'],
+    ["bash -c 'cat ENV~1. README.md'", "bash -c 'cat .env README.md'"],
+    ['bash -c "cat \'.env::$DATA\'"', 'bash -c "cat \'.env\'"'],
+    ['powershell -Command "gc ENV~1 | select -first 1"', 'powershell -Command "gc .env | select -first 1"'],
+    ['cmd /c "type C:/MYDOCU~1/a.txt"', 'cmd /c "type \'C:/My Documents/a.txt\'"'],
+  ])('整条命令写在引号里：里面的词照样换：%s', (command, plain) => {
+    expect(posix(command).replace(/\\"/g, "'")).toBe(plain);
+    expect(powershell(command)).toBe(plain);
+  });
+
+  it.each([
+    ['bash -c "cat /c/Users/RUNNER~1/.aws/credentials"', 'bash -c "cat C:/Users/runneradmin/.aws/credentials"'],
+    ['bash -c "cat \\"ENV~1\\" $X"', 'bash -c "cat \\".env\\" $X"'],
+    ['eval "cat ENV~1"', 'eval "cat .env"'],
+    [`bash -c "bash -c 'cat ENV~1'"`, `bash -c "bash -c 'cat .env'"`],
+  ])('整条命令写在引号里（bash）：%s', (command, plain) => {
+    expect(posix(command)).toBe(plain);
+  });
+
+  it.each(['Get-Content .en`v', 'powershell -Command "Get-Content .en`v"', 'echo `npm run x`', 'cmd /c "echo a@b!c x§y"'])('没换的词不加引号：%s', (command) => {
+    expect(posix(command)).toBe(command);
+    expect(powershell(command)).toBe(command);
+  });
+
+  it('整条命令写在引号里：里面 cd 去的目录也找', () => {
+    const at: typeof longPath = (path, base) => (base === resolve('/repo/conf') ? path.replace('ENV~1', '.env') : path);
+    expect(windowsWords('bash -c "cd conf && cat ENV~1"', 'posix', ['/repo'], at, () => false)).toBe('bash -c "cd conf && cat .env"');
+  });
+
+  it.each(['bash -c "pnpm --filter pa... rel"', "bash -c 'pnpm -F \"pa...\" rel'", 'bash -c "pnpm -F \\"pa...\\" rel"', 'cmd /c "pnpm --filter=pa... run rel"'])('整条命令写在引号里：选包的写法原样：%s', (command) => {
+    expect(posix(command)).toBe(command);
   });
 
   it('目录名末尾的空格：去掉以后真有这个文件才去', () => {

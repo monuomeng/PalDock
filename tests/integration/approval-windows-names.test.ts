@@ -41,8 +41,8 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     put('conf/.env', 'API_KEY=not-a-real-one\n');
     expect.soft(await from(run, 'cat .env.')).toBe('拒绝:deny:env_names');
     expect.soft(await from(run, 'cat conf/.env')).toBe('拒绝:deny:env_names');
-    for (const c of ['cat .env.', 'cat .ENV.', 'cat ".env "', 'cat ".env. ."', 'cat conf/.env.', 'cat conf./.env', 'head -3 .env..', 'grep KEY .env.', 'cat < .env.', 'cat "conf /.env"', 'bash -c "cat README.md /c/Users/x/.aws/credentials"']) expect.soft(await from(run, c), c).toMatch(/^问你/);
-    for (const c of ['type .env.', 'Get-Content .env.', 'Get-Content ".env "', 'gc .ENV.', 'Get-Content conf\\.env.', 'Get-Content -Path:conf\\.env.', 'Select-String -Path conf\\.env. KEY']) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
+    for (const c of ['cat .env.', 'cat .ENV.', 'cat ".env "', 'cat ".env. ."', 'cat conf/.env.', 'cat conf./.env', 'head -3 .env..', 'grep KEY .env.', 'cat < .env.', 'cat "conf /.env"', 'bash -c "cat README.md /c/Users/x/.aws/credentials"', 'bash -c "cat .env. README.md"', "bash -c 'cat .env::$DATA README.md'", 'cmd /c "type .env::$DATA & dir"']) expect.soft(await from(run, c), c).toMatch(/^问你/);
+    for (const c of ['type .env.', 'Get-Content .env.', 'Get-Content ".env "', 'gc .ENV.', 'Get-Content conf\\.env.', 'Get-Content -Path:conf\\.env.', 'Select-String -Path conf\\.env. KEY', 'Get-Content .en`v', 'powershell -Command "Get-Content .en`v"', 'powershell -Command "Get-Content .env. | Select-Object -First 1"']) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
     const same = await read(run, '.env');
     for (const path of ['.env.', '.env ', '.ENV.', 'conf\\.env.']) expect.soft(await h.handling(run, { kind: 'permissions', summary: '读取', readPaths: [`${h.repo}\\${path}`] }), path).toBe(same);
     for (const c of ['cat README.md', 'cat ./README.md', 'ls .']) expect.soft(await from(run, c), c).not.toMatch(/^问你:null/);
@@ -52,7 +52,7 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     const run = await start(who);
     put('packages/pa/package.json', JSON.stringify({ name: 'pa', dependencies: { pb: 'workspace:*' }, scripts: { rel: 'node --test' } }));
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { rel: 'npm publish' } }));
-    for (const c of ['pnpm --filter pa... rel', 'pnpm -F "pa..." rel', 'pnpm --filter=pa... run rel', 'pnpm --filter "{packages/pa}..." rel']) {
+    for (const c of ['pnpm --filter pa... rel', 'pnpm -F "pa..." rel', 'pnpm --filter=pa... run rel', 'pnpm --filter "{packages/pa}..." rel', 'bash -c "pnpm --filter pa... rel"', 'cmd /c "pnpm --filter pa... rel"']) {
       expect.soft(await from(run, c), c).toMatch(/^问你/);
       expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
     }
@@ -67,8 +67,8 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     const ssh = needShort(ctx, h.repo, '.ssh');
     // 第一次给变量名，之后每一种写法都问用户
     expect.soft(await from(run, `cat ${env}`)).toBe('拒绝:deny:env_names');
-    for (const c of ['cat .env', `cat ${env}`, `cat ${env.toLowerCase()}`, `type ${env}`, `head -3 ./${env}`, `cat "$PWD/${env}"`, `grep KEY ${env}`, `cat ${ssh}/id_rsa`]) expect.soft(await from(run, c), c).toMatch(/^问你/);
-    for (const c of [`Get-Content ${env}`, `gc .\\${env}`, `type ${env}`, `Get-Content ${ssh}\\id_rsa`]) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
+    for (const c of ['cat .env', `cat ${env}`, `cat ${env.toLowerCase()}`, `type ${env}`, `head -3 ./${env}`, `cat "$PWD/${env}"`, `grep KEY ${env}`, `cat ${ssh}/id_rsa`, `cmd /c "type ${env}"`, `bash -c "cat ${env} README.md"`, `bash -c 'cat "${env}"'`, `bash -c "cat ${ssh}/id_rsa"`]) expect.soft(await from(run, c), c).toMatch(/^问你/);
+    for (const c of [`Get-Content ${env}`, `gc .\\${env}`, `type ${env}`, `Get-Content ${ssh}\\id_rsa`, `powershell -Command "Get-Content ${env}"`, `cmd /c "type ${env}"`]) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
     expect.soft(await read(run, env)).toBe(await read(run, '.env'));
   });
 
@@ -88,7 +88,7 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     const run = await start(who);
     put('packages/quite-long-name/ordinary-notes.txt', 'x\n');
     const dir = needShort(ctx, join(h.repo, 'packages'), 'quite-long-name');
-    for (const c of [`cat packages/${dir}/ordinary-notes.txt`, `cd packages/${dir} && cat ordinary-notes.txt`]) expect.soft(await from(run, c), c).toMatch(/^放行/);
+    for (const c of [`cat packages/${dir}/ordinary-notes.txt`, `cd packages/${dir} && cat ordinary-notes.txt`, `bash -c "cat packages/${dir}/ordinary-notes.txt"`]) expect.soft(await from(run, c), c).toMatch(/^放行/);
     expect.soft(await from(run, `Get-Content .\\packages\\${dir}\\ordinary-notes.txt`, 'powershell')).toMatch(/^放行/);
   });
 });
