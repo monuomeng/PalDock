@@ -242,7 +242,7 @@ describe('1 改周期提醒的时间', () => {
     expect(edit({ repeat: { every: 'day', at: '22:00' }, remindAt: '2026-12-18 09:00' })).toThrow('一次只给一个');
     expect(edit({ repeat: { every: 'day', at: '22:00' }, stopRemind: true })).toThrow('一次只给一个');
     expect(edit({ stopRemind: false })).toThrow();
-    expect(edit({ version: pills.version + 1, repeat: { every: 'day', at: '22:00' } })).toThrow('刚被改过');
+    expect(edit({ version: pills.version + 1, repeat: { every: 'day', at: '22:00' } })()).toMatchObject({ applied: false, reason: expect.stringContaining('在别处改过'), current: { version: pills.version, repeat: '每天 21:00' } });
     expect(rulesOf(pills.id)).toEqual([{ every: 'day', at: '21:00' }]);
     store.todos.update(pills.id, pills.version, { status: 'done' });
     expect(edit({ repeat: { every: 'day', at: '22:00' } })).toThrow('先重新打开');
@@ -547,12 +547,22 @@ describe('5 项目对话里的待办', () => {
     expect(store.todos.get(todo.id)!.linkedTaskId).toBe(live.id);
   });
 
-  it('列出来以后别处改过的：拿旧版本来改报冲突，不盖掉那次的改动', async () => {
+  it('列出来以后别处改过的：拿旧版本来改不改，把现在的版本和内容给回去，用它就能接着改成；不填版本的也不改，说清楚', async () => {
     const todo = todoIn(shop, '写文档');
     const run = await say('那条改到周五');
     store.todos.update(todo.id, todo.version, { note: '他在待办页写的' });
-    for (const change of [{ note: '助手写的' }, { status: 'cancelled' }, { plannedOn: '2026-12-18' }]) expect(() => run.call('todo_update', { id: todo.id, version: todo.version, ...change })).toThrow('刚被改过');
+    const listed = run.call('todo_list').todos[0];
+    const edit = (args: object) => run.call('todo_update', { id: todo.id, version: todo.version, ...args });
+    for (const change of [{ status: 'cancelled' }, { plannedOn: '2026-12-18' }]) expect(edit(change)).toEqual({ applied: false, reason: '没改：这条待办列出来以后在别处改过，current 是它现在的样子。', current: listed, note: expect.stringContaining('current.version') });
+    // 要改备注的，现在的备注也给回去
+    expect(edit({ note: '助手写的' }).current).toEqual({ ...listed, note: '他在待办页写的' });
+    expect(() => run.call('todo_update', { id: todo.id, note: '助手写的' })).toThrow('没改：version 要填，写 todo_list 或上一次结果给的版本');
     expect(store.todos.get(todo.id)).toMatchObject({ note: '他在待办页写的', status: 'todo', plannedOn: null, version: todo.version + 1 });
+    expect(store.db.all(`SELECT result FROM audit_log WHERE action = 'todo.version_conflict'`)).toEqual(Array(3).fill({ result: 'sent:1 now:2' }));
+    // 用给回来的版本改成；结果里的新版本接着能用
+    const done = edit({ version: edit({ plannedOn: '2026-12-18' }).current.version, plannedOn: '2026-12-18' });
+    expect(done).toMatchObject({ applied: true, version: store.todos.get(todo.id)!.version });
+    expect(edit({ version: done.version, importance: 3 })).toMatchObject({ applied: true, version: done.version + 1 });
   });
 
   it('提醒到点时在管所有项目的安静时段里：写进项目对话的那句，点名的别的项目只写有几个；只点了这个项目的写它的名字；个人空间那句照旧写全', async () => {

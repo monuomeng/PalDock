@@ -30,8 +30,8 @@ describe('评估开关（research-task-analysis.md 2.5）', () => {
   });
 
   it('待办工具（P5 第一片）：个人空间的和项目主对话的各一张表钉住；只在个人空间的说明里提到，项目里的协调助手和单人助手的说明、六个角色的工具表都没有', () => {
-    expect(sha(JSON.stringify(personalToolDefinitions()))).toBe('4509b6899b46299e984fd9b6e15d8afecbbe4ace0e63508e5731868bc75660d0');
-    expect(sha(JSON.stringify(projectTodoToolDefinitions()))).toBe('1f877ce1617afd8ed708af770f48df0db51fb64ac09845e985854bc25a965eed');
+    expect(sha(JSON.stringify(personalToolDefinitions()))).toBe('f68677a8a9e1dd0127ef296859931eef769db2889a6a20f6f19843a9360d7f47');
+    expect(sha(JSON.stringify(projectTodoToolDefinitions()))).toBe('7f840b3a8077b6b312451dfdd4c3e0d9fda4c4d54b2a1a3fcdc1b1ae559a433c');
     const { personal, ...others } = texts();
     expect(personal).toContain('todo_add');
     for (const text of Object.values(others)) expect(text).not.toContain('todo_');

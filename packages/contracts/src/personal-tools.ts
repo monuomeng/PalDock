@@ -43,7 +43,11 @@ export const PERSONAL_TOOLS = {
     args: z
       .object({
         id: z.string().min(1),
-        version: z.number().int().positive().describe('todo_list 给的版本；被别处改过会报冲突'),
+        version: z
+          .number({ error: '没改：version 要填，写 todo_list 或上一次结果给的版本' })
+          .int()
+          .positive()
+          .describe('必填，不填不改：todo_list 或上一次结果给的版本。和现在的对不上（别处改过）也不改，applied 为 false，返回 reason 和现在的内容 current；看过他要的改动还合适，就用 current.version 再改一次，不用重新列'),
         title: Title.optional(),
         note: z.string().trim().max(2000).nullable().optional(),
         plannedOn: LocalDay.nullable().optional(),

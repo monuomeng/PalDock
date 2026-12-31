@@ -704,7 +704,7 @@ export class TodoService {
     }
     if (settling && !mayConfirm) return { applied: false, ask: SETTLE_ASK[settling](todo.title), note: ASK_OWNER };
     if (!mayEdit) return { applied: false, ask: `要改待办「${todo.title}」吗？`, note: ASK_OWNER };
-    if (todo.version !== args.version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
+    if (todo.version !== args.version) return this.stale(todo, args, project);
     const now = this.now();
     const { id, version: _version, remindAt, todayOrder, pinned, dueAt, taskId, ...fields } = args;
     const patch: TodoPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
@@ -755,7 +755,7 @@ export class TodoService {
     if (stopRemind && !recurring && !once) return ask(`「${todo.title}」现在没有要响的提醒，什么都没改。是要把这条待办取消吗？`, ASK_OWNER);
     const same = this.sameTitle(todo, sessionId, runId, now, project);
     if (same) return ask(same, '说的是哪一条要他挑：把 ask 原样问他，不要自己选；他挑了，在那一轮再改。');
-    if (todo.version !== version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
+    if (todo.version !== version) return this.stale(todo, { version }, project);
     const held = this.heldFires(todo.id);
     let text: string;
     if (rule) {
@@ -806,24 +806,32 @@ export class TodoService {
   /** todo_list：没了结的待办（个人空间看全部，项目里只看这个项目的，时刻是本机时间）和宿主按这些排好的今天的次序（全的）。 */
   toolList(project: string | null = null): { today: string; todos: ToolTodo[] } {
     const open = this.openFrom(project);
+    return { today: this.todayText(open, this.now()), todos: open.map((t) => this.toolTodo(t, project)) };
+  }
+
+  /** 版本对不上（列出来以后别处改过）：不改，把现在的版本和内容给回去，助手不用再列一遍。他这次要改备注、下一步的，现在写着什么也带上，免得盖掉。 */
+  private stale(todo: TodoRecord, args: Pick<TodoUpdateArgs, 'version' | 'note' | 'nextStep'>, project: string | null): ToolUpdateResult {
+    this.store.audit.append('assistant', 'todo.version_conflict', todo.id, `sent:${args.version} now:${todo.version}`);
+    const current = { ...this.toolTodo(todo, project), ...(args.note !== undefined ? { note: todo.note } : {}), ...(args.nextStep !== undefined ? { nextStep: todo.nextStep } : {}) };
+    return { applied: false, reason: '没改：这条待办列出来以后在别处改过，current 是它现在的样子。', current, note: '对着 current 看他要的改动还合不合适：合适就用 current.version 再改一次，不用重新列；拿不准就告诉他现在是什么样，问他。' };
+  }
+
+  private toolTodo({ id, version, title, status, plannedOn, dueAt, importance, needsConfirm, waitingOn, pinnedRank, linkedTaskId }: TodoRecord, project: string | null): ToolTodo {
     const local = (iso: string | null) => (iso ? localMinute(new Date(iso)) : null);
     return {
-      today: this.todayText(open, this.now()),
-      todos: open.map(({ id, version, title, status, plannedOn, dueAt, importance, needsConfirm, waitingOn, pinnedRank, linkedTaskId }) => ({
-        id,
-        version,
-        title,
-        status,
-        plannedOn,
-        dueAt: local(dueAt),
-        importance,
-        needsConfirm,
-        waitingOn,
-        pinned: pinnedRank !== null,
-        nextRemind: local(this.nextRemind(id)?.toISOString() ?? null),
-        repeat: this.repeatText(id),
-        ...(project && linkedTaskId ? { taskId: linkedTaskId } : {}),
-      })),
+      id,
+      version,
+      title,
+      status,
+      plannedOn,
+      dueAt: local(dueAt),
+      importance,
+      needsConfirm,
+      waitingOn,
+      pinned: pinnedRank !== null,
+      nextRemind: local(this.nextRemind(id)?.toISOString() ?? null),
+      repeat: this.repeatText(id),
+      ...(project && linkedTaskId ? { taskId: linkedTaskId } : {}),
     };
   }
 
@@ -1139,7 +1147,7 @@ const SETTLE_DONE: Record<Settling, (title: string, reminder: string) => string>
   reopen: (t, reminder) => `按你说的，把「${t}」重新打开了。${reminder || '这条本来就没设提醒。'}不对就直接说，或在待办页改回。`,
 };
 
-type ToolUpdateResult = { applied: true; id: string; version: number; receipt: string } | { applied: false; ask: string; note: string };
+type ToolUpdateResult = { applied: true; id: string; version: number; receipt: string } | { applied: false; ask: string; note: string } | { applied: false; reason: string; current: ToolTodo & { note?: string | null; nextStep?: string | null }; note: string };
 
 type ToolTodo = Pick<TodoRecord, 'id' | 'version' | 'title' | 'status' | 'plannedOn' | 'dueAt' | 'importance' | 'needsConfirm' | 'waitingOn'> & { pinned: boolean; nextRemind: string | null; repeat: string | null; taskId?: string };
 
