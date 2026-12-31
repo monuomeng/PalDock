@@ -27,7 +27,9 @@ const masked = (command: string) => command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g
  * 整个词都是普通的字、只是加了引号（"sudo"、s""udo）：和不加一样。引号前面有反斜杠的有两种读法，都给：
  * cmd 和 PowerShell 里是路径分隔符（bin\"runas" 就是 bin\runas），bash 里是转义，那个引号不能去。
  */
-const plainQuotes = (command: string): string[] => [...new Set([UNQUOTED, UNESCAPED].map((word) => command.replace(word, (w) => w.replace(/["']/g, ''))))];
+const plainQuotes = (command: string): string[] => [...new Set([...[UNQUOTED, UNESCAPED].map((word) => command.replace(word, (w) => w.replace(/["']/g, ''))), command.replace(ESCAPED_NAME, (w) => w.replace(/\\/g, ''))])];
+/** 段开头的程序名里夹着反斜杠：bash 里 su\\do 就是 sudo。 */
+const ESCAPED_NAME = /(?<=^|[;&|({\n]\s*)\w[\w\\]*\\\w+(?=\s)/g;
 const UNQUOTED = /(?<=^|[\s;&|({])(?:[\w./\\-]|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
 const UNESCAPED = /(?<=^|[\s;&|({])(?:[\w./-]|\\(?!["'])|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g;
 
