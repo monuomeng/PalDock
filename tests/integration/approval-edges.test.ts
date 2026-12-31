@@ -231,6 +231,17 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of ['npm test', 'git status']) expect.soft(await ps(`powershell -enc ${enc(c)}`), c).toBe(await ps(`powershell -Command "${c}"`));
   });
 
+  it.each<Who>(['单人', '开发', '审阅'])('%s：脚本名是算出来的，按会跑到的包里最严的一份判', async (who) => {
+    const run = await workspace(who);
+    put('packages/pa/package.json', JSON.stringify({ name: 'pa', scripts: { test: 'node --test' } }));
+    put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { test: 'node --test' } }));
+    put('package.json', JSON.stringify({ scripts: { rel: 'npm publish', 'a:up': 'npm publish', test: 'node --test', 'test:a': 'node --test' } }));
+    const X = '$X';
+    for (const c of [`npm run ${X}`, 'npm run "$(echo rel)"', 'npm run $(cat x.txt)', 'npm run `cat x.txt`', 'echo rel | xargs npm run', 'echo rel | xargs -n1 -I{} npm run {}', `pnpm ${X}`, `yarn run ${X}`, `npm run a:${X}`, `bash -c 'npm run ${X}'`, 'for s in test rel; do npm run $s; done', 'for s in $(cat x.txt); do npm run "$s"; done', "'rel' | % { npm run $_ }", 'npm run %X%', `X=rel; npm run ${X}`]) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    if (who === '审阅') return;
+    for (const c of [`npm run test:${X}`, `npm --prefix packages/pa run ${X}`, `pnpm --filter pa run ${X}`, 'for s in test test:a; do npm run $s; done', `npm test -- ${X}`, `npm run test -- ${X}`, 'npm run', `X=test; npm run ${X}`, `cd packages/pa && npm run ${X}`]) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+  });
+
   it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
     const run = await workspace(who);
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { report: 'node scripts/a.mjs' } }));

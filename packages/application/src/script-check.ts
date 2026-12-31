@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
+import { dynamicNames, isComputed } from './dynamic-names.js';
 
 /**
  * npm / pnpm / yarn 跑的脚本现在写的是什么（2026-12-31 Willem 补充二：测试和构建入口看实际脚本和它的变化，不能只信命令名）。
@@ -154,6 +155,12 @@ function packageNamed(text: string): string | undefined {
   return named.length === 1 && named[0] ? named[0] : undefined;
 }
 
+/** 可能是脚本名的词：算出来的字写在换包选项的值里、-- 后面的，不是脚本名。 */
+const nameWords = (text: string): string[] => {
+  const words = wordsIn(text);
+  const end = words.indexOf('--');
+  return words.slice(0, end < 0 ? undefined : end).filter((w, i, all) => !isComputed(w) || !(w.startsWith('-') || /^(?:--prefix|-C|--dir|--cwd|-w|--workspace|--filter(?:-prod)?|-F)$/.test(all[i - 1] ?? '')));
+};
 const wordsIn = (text: string): string[] => text.split(/\s+/).slice(1).map((w) => w.replace(/["']/g, ''));
 const globName = (name: string): RegExp => new RegExp(`^${name.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*')}$`);
 
@@ -192,7 +199,19 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     for (const one of read) if (!bodies.some((b) => b.name === one.name && b.body === one.body)) bodies.push(one);
     for (const { body } of read) for (const s of segments(body) ?? []) if (PRINTS.test(s.text) || INLINE.test(s.text)) prints.push({ text: s.text, dir: at });
     // 正文里又去跑别的脚本：换了包的、交给 turbo 这类去跑的，接着看
-    for (const { body } of read) inside(body, at);
+    for (const { body } of read) {
+      inside(body, at);
+      const dynamic = dynamicNames(body);
+      if (dynamic) withNames(dynamic.expand, () => inside(dynamic.command, at));
+    }
+  };
+  /** 算出来的脚本名可能是哪几个；平常就是它自己。 */
+  let expand = (word: string): string[] => [word];
+  const withNames = (names: typeof expand, look: () => void) => {
+    const before = expand;
+    expand = names;
+    look();
+    expand = before;
   };
   let packages: ReturnType<typeof packagesIn> | undefined;
   /** 项目里每一份有这个脚本的；正文一样的只看一份。 */
@@ -202,7 +221,8 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     const named = which === undefined ? [] : all.filter((p) => p.name === which || (!lost && isInsideReal(dirname(p.path), resolve(from, which)) && isInsideReal(resolve(from, which), dirname(p.path))));
     for (const found of named.length > 0 ? named : all) runNamed(found, names);
   };
-  const runNamed = (found: { path: string; scripts: Record<string, string> }, names: readonly string[]) => {
+  const runNamed = (found: { path: string; scripts: Record<string, string> }, written: readonly string[]) => {
+    const names = written.flatMap((n) => expand(n));
     for (const script of Object.keys(found.scripts)) if (names.some((n) => n === script || (n.includes('*') && globName(n).test(script)))) run(found, script);
   };
   /** turbo、lerna、nx、npm-run-all 这类跑的脚本；是这类返回 true。 */
@@ -224,7 +244,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       if (CD_WORD.test(program)) {
         if (!moves) continue;
         const to = args.find((a) => !/^(?:-|\/d$)/i.test(a));
-        if (to === undefined || /[$`%*?]/.test(to) || reach.length > 16) lost = true;
+        if (to === undefined || /[$`%*?]/.test(to) || isComputed(to) || reach.length > 16) lost = true;
         else reach = [...new Set([...reach, ...[dir, ...reach].map((d) => resolve(d, to))])];
         continue;
       }
@@ -236,7 +256,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   const runCall = (text: string) => {
     const call = scriptCallOf(text);
     if (call === null || (call === 'unknown' && listsDependencies(text))) return;
-    if (call === 'unknown') runEverywhere(wordsIn(text), packageNamed(text));
+    if (call === 'unknown') runEverywhere(nameWords(text), packageNamed(text));
     else if (lost) runEverywhere([call.name]);
     else for (const at of [dir, ...reach]) {
       const found = packageOf(at, own);
@@ -266,7 +286,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       // 分不出段的，里面那一段看不全，外面连它一起再看一遍
       if (segments(script) !== null) text = text.replace(script, '');
     }
-    const cd = cdTarget(text);
+    const cd = isComputed(text) && CD_WORD.test(text) ? null : cdTarget(text);
     // cd $(npm run x)：替换里的命令在换目录之前跑
     if (CD_WORD.test(text)) others(text, undefined, false);
     if (cd !== null) {
@@ -291,7 +311,13 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     if (call === 'unknown') {
       unclear = '看不出跑的是哪个包的脚本';
       // 脚本名混在选项和它们的值里认不准：每个词都当脚本名找一遍
-      runEverywhere(wordsIn(text), packageNamed(text));
+      runEverywhere(nameWords(text), packageNamed(text));
+      return;
+    }
+    if (isComputed(call.name)) {
+      const found = lost ? null : packageOf(dir, own);
+      if (found) runNamed(found, [call.name]);
+      else runEverywhere([call.name]);
       return;
     }
     if (lost) {
@@ -309,7 +335,16 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     }
     run(found, call.name);
   };
+  const start = { dir, known, lost, reach };
   for (const text of textsOf(command)) look(text);
+  // 脚本名是算出来的：换成可能的值从头再看一遍
+  const dynamic = dynamicNames(command);
+  if (dynamic) {
+    ({ dir, known, lost, reach } = start);
+    withNames(dynamic.expand, () => {
+      for (const text of textsOf(dynamic.command)) look(text);
+    });
+  }
   if (bodies.length === 0 && unclear === undefined) return null;
   const pick = <T>(find: (body: string) => T | null): T | null => bodies.reduce<T | null>((hit, { body }) => hit ?? find(body), null);
   return {
