@@ -202,9 +202,9 @@ describe('换一份 package.json 跑脚本', () => {
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { rel: 'npm publish' } }));
     put('package.json', JSON.stringify({ scripts: { up: 'npm publish', loop: '(npm run up)', test: 'node --test', ok: 'node --test' } }));
     const forms = ['time X', '(X)', '{ X; }', 'if true; then X; fi', 'for i in 1; do X; done', '! X', 'A=1 X', 'env X', 'nohup X', 'nice -n 5 X', 'command X', 'echo $(X)', 'x=$(X)', 'timeout 60 bash -c "X"', 'bash -c "(X)"', 'npx -c "X"', 'pnpm exec X', 'wsl X', '& { X }', 'if ($true) { X }', 'start X', '$x = X', 'cmd /c "call X"'];
-    for (const c of [...forms.map((f) => f.replace('X', 'npm run up')), 'npm "run" up', 'npm rum up', 'node --run up', 'bun run up', 'npm run loop', 'cd packages/pb && (npm run rel)', 'time npx turbo run rel', '(pnpm -r rel)']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    for (const c of [...forms.map((f) => f.replace('X', 'npm run up')), 'npm "run" up', 'npm rum up', 'node --run up', `node -e "require('child_process').execSync('npm run up')"`, `python -c "import subprocess; subprocess.run(['npm','run','up'])"`, 'bun run up', 'npm run loop', 'cd packages/pb && (npm run rel)', 'time npx turbo run rel', '(pnpm -r rel)']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
     if (who === '审阅') return;
-    for (const c of [...forms.map((f) => f.replace('X', 'npm run ok')), 'time npm test 2>&1 | tail -5', 'cd packages/pa && (npm run rel)', 'cd packages/pa && npm run rel 2>&1', 'grep -n "npm run up" package.json', 'echo npm run up']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+    for (const c of [...forms.map((f) => f.replace('X', 'npm run ok')), `node -e "require('child_process').execSync('npm run ok')"`, `node -e "fetch('/api')"`, 'time npm test 2>&1 | tail -5', 'cd packages/pa && (npm run rel)', 'cd packages/pa && npm run rel 2>&1', 'grep -n "npm run up" package.json', 'echo npm run up']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
   it.each<Who>(['单人', '开发', '审阅'])('%s：换到哪个目录看不出、或换过目录再跑一遍的，每个可能的包都看', async (who) => {

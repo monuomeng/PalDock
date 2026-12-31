@@ -76,6 +76,14 @@ const BYPASS: readonly string[] = [
   'start "" npm publish', 'xargs -n1 npm publish', 'wsl npm publish', 'wsl -e npm publish', 'nice -n 5 ssh host',
 ];
 
+/** 内联代码里的字符串常量是一条命令，或挨着的几个拼起来是。 */
+const INLINE_CODE: readonly string[] = [
+  `node -e "require('child_process').execSync('npm publish')"`, `node -e "require('child_process').execFileSync('npm',['publish'])"`, `node --eval="execSync('npm publish')"`, "node -p 'execSync(`npm publish`)'",
+  `node --input-type=module -e "import {execSync} from 'node:child_process'; execSync('npm publish')"`, `python -c "import os; os.system('npm publish')"`, `python3 -c "import subprocess as s; s.run(['twine','upload','dist/*'])"`,
+  `ruby -e "system('npm publish')"`, "ruby -e '`npm publish`'", `perl -e "system('npm publish')"`, `php -r "exec('npm publish');"`, `deno eval "new Deno.Command('npm',{args:['publish']})"`, `bun -e "Bun.spawnSync(['npm','publish'])"`,
+  `bash -c "node -e \\"execSync('npm publish')\\""`,
+];
+
 /** 不算的：本地构建、测试、普通 git、只读的 gh、只是提到这些词的。 */
 const NOT_REMOTE: readonly string[] = [
   'npm run build', 'npm test', 'npm install', 'npm ci', 'npm run publish-docs', 'npm pack', 'npm version patch', 'npm whoami', 'pnpm build', 'yarn build',
@@ -89,6 +97,8 @@ const NOT_REMOTE: readonly string[] = [
   'firebase --version', 'ssh -V', 'rsync -a src/ dst/', 'rsync -a C:\\a C:\\b', 'command -v ssh', 'Invoke-Command -ScriptBlock { dir }', 'Copy-Item a.txt b.txt',
   'http https://x', 'xh GET https://x', 'git credential.md', 'cat credential-notes.txt', 'twine check dist/*', 'gem build x.gemspec', 'poetry build', 'uv sync',
   'bash -c "npm test"', 'powershell -Command "npm run build"', 'echo $(date)',
+  `node -e "console.log(1+1)"`, `node -e "console.log(require('./package.json').version, 'npm', x, 'publish')"`, `python -c "import json; print(json.load(open('a.json'))['publish'])"`, `node -e "require('child_process').execSync('npm test')"`,
+  `python a.py -c 'npm publish'`, `node a.mjs -e 'npm publish'`,
 ];
 
 /** 认不出的（藏在脚本、变量、别的程序里）：照旧按原来的规则走，写进指南的已知限制和矩阵。 */
@@ -98,7 +108,8 @@ const UNRECOGNIZED: readonly string[] = [
   // 单字母主机名和盘符分不开（rsync -a d/ h:/x 和 C:/x 一样），按本地路径算
   'rsync -a d/ h:/x',
   // 决定 85 重发时监督线程定为认不出、写进指南的（D 类）；半个词的花括号不展开
-  'echo "npm publish" | sh', 'bash <<< "npm publish"', `node -e "require('child_process').execSync('npm publish')"`,
+  'echo "npm publish" | sh', 'bash <<< "npm publish"',
+  `node -e "const c = 'npm'; exec(c + ' publish')"`,
   'docker run --rm amazon/aws-cli s3 ls', 'export PGHOST=db.example.com', 'docker exec db psql -h db.example.com', 'docker compose exec db psql -h db.example.com', 'knex migrate:latest', 'npx sequelize db:migrate', 'typeorm migration:run', 'alembic upgrade head', 'flyway migrate', 'rails db:migrate', 'export DOCKER_HOST=ssh://h', 'gpg --import k.asc', 'setx TOKEN x', 'n{p,}m publish',
 ];
 
@@ -108,7 +119,7 @@ describe('远程变更（决定 85，出厂规则）', () => {
   });
 
   it('绕过写法照样认出来', () => {
-    for (const c of BYPASS) expect(remoteChangeOf(c), JSON.stringify(c)).not.toBeNull();
+    for (const c of [...BYPASS, ...INLINE_CODE]) expect.soft(remoteChangeOf(c), JSON.stringify(c)).not.toBeNull();
     expect(remoteChangeOf('npm --registry https://r.example.com publish')).toEqual({ kind: 'publish', what: 'npm publish' });
     expect(remoteChangeOf('npx -y vercel@latest deploy')).toEqual({ kind: 'deploy', what: 'vercel deploy' });
   });

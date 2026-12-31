@@ -220,7 +220,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
    * 写在这些地方的 cd 说不准管到哪：从那以后，能换到的目录都看。first 是段开头那一句，已经看过；moves 为 false 时段开头的 cd 另外算，这里不管。
    */
   const others = (text: string, first?: string, moves = true) => {
-    for (const { program, args } of programsOf(text)) {
+    for (const { program, args } of programsOf(text, true)) {
       if (CD_WORD.test(program)) {
         if (!moves) continue;
         const to = args.find((a) => !/^(?:-|\/d$)/i.test(a));

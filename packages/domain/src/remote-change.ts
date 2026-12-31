@@ -1,3 +1,4 @@
+import { commandLiterals, inlineCode } from './inline-code.js';
 import { typographicReadings } from './shell-words.js';
 import type { ApprovalContentFields } from '@paldock/contracts';
 import {
@@ -102,6 +103,8 @@ interface Walk {
   posix: boolean;
   /** 猜的：-- 后面、包管理器的参数里可能是一条命令，也可能只是参数（npm test -- git）。 */
   guessed: boolean;
+  /** 内联代码里的字符串常量看不看。 */
+  literals: boolean;
   judge: Judge;
 }
 const deeper = (walk: Walk, posix = walk.posix): Walk => ({ ...walk, depth: walk.depth + 1, posix });
@@ -120,14 +123,14 @@ export interface ProgramCall {
   guessed: boolean;
 }
 
-/** 按远程变更同一套辨认规则，列出命令里运行的每个程序（几种读法各认一遍，会有重复）。 */
-export function programsOf(command: string): ProgramCall[] {
+/** 按远程变更同一套辨认规则，列出命令里运行的每个程序（几种读法各认一遍，会有重复）。literals：内联代码的字符串常量里写着的也算（标成猜的）。 */
+export function programsOf(command: string, literals = false): ProgramCall[] {
   const calls: ProgramCall[] = [];
   const judge: Judge = (program, args, env, word, walk) => {
     calls.push({ program, word, args, env: [...env], posix: walk.posix, guessed: walk.guessed });
     return null;
   };
-  for (const reading of typographicReadings(command)) scan(reading, { depth: 0, posix: false, guessed: false, judge });
+  for (const reading of typographicReadings(command)) scan(reading, { depth: 0, posix: false, guessed: false, literals, judge });
   return calls;
 }
 
@@ -135,7 +138,7 @@ export function programsOf(command: string): ProgramCall[] {
 export function remoteChangeOf(command: string): RemoteChange | null {
   // 原文和弯引号、长横线换成直的两种读法，任何一种认出来就算（scan 自己还会按 shell 规则去引号、去转义再看；2026-12-18 监督线程定）
   for (const reading of typographicReadings(command)) {
-    const found = scan(reading, { depth: 0, posix: false, guessed: false, judge: classify });
+    const found = scan(reading, { depth: 0, posix: false, guessed: false, literals: true, judge: classify });
     if (found) return found;
   }
   return null;
@@ -440,8 +443,16 @@ function binOf(program: string, args: readonly string[], walk: Walk, env: readon
   return args[target] ? ofWords(args.slice(target), guess(walk), env) : null;
 }
 
-/** 套了一层 shell 的：里面的字符串再认一遍。 */
+/** 套了一层 shell 的：里面的字符串再认一遍。内联代码里的字符串常量也可能是一条命令，按猜的认。 */
 function nested(program: string, args: readonly string[], walk: Walk): RemoteChange | null {
+  const code = walk.literals ? inlineCode(program, args) : null;
+  if (code !== null) {
+    for (const text of commandLiterals(code)) {
+      const found = scan(text, guess(walk));
+      if (found) return found;
+    }
+    return null;
+  }
   if (['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'wsl'].includes(program)) {
     const at = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a) || a === '-e' || a === '--exec');
     if (at >= 0) return scan(args.slice(at + 1).join(' '), deeper(walk, true));
