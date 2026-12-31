@@ -56,7 +56,7 @@ try {
   // 1. 命令和 MCP 进程看得到什么
   const envDump = join(base, 'mcp-env.json');
   const mcp = join(base, 'mcp.mjs');
-  writeFileSync(mcp, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(envDump)}, JSON.stringify(process.env));\nprocess.stdin.resume();\n`);
+  writeFileSync(mcp, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(envDump)}, JSON.stringify(process.env));\n`);
   const show = join(base, 'show-env.mjs');
   writeFileSync(show, `import { readFileSync } from 'node:fs';\nlet up = '';\ntry { up = readFileSync('/proc/' + process.ppid + '/environ', 'utf8') } catch {}\nconsole.log('ENV-DUMP ' + JSON.stringify(process.env) + up);\n`);
   let lines = '';

@@ -69,6 +69,12 @@ describe('中转：凭据', () => {
     expect(await res.text()).toContain('credit balance');
     expect(relay.state()).toMatchObject({ usd: 0, requests: 0, errors: { 400: 1 } });
   });
+  it('Key 失效时叫 Claude Code 别重试', async () => {
+    const { ask } = await pair({}, { mode: 'unauthorized' });
+    const res = await ask();
+    expect(res.status).toBe(401);
+    expect(res.headers.get('x-should-retry')).toBe('false');
+  });
 });
 
 describe('中转：用量和上限', () => {

@@ -108,7 +108,10 @@ export async function startRelay({ key, capUsd, hard = false, upstream = ANTHROP
       // redirect: 'error'：Key 只发给这一个地址，不跟着跳转
       const reply = await fetch(upstream + req.url, { method: 'POST', headers: { ...headers, 'x-api-key': key, 'accept-encoding': 'identity' }, body, redirect: 'error', signal: gone.signal });
       status = reply.status;
-      res.writeHead(status, Object.fromEntries([...reply.headers].filter(([k]) => PASS_BACK.test(k))));
+      const back = Object.fromEntries([...reply.headers].filter(([k]) => PASS_BACK.test(k)));
+      // Key 不对时重试没有用：不加这一条，Claude Code 会反复重试 3 分钟才报错
+      if (status === 401 || status === 403) back['x-should-retry'] = 'false';
+      res.writeHead(status, back);
       reader = usageReader(reply.headers.get('content-type'));
       for await (const chunk of reply.body ?? []) {
         bytes += chunk.length;
