@@ -101,6 +101,8 @@ export class TodoService {
   private timer: NodeJS.Timeout | undefined;
   /** 周期提醒现在按哪个时区排的；启动后头一次没有。 */
   private zone: string | undefined;
+  /** 同名的提醒问过要哪一条：对话和标题 → 问的那一轮（只在内存里）。 */
+  private readonly askedWhich = new Map<string, string | null>();
 
   constructor(private readonly deps: TodoDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -518,6 +520,12 @@ export class TodoService {
     return this.store.todos.triggersOf(todoId).find((t) => t.kind === 'recurring' && t.nextFireAt !== null && t.rule !== null);
   }
 
+  /** 周期提醒写成一句（「每天 21:00」）；没有为 null。 */
+  private repeatText(todoId: string): string | null {
+    const rule = this.liveRecurring(todoId)?.rule;
+    return rule ? recurrenceText(rule) : null;
+  }
+
   /** 周期提醒的「做完了」：今天这次还没响就跳过今天这次；回执说下次几点照常提醒。 */
   private doneToday(todo: TodoRecord, trigger: TodoTriggerRecord, now: Date, confirmed = false, asOf = now): string {
     const next = new Date(trigger.nextFireAt!);
@@ -662,9 +670,10 @@ export class TodoService {
    * todo_update。mayEdit：这一轮是他本人的话或任务事件开的（宿主判），不是就什么都不改、问他。mayConfirm：这一轮是你本人直接说的、到这时只用过待办工具（宿主判）。
    * 完成、取消、要你验收改成不要都会了结或放过验收：不是你本人那一轮就不改，返回给你看的一句问话；改成了宿主在对话里点名说一句。
    */
-  toolUpdate(args: PersonalToolArgs<'todo_update'>, { mayEdit, mayConfirm }: { mayEdit: boolean; mayConfirm: boolean }, sessionId: string | null): ToolUpdateResult {
+  toolUpdate(args: PersonalToolArgs<'todo_update'>, { mayEdit, mayConfirm }: { mayEdit: boolean; mayConfirm: boolean }, sessionId: string | null, runId: string | null = null): ToolUpdateResult {
     const todo = this.store.todos.get(args.id);
     if (!todo || !this.visibleToPersonal(todo)) throw new CodedError('not_found', '没有这条待办');
+    if (args.repeat) return this.toolReminder(todo, args, mayConfirm, sessionId, runId);
     const settling = settlingOf(args, todo);
     // 带周期提醒的改完成：说不清是今天这次还是以后都不用（监督复审 3d3b85e 第 A 条），不改、问他
     const recurring = settling === 'done' ? this.liveRecurring(todo.id) : undefined;
@@ -708,6 +717,60 @@ export class TodoService {
     return { applied: true, id, version: record.version, receipt: this.stateText(record, now) + held };
   }
 
+  /**
+   * todo_update 的 repeat（换掉周期提醒的时间）：只认你本人那一轮，改成了宿主在对话里点名说一句。
+   */
+  private toolReminder(todo: TodoRecord, { id: _id, version, repeat, ...rest }: PersonalToolArgs<'todo_update'>, mayConfirm: boolean, sessionId: string | null, runId: string | null): ToolUpdateResult {
+    if (Object.values(rest).some((v) => v !== undefined)) throw new CodedError('bad_request', 'repeat 一次只给一个，不和别的改动一起给');
+    if (!OPEN_TODO_STATUSES.includes(todo.status)) throw new CodedError('conflict', `「${todo.title}」已经了结了，要改提醒先重新打开`);
+    const rule = ruleOf(repeat!);
+    const problem = recurrenceProblem(rule);
+    if (problem) throw new CodedError('bad_request', `repeat 不对：${problem}`);
+    const now = this.now();
+    const ask = (text: string, note: string): ToolUpdateResult => ({ applied: false, ask: text, note });
+    if (!mayConfirm) return ask(`要把「${todo.title}」改成${recurrenceText(rule)} 提醒吗？`, ASK_OWNER);
+    const recurring = this.liveRecurring(todo.id);
+    const once = this.store.todos.triggersOf(todo.id).find((t) => t.kind === 'once' && t.nextFireAt !== null);
+    const same = this.sameTitle(todo, sessionId, runId, now);
+    if (same) return ask(same, '说的是哪一条要他挑：把 ask 原样问他，不要自己选；他挑了，在那一轮再改。');
+    if (todo.version !== version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
+    const held = this.heldFires(todo.id);
+    const next = nextFire(rule, now, recurring?.activeFrom, recurring?.activeTo);
+    if (!next) throw new CodedError('bad_request', '这样改以后没有要响的了');
+    this.deps.publish(this.store.todos.resetReminders(todo.id, { rule, nextFireAt: next.toISOString() }).events);
+    const from = recurring ? `从${recurrenceText(recurring.rule!)} 改成${recurrenceText(rule)}` : `改成${recurrenceText(rule)}`;
+    const dropped = once ? `原来 ${whenText(new Date(once.nextFireAt!), now)} 那一次不再响。` : '';
+    const late = held.length ? `${held.map((d) => whenText(d, now)).join('、')} 那一次正压在免打扰里，结束时还会补响。` : '';
+    const text = `按你说的，「${todo.title}」的提醒${from}，下次 ${whenText(next, now)}。${dropped}${late}不对就直接说。${this.heldNote(todo, now, 'reply', sessionId)}`;
+    this.store.audit.append('assistant', 'todo.repeat_by_user_round', todo.id, 'ok');
+    if (sessionId) this.reply(sessionId, text, this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group');
+    return { applied: true, id: todo.id, version: this.store.todos.get(todo.id)!.version, receipt: text };
+  }
+
+  /**
+   * 标题一模一样、都在提醒的不止一条：助手可能挑错，先问他要哪一条。问过一次，他答了的那一轮（不是同一轮）就照挑的办。
+   * 没有别的同名的返回 null。
+   */
+  private sameTitle(todo: TodoRecord, sessionId: string | null, runId: string | null, now: Date): string | null {
+    const same = this.store.todos.allOpen().filter((t) => t.title === todo.title && this.nextTrigger(t.id) && this.visibleToPersonal(t));
+    if (same.length < 2) return null;
+    const key = `${sessionId}:${todo.title}`;
+    const asked = this.askedWhich.get(key);
+    if (asked !== undefined && asked !== runId) return this.askedWhich.delete(key), null;
+    this.askedWhich.set(key, runId);
+    const when = same.map((t) => this.repeatText(t.id) ?? whenText(this.nextRemind(t.id)!, now));
+    return `叫「${todo.title}」的提醒有 ${same.length} 条：${when.join('；')}。说的是哪一条？`;
+  }
+
+  /** 已经到点、正被免打扰压着的那几次的时刻。 */
+  private heldFires(todoId: string): Date[] {
+    const keys = this.store.todos.triggersOf(todoId).map((t) => `todo:${t.id}:`);
+    return this.store.focus.held().flatMap((d) => {
+      const key = d.resolvedAt === null ? keys.find((k) => d.matterKey.startsWith(k)) : undefined;
+      return key ? [new Date(d.matterKey.slice(key.length))] : [];
+    });
+  }
+
   /** todo_list：没了结的待办（个人空间看全部，时刻是本机时间）和宿主排好的今天的次序（全的）。 */
   toolList(): { today: string; todos: ToolTodo[] } {
     const open = this.store.todos.allOpen();
@@ -726,6 +789,7 @@ export class TodoService {
         waitingOn,
         pinned: pinnedRank !== null,
         nextRemind: local(this.nextRemind(id)?.toISOString() ?? null),
+        repeat: this.repeatText(id),
       })),
     };
   }
@@ -1038,7 +1102,7 @@ const SETTLE_DONE: Record<Settling, (title: string, reminder: string) => string>
 
 type ToolUpdateResult = { applied: true; id: string; version: number; receipt: string } | { applied: false; ask: string; note: string };
 
-type ToolTodo = Pick<TodoRecord, 'id' | 'version' | 'title' | 'status' | 'plannedOn' | 'dueAt' | 'importance' | 'needsConfirm' | 'waitingOn'> & { pinned: boolean; nextRemind: string | null };
+type ToolTodo = Pick<TodoRecord, 'id' | 'version' | 'title' | 'status' | 'plannedOn' | 'dueAt' | 'importance' | 'needsConfirm' | 'waitingOn'> & { pinned: boolean; nextRemind: string | null; repeat: string | null };
 
 /** 「今天先 X」对哪一条：X 原样对，对不上且以「做」开头就去掉「做」再对（「今天先做文档」对上「写文档」）。 */
 function matchFirst(open: TodoRecord[], query: string): TodoRecord[] {

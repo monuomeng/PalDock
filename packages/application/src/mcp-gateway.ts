@@ -341,7 +341,7 @@ export class McpGateway {
         return todos.toolList();
       case 'todo_update':
         // 改成了的那句点名回执写进这一轮所在的对话
-        return todos.toolUpdate(args as PersonalToolArgs<'todo_update'>, { mayEdit: this.userOrTaskRound(caller), mayConfirm: this.ownWordsOnly(caller, before) }, this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null);
+        return todos.toolUpdate(args as PersonalToolArgs<'todo_update'>, { mayEdit: this.userOrTaskRound(caller), mayConfirm: this.ownWordsOnly(caller, before) }, this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null, caller.runId);
       default:
         throw new CodedError('bad_request', `没有工具 ${tool}`);
     }

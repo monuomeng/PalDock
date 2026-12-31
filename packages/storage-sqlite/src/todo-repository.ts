@@ -10,6 +10,7 @@ import {
   type TodoMissed,
   type TodoPatch,
   type TodoRecord,
+  type TodoRecurrence,
   type TodoStorePort,
   type TodoTriggerRecord,
 } from '@paldock/contracts';
@@ -68,6 +69,9 @@ const SQL = {
     INSERT INTO todo_triggers (id, todo_id, kind, fire_at, rule, active_from, active_to, next_fire_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${TRIGGER_COLS}`,
   snooze: `UPDATE todo_triggers SET snoozed_until = ?2, next_fire_at = ?2, updated_at = ?3 WHERE id = ?1 RETURNING ${TRIGGER_COLS}`,
+  dropOnce: `DELETE FROM todo_triggers WHERE todo_id = ? AND kind = 'once' AND NOT EXISTS (SELECT 1 FROM todo_fires WHERE trigger_id = todo_triggers.id)`,
+  stopOnce: `UPDATE todo_triggers SET next_fire_at = NULL, snoozed_until = NULL, updated_at = ? WHERE todo_id = ? AND kind = 'once'`,
+  setRule: `UPDATE todo_triggers SET rule = ?2, next_fire_at = ?3, snoozed_until = NULL, updated_at = ?4 WHERE id = ?1`,
   // 走 todo_triggers_due（条件逐字一致）
   dueTriggers: `SELECT ${TRIGGER_COLS} FROM todo_triggers WHERE next_fire_at IS NOT NULL AND next_fire_at <= ? ORDER BY next_fire_at`,
   // 推进：这一次已经记过（主键冲突）就不动
@@ -208,6 +212,23 @@ export class TodoRepository implements TodoStorePort {
       const trigger = once.find((t) => t.nextFireAt !== null) ?? once[0];
       const record = trigger ? this.snooze(trigger.id, at) : this.addTrigger(todoId, { kind: 'once', fireAt: at, rule: null, nextFireAt: at });
       return { record, events: [this.changed(todo, false)] };
+    });
+  }
+
+  resetReminders(todoId: string, repeat: { rule: TodoRecurrence; nextFireAt: string } | null): Change<TodoRecord> {
+    return this.db.transaction(() => {
+      const todo = this.get(todoId);
+      if (!todo) throw new CodedError('not_found', '这条待办已经不在了');
+      const at = this.clock.iso();
+      this.db.run(SQL.dropOnce, todoId);
+      this.db.run(SQL.stopOnce, at, todoId);
+      if (repeat) {
+        const recurring = this.triggersOf(todoId).filter((t) => t.kind === 'recurring');
+        const current = recurring.find((t) => t.nextFireAt !== null) ?? recurring[0];
+        if (current) this.db.run(SQL.setRule, current.id, JSON.stringify(repeat.rule), repeat.nextFireAt, at);
+        else this.addTrigger(todoId, { kind: 'recurring', fireAt: null, ...repeat });
+      }
+      return { record: todo, events: [this.changed(todo, false)] };
     });
   }
 

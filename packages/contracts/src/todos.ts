@@ -145,6 +145,11 @@ export interface TodoStorePort {
   /** 到 at 再提醒一次：只动一次性的提醒（还会响的那条，没有就第一条），一条一次性的都没有就加一条；周期的照旧。发 todo.changed。 */
   remindAgain(todoId: string, at: string): Change<TodoTriggerRecord>;
   /**
+   * 一次性的提醒都停掉（没响过的删掉，重新打开也接不回来）；给了 repeat 就把周期那条换成它（没有就加一条，不会多出一条）。
+   * 已经到点、交出去的不动。发 todo.changed。
+   */
+  resetReminders(todoId: string, repeat: { rule: TodoRecurrence; nextFireAt: string } | null): Change<TodoRecord>;
+  /**
    * 改一条提醒的下一次时刻（空 = 不再响），不记到点；发 todo.changed。
    * 用在：跳过周期提醒的今天这次（「吃药做完了」），重新打开时把还没到点的提醒接回去。
    */
