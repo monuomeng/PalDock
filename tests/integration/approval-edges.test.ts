@@ -151,6 +151,31 @@ describe('换一份 package.json 跑脚本', () => {
     expect.soft(await ask(run, 'npm test')).toMatch(/^放行/);
   });
 
+  /** 根目录和两个包：rel 会发布；dirty 时 pb 的 test 也会发布，envy 时 pb 的 test 打印 .env。 */
+  const workspace = async (who: Who, pbTest = 'node --test') => {
+    const run = await start(who);
+    const scripts = { test: 'node --test', 'test:all': 'pnpm -r test', 'test:turbo': 'turbo run test', 'rel:all': 'pnpm -r rel', 'rel:turbo': 'turbo run rel', 'rel:m': 'pnpm m run rel', 'rel:one': 'npm run rel:all', 'rel:pa': 'pnpm --filter pa rel', 'rel:prefix': 'npm --prefix packages/pa run rel', 'rel:cd': 'cd packages/pa && npm run rel' };
+    put('package.json', JSON.stringify({ scripts }));
+    put('packages/pa/package.json', JSON.stringify({ name: 'pa', scripts: { test: 'node --test', leak: 'npm publish', rel: 'npm publish' } }));
+    put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { test: pbTest, rel: 'npm publish' } }));
+    put('packages/pb/.env', 'A_KEY=1\n');
+    return run;
+  };
+  const RUN_ALL = (name: string) => [`pnpm -r ${name}`, `pnpm --filter "p*" ${name}`, `pnpm recursive run ${name}`, `pnpm multi run ${name}`, `pnpm m run ${name}`, `pnpm m ${name}`, `npm run ${name} --workspaces`];
+
+  it.each<Who>(['单人', '开发', '审阅'])('%s：在所有包里跑，每种写法都按每个包的脚本判', async (who) => {
+    let run = await workspace(who);
+    for (const c of [...RUN_ALL('rel'), 'pnpm --filter nope leak', 'pnpm recursive publish', 'pnpm m publish', 'pnpm m exec npm publish']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    // 每个包的测试都干净：和在一个包里跑测试一样，不问用户
+    for (const c of RUN_ALL('test')) expect.soft(await ask(run, c), c).toMatch(who === '审阅' ? /^交协调助手:run_commands$/ : /^放行/);
+    await h.close();
+    for (const body of ['npm publish', 'cat .env']) {
+      run = await workspace(who, body);
+      for (const c of RUN_ALL('test')) expect.soft(await ask(run, c), `${body}：${c}`).toMatch(/^(?:问你|拒绝)/);
+      if (body !== 'cat .env') await h.close();
+    }
+  });
+
   it('认不出去了哪里的 cd 之后：不当成项目根目录', async () => {
     const run = await start('开发');
     put('packages/web/package.json', JSON.stringify({ name: 'web', scripts: { test: 'npm publish' } }));

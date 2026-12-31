@@ -20,6 +20,7 @@ import {
   NPM_CREDENTIALS,
   NPM_PUBLISH,
   NPM_VALUE_OPTIONS,
+  PNPM_RECURSIVE,
   PACKAGE_TOOLS,
   PASSES,
   REMOTE_LOGIN,
@@ -424,6 +425,7 @@ function runAt(words: readonly string[], i: number, env: readonly string[], walk
 function binOf(program: string, args: readonly string[], walk: Walk, env: readonly string[]): RemoteChange | null {
   if (!BIN_RUNNERS.has(program)) return null;
   let at = firstOperand(args, 0, NPM_VALUE_OPTIONS);
+  if (program === 'pnpm' && PNPM_RECURSIVE.test(args[at] ?? '')) at = firstOperand(args, at + 1, NPM_VALUE_OPTIONS);
   // yarn workspace <名字> …、yarn workspaces foreach [选项] …：后面照样是 yarn 的子命令或项目里的程序
   if (args[at] === 'workspace') at = firstOperand(args, at + 2, NPM_VALUE_OPTIONS);
   else if (args[at] === 'workspaces' && args[at + 1] === 'foreach') at = firstOperand(args, at + 2, YARN_FOREACH_VALUES);
@@ -532,7 +534,8 @@ function yarnInner(args: readonly string[], at0: number): readonly string[] | nu
 }
 
 const npmFamily: Classifier = (program, args) => {
-  const at0 = firstOperand(args, 0, NPM_VALUE_OPTIONS);
+  const first = firstOperand(args, 0, NPM_VALUE_OPTIONS);
+  const at0 = program === 'pnpm' && PNPM_RECURSIVE.test(args[first] ?? '') ? firstOperand(args, first + 1, NPM_VALUE_OPTIONS) : first;
   const raw = args[at0]?.toLowerCase();
   if (!raw) return null;
   const inner = program.startsWith('yarn') ? yarnInner(args, at0) : null;

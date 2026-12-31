@@ -10,6 +10,11 @@ describe('scriptCallOf', () => {
     for (const [c, name] of cases) expect(scriptCallOf(c), c).toMatchObject({ name });
   });
 
+  it('pnpm recursive / multi / m 和 -r 一样；脚本真叫这个名字时写 run', () => {
+    for (const c of ['pnpm recursive run a', 'pnpm multi a', 'pnpm m run a', 'pnpm --silent m a']) expect(scriptCallOf(c), c).toBe('unknown');
+    for (const [c, name] of [['pnpm run m', 'm'], ['npm run m', 'm'], ['yarn m a', 'm']] as const) expect(scriptCallOf(c), c).toMatchObject({ name });
+  });
+
   it('换了目录或认不全的是 unknown；不是跑脚本的是 null', () => {
     for (const c of ['npm --prefix ../x test', 'npm test --prefix x', 'npm run build -w a', 'npm run build --workspaces', 'npm -C x run build', 'pnpm --filter a build', 'pnpm -r test', 'yarn --cwd x build', 'pnpm build --dir=x', 'npm run', 'npm run $X'])
       expect(scriptCallOf(c), c).toBe('unknown');

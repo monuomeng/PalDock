@@ -2,6 +2,7 @@ import type { OperationKind } from './approval-policy.js';
 import { classifyCommand, type CommandContext } from './command-policy.js';
 import { segments } from './delegable-shape.js';
 import { gitAskOf, type GitFinding } from './git-command.js';
+import { PNPM_RECURSIVE } from './remote-change-tables.js';
 import { remoteChangeOf, type RemoteChange } from './remote-change.js';
 import { withoutPrefix } from './test-shape.js';
 
@@ -41,7 +42,7 @@ export function scriptCallOf(segment: string): ScriptCall | 'unknown' | null {
     const word = words[i]!;
     if (HARMLESS_FLAG.test(word)) continue;
     // 名字前面有不认得的选项：可能换了目录，不知道跑的是哪个包的脚本
-    if (word.startsWith('-')) return 'unknown';
+    if (word.startsWith('-') || (!explicit && manager === 'pnpm' && PNPM_RECURSIVE.test(word) && i < words.length - 1)) return 'unknown';
     if (!explicit && (word === 'run' || word === 'run-script')) explicit = true;
     else break;
   }
@@ -105,7 +106,7 @@ export function packageSwitch(segment: string): PackageSwitch | null {
       const value = (dir ?? name)![1] ?? words[++i];
       if (!value) return null;
       found.push(dir ? { dir: value } : { name: value });
-    } else if (own && EVERYWHERE.test(word)) found.push({ all: true });
+    } else if (own && (EVERYWHERE.test(word) || (manager === 'pnpm' && !named && PNPM_RECURSIVE.test(word) && i < words.length - 1 && !words.slice(0, i).includes('run')))) found.push({ all: true });
     else {
       rest.push(word);
       named ||= !word.startsWith('-') && !/^run(?:-script)?$/.test(word);

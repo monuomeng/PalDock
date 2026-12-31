@@ -104,6 +104,8 @@ export const PASSES: Record<string, Pass> = {
 
 /** 包管理器不认识的子命令、run 后面的名字，都可能是项目装的程序（yarn vercel --prod、pnpm run wrangler deploy）：当程序再认一遍。 */
 export const BIN_RUNNERS = new Set(['yarn', 'yarnpkg', 'pnpm', 'bun']);
+/** pnpm recursive（multi、m）：和 -r 一样，在每个包里跑后面的子命令。 */
+export const PNPM_RECURSIVE = /^(?:recursive|multi|m)$/;
 /** yarn workspaces foreach 带值的选项。 */
 export const YARN_FOREACH_VALUES = ['--include', '--exclude', '--from', '-j', '--jobs'];
 
