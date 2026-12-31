@@ -316,7 +316,21 @@ describe('正常退出再打开', () => {
     expect(popups).toEqual([]);
   });
 
-  it('系统关机、注销：和崩溃一样，下次打开自己接着，没回完的话也接着回', async () => {
+  it('点了「继续」但这一步续不了：直说续不了，那段对话里压着的话也不跟着自己接着回；换成「重新开始」才放开', async () => {
+    await call('chat.send', { sessionId: ids.session, text: '导出要带表头吗', idempotencyKey: 'quit-msg-0002' });
+    await until(() => started().includes('协调助手'), '在回他');
+    await quit();
+    await edit((s) => s.db.run(`UPDATE runs SET native_thread_id = NULL WHERE subtask_id = ?`, ids.work));
+    await start();
+    await recovered();
+    await expect(recover(ids.work, 'resume')).rejects.toThrow('这次执行无法续做，请选择重新开始或放弃');
+    await settle();
+    expect(started()).toEqual([]);
+    await recover(ids.work, 'restart');
+    await until(() => started().join() === '协调助手,干活:新', '重新开始，压着的话也接着回');
+  });
+
+  it('Windows 上系统关机、注销（只来得及关库）：和崩溃一样，下次打开自己接着，没回完的话也接着回', async () => {
     await call('chat.send', { sessionId: ids.session, text: '导出要带表头吗', idempotencyKey: 'quit-msg-0001' });
     await until(() => started().includes('协调助手'), '在回他');
     await client!.close();

@@ -729,8 +729,9 @@ export class TaskService {
     const subtask = requireSubtask(this.store, subtaskId, 'review', expectedVersion);
     // 计划节点审阅中（审阅 Run 在跑或排队）时不能人工覆盖，等这一轮结束
     if (this.deps.supervisor.isActive(subtaskId)) throw new CodedError('conflict', '审阅助手正在审这次交付，请等它结束');
-    const touched = this.store.tasks.getSubtask(subtaskId);
-    if (touched) this.deps.touched?.(touched.taskId);
+    const reason = note?.trim() ?? '';
+    if (decision !== 'accept' && !reason) throw new CodedError('bad_request', '请写下一步要做什么');
+    this.deps.touched?.(subtask.taskId);
     const run = this.store.runs.latestRun(subtaskId)!;
     const task = this.store.tasks.getTask(subtask.taskId)!;
 
@@ -756,8 +757,6 @@ export class TaskService {
       );
       return;
     }
-    const reason = note?.trim() ?? '';
-    if (!reason) throw new CodedError('bad_request', '请写下一步要做什么');
     this.publish(
       this.store.transaction(() => [
         ...this.store.runs.addReview(run.id, 'rework', reason).events,
@@ -782,18 +781,19 @@ export class TaskService {
     if (action === 'review') {
       const subtask = requireSubtask(this.store, subtaskId, 'review', expectedVersion);
       if (!this.deps.gate || !actionsOf(subtask, undefined, this.deps.supervisor.isActive(subtaskId)).reviewAgain) throw new CodedError('conflict', '这一步现在不用再审');
-      this.deps.touched?.(subtask.taskId);
-      return this.deps.gate.reviewAgain(subtask);
+      return this.deps.gate.reviewAgain(subtask, () => this.deps.touched?.(subtask.taskId));
     }
     if (action === 'abandon' && this.store.tasks.getSubtask(subtaskId)?.gateStage === 'human') return this.abandonNode(subtaskId, expectedVersion);
     const subtask = requireSubtask(this.store, subtaskId, 'blocked', expectedVersion);
     if (action === 'abandon') return this.close(subtask, 'failed', '用户放弃', 'user');
 
-    this.deps.touched?.(subtask.taskId);
     // 开工会还没开完、退出时打断的：先把会开完，不跳过去直接干活
-    if (this.deps.kickoff?.()?.carryOn(subtask)) return;
-    const plan = action === 'resume' ? resumePlan(this.store.runs.latestRun(subtaskId)) : {};
+    const kickoff = this.store.kickoffs.holding(subtask.taskId, subtaskId) ? this.deps.kickoff?.() : undefined;
+    const plan = kickoff || action === 'restart' ? {} : resumePlan(this.store.runs.latestRun(subtaskId));
+    // 做不了的先拦下，再放开压着的：不然这一步没续成，那段对话里压着的话却自己接着回了
     if (!plan) throw new CodedError('bad_request', '这次执行无法续做，请选择重新开始或放弃');
+    this.deps.touched?.(subtask.taskId);
+    if (kickoff?.carryOn(subtask)) return;
     const task = this.store.tasks.getTask(subtask.taskId)!;
     this.publish(
       this.store.transaction(() => [

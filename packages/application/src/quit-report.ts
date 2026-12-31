@@ -5,7 +5,8 @@ import { resumePlan } from './task-service.js';
 
 /**
  * 正常退出 PalDock 的记号和重开后的那一句（0.6.0-p6.2）：退出时记一条，下次启动看到它、又没有别的迹象，才算正常退出。
- * 关机、注销、被结束、老版本退出的都没有这一条，按崩溃后重启的老办法走。
+ * macOS、Linux 上关机、注销时来得及正常收尾的也有这一条，和他自己退出一样。Windows 上关机、注销只来得及关库，和断电、被结束、
+ * 老版本退出的一样没有这一条，按崩溃后重启的老办法走。
  */
 const QUIT = 'app.quit';
 const OPENED = 'app.opened';

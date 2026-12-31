@@ -201,13 +201,14 @@ export class ReviewGate {
 
   /**
    * 你点了「再审一次」（0.6.0-p6.2）：上次的审阅没出结论（额度、报错、退出），用同一次交付重新审，这一步做完的不重做。
-   * 要花额度，只在你点了以后才起；能不能点由 TaskService 按 actionsOf 判。
+   * 要花额度，只在你点了以后才起；能不能点由 TaskService 按 actionsOf 判。checked：核对过能审、马上要起之前调一次。
    */
-  reviewAgain(subtask: SubtaskRecord): void {
+  reviewAgain(subtask: SubtaskRecord, checked?: () => void): void {
     const { store } = this.deps;
     const work = store.runs.latestRun(subtask.id);
     const result = work && store.runs.getResult(work.id);
     if (!work || !result) throw new CodedError('conflict', '这一步找不到上次的交付，没法再审');
+    checked?.();
     const { record, events } = store.transaction(() => {
       store.audit.append(`subtask:${subtask.id}`, REVIEW_AGAIN, work.id, 'user');
       return store.tasks.setGateStage(subtask.id, subtask.version, 'review', { stage: 'check', outcome: 'passed', runId: work.id, reason: REVIEW_AGAIN_NOTE });
