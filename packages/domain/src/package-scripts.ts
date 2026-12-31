@@ -162,8 +162,8 @@ export interface RunnerTasks {
 
 /** 看名字就知道是跑测试、构建、代码检查的任务。 */
 const CHECK_TASK = /^(?:test|build|lint|check|type-?check)(?::|$)/;
-/** 带值、值不是任务名的选项（写成两个词的）。 */
-const TASK_OPTIONS = /^(?:-F|--(?:filter|scope|ignore|since|concurrency|projects?|exclude|parallel|configuration|output-logs|log-order|base|head|cache-dir|runner))$/;
+/** 带值、值不是任务名的选项（写成两个词的）。--parallel 在 turbo、lerna 里不带值，不在内。 */
+const TASK_OPTIONS = /^(?:-F|--(?:filter|scope|ignore|since|concurrency|projects?|exclude|configuration|output-logs|log-order|base|head|cache-dir|runner))$/;
 
 function askedTasks(tool: string, sub: string, words: readonly string[]): string[] {
   const bare = tool === 'turbo' && CHECK_TASK.test(sub);

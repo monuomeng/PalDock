@@ -35,7 +35,7 @@ describe('runnerTasks', () => {
     }
     expect(runnerTasks('concurrently "npm run a" \'x b\'')!.commands).toEqual(['npm run a', 'x b']);
     const asked: [string, string[]][] = [
-      ['turbo run a b --filter pa', ['a', 'b']], ['turbo run --filter=pa pb#a', ['a']], ['turbo test', ['test']], ['turbo deploy', []], ['lerna run a --scope pa', ['a']], ['nx run pa:a:production', ['a']],
+      ['turbo run a b --filter pa', ['a', 'b']], ['turbo run --filter=pa pb#a', ['a']], ['turbo test', ['test']], ['turbo run test --parallel deploy', ['test', 'deploy']], ['lerna run test --parallel deploy', ['test', 'deploy']], ['nx run-many -t test --parallel 3', ['test']], ['turbo deploy', []], ['lerna run a --scope pa', ['a']], ['nx run pa:a:production', ['a']],
       ['nx affected -t a', ['a']], ['nx run-many -t a b --projects pa', ['a', 'b']], ['nx run-many --projects=pa --target=a,b', ['a', 'b']], ['nx run-many', []], ['turbo gen a', []], ['nx g a', []], ['run-s a', []],
     ];
     for (const [c, tasks] of asked) expect(runnerTasks(c)!.asked, c).toEqual(tasks);
