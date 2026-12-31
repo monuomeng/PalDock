@@ -68,3 +68,30 @@ describe('读凭据', () => {
     }
   });
 });
+
+describe('不知道是哪个 shell 的命令', () => {
+  const ROUNDS = (['单人', '开发', '审阅', '协调助手'] as const).flatMap((who) => (['claude', 'codex'] as const).map((runtime) => [who, runtime] as const));
+  it.each(ROUNDS)('%s（%s）：文件名里带反引号的，和写原名判得一样', async (who, runtime) => {
+    const h = await harness('current', { solo: who === '单人' });
+    try {
+      h.coordinator();
+      const run = who === '审阅' ? await h.roundOf('review', 'reviewer', runtime) : who === '开发' ? await h.roundOf('work', 'developer', runtime) : await h.coordinatorTurn(runtime);
+      const cwd = run.request.cwd;
+      mkdirSync(join(cwd, 'conf'), { recursive: true });
+      writeFileSync(join(cwd, '.env'), `API_KEY=${SECRET}\n`);
+      writeFileSync(join(cwd, 'conf', 'server.key'), SECRET);
+      const ask = (c: string) => {
+        const request = command(c, cwd);
+        expect(request).not.toHaveProperty('shell');
+        return h.handling(run, request);
+      };
+      expect.soft(await ask('Get-Content .en`v')).toBe('拒绝:deny:env_names');
+      for (const c of ['Get-Content .en`v', 'Get-Content .env', 'Get-Content conf/server.k`ey', 'Get-Content conf/server.key', 'Get-Content README.md; gc conf/serv`er.key']) {
+        expect.soft(await ask(c), c).toBe('问你:null');
+        expect.soft(h.lastApproval().routed_to, c).toBeNull();
+      }
+    } finally {
+      await h.close();
+    }
+  });
+});
