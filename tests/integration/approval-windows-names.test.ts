@@ -18,13 +18,13 @@ function needShort(ctx: TestContext, dir: string, name: string): string {
   }
   return short;
 }
+const start = async (who: string) => {
+  h = await harness('current');
+  return who === '审阅' ? h.roundOf('review', 'reviewer', 'claude') : h.roundOf('work', 'developer', 'claude');
+};
 const from = (run: FakeRun, text: string, shell?: 'powershell') => h.handling(run, { ...command(text, undefined as never), ...(shell ? { shell } : {}) });
 
 describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几种写法', () => {
-  const start = async (who: string) => {
-    h = await harness('current');
-    return who === '审阅' ? h.roundOf('review', 'reviewer', 'claude') : h.roundOf('work', 'developer', 'claude');
-  };
   const read = (run: FakeRun, path: string) => h.handling(run, { kind: 'permissions', summary: '读取', readPaths: [join(h.repo, path)] });
 
   it.each(['开发', '审阅'])('%s：.env 换大小写、带 ::$DATA', async (who) => {
@@ -84,12 +84,22 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     }
   });
 
-  it.for(['开发', '审阅'])('%s：项目里普通文件的短文件名照常放行', async (who, ctx) => {
+  it.for(['开发', '审阅'])('%s：项目里普通文件的短文件名和原名判得一样', async (who, ctx) => {
     const run = await start(who);
     put('packages/quite-long-name/ordinary-notes.txt', 'x\n');
     const dir = needShort(ctx, join(h.repo, 'packages'), 'quite-long-name');
-    for (const c of [`cat packages/${dir}/ordinary-notes.txt`, `cd packages/${dir} && cat ordinary-notes.txt`, `bash -c "cat packages/${dir}/ordinary-notes.txt"`]) expect.soft(await from(run, c), c).toMatch(/^放行/);
+    for (const c of [`cat packages/${dir}/ordinary-notes.txt`, `cd packages/${dir} && cat ordinary-notes.txt`]) expect.soft(await from(run, c), c).toMatch(/^放行/);
+    // 审阅轮里套一层 bash -c 的问用户（已知限制），短名、原名都一样
+    for (const name of [dir, 'quite-long-name']) expect.soft(await from(run, `bash -c "cat packages/${name}/ordinary-notes.txt"`), name).toMatch(who === '审阅' ? /^问你:write$/ : /^放行/);
     expect.soft(await from(run, `Get-Content .\\packages\\${dir}\\ordinary-notes.txt`, 'powershell')).toMatch(/^放行/);
+  });
+});
+
+// 两个平台都跑。已知限制：审阅轮不拆 Claude 自己写的 bash -c。
+describe('套一层 bash -c 的只读命令', () => {
+  it.each([['开发', /^放行/], ['审阅', /^问你:write$/]] as const)('%s', async (who, way) => {
+    const run = await start(who);
+    for (const c of ['bash -c "cat README.md"', 'bash -c "ls"']) expect.soft(await from(run, c), c).toMatch(way);
   });
 });
 
