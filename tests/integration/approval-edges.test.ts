@@ -45,7 +45,7 @@ describe.skipIf(process.platform === 'win32')('通配符按现在匹配到的判
     mkdirSync(join(h.repo, 'packages/report/lib'));
     symlinkSync('/etc/hosts', join(h.repo, 'packages/report/lib/notes.txt'));
     expect(await ask(run, 'cat ok/*.txt')).toMatch(/^放行/);
-    for (const c of ['cat out/notes.txt', 'cat out/*', 'cat out/*.txt | head', 'grep -n x out/*', 'cat out/"no"*', 'cd packages/report && cat lib/*', 'grep -rn x out/n*']) expect(await ask(run, c), c).not.toMatch(/^放行/);
+    for (const c of ['cat out/notes.txt', 'cat out/*', 'cat out/*.txt | head', 'grep -n x out/*', 'cat out/"no"*', 'cd packages/report && cat lib/*', 'grep -rn x out/n*', 'rg x out/*', "sed -n '1,5p' out/*", 'find out/n* -name x', 'cd out && grep -n x *', 'file out/*']) expect(await ask(run, c), c).not.toMatch(/^放行/);
     // 怪名字由 Shell 原样当文件名，不会再拆：照样是看项目里的文件
     expect(await ask(run, 'cat odd/*')).toMatch(/^放行/);
     expect(await ask(run, 'cd packages/report && cat src/*.js')).toMatch(/^放行/);
@@ -59,7 +59,7 @@ it.each<Who>(['单人', '开发', '审阅'])('%s：- 开头的文件名会被通
   for (const f of ['ctl/a.txt', 'd/-delete', 'd/a.txt', 'p/--pre=x.sh', 'p/a.txt', 'e/-exec', 'e/-f']) put(f);
   expect(await ask(run, 'cd ctl && cat *')).toMatch(/^放行/);
   for (const d of ['d', 'p', 'e'])
-    for (const c of ['cat *', 'rg x *', 'grep -n x *', 'find * -name y']) {
+    for (const c of ['cat *', 'ls *', 'wc -l *', 'rg x *', 'grep -n x *', 'find * -name y']) {
       expect(await h.handling(run, command(c, join(h.repo, d))), `${d}: ${c}`).not.toMatch(/^放行/);
       expect(await h.handling(run, command(`cd ${d} && ${c}`, h.repo)), `cd ${d}: ${c}`).not.toMatch(/^放行/);
     }

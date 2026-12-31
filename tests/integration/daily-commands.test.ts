@@ -12,6 +12,7 @@ const LOOK = [
   'grep -rn "report" packages', 'grep -n "x" README.md', 'grep -rn "/api/x" packages', 'rg -n report', 'find . -name "*.mjs" -not -path "./node_modules/*"', 'find packages -type f | head', 'git grep -n report',
   'cd packages && ls', 'cd packages/report && cat src/index.mjs', 'git status --short && git diff --stat', 'git log --oneline -3; git status --short', 'cat README.md; cat docs/report.md', 'echo "=== README" && cat README.md',
   "sed -n '1,20p' README.md", "awk -F, '{print $1}' data/orders.csv | sort | uniq -c", 'cut -d, -f1 data/orders.csv | sort -u', 'du -sh packages', 'node --version', 'npm --version', 'which node', 'date', 'diff README.md docs/report.md', 'tree -L 2', 'file README.md', 'stat README.md',
+  'grep -n report packages/*', 'grep -n report scripts/*.mjs', 'grep -rn x packages/* --include=*.mjs', 'rg -n report docs/*.md', 'rg x packages/*', 'find packages/* -name "*.mjs"', 'find * -name README.md', 'du -sh packages/*', 'file docs/*', "sed -n '1,5p' docs/*.md", 'wc -l scripts/*.mjs', 'cd packages/report && grep -n export src/*.mjs', 'grep -n report docs/*.md 2>/dev/null | head', 'head -3 docs/*.md', 'diff README.md docs/*.md',
   'ls -la 2>/dev/null', 'cat README.md 2>/dev/null || echo none',
 ];
 /** 跑测试、构建、检查：写代码的直接放行；只读的轮次跑测试直接放行，构建和检查交代批。 */
@@ -50,7 +51,7 @@ describe('日常命令', () => {
       writeFileSync(join(h.repo, '.gitignore'), '.env\n');
       writeFileSync(join(h.repo, '.env'), 'A=1\n');
       const ask = async (c: string) => {
-        const got = await h.handling(run, command(c, undefined as never));
+        const got = await h.handling(run, { ...command(c, undefined as never), shell: 'posix' });
         if (got.startsWith('交协调助手')) seat[who] = (seat[who] ?? 0) + 1;
         return got;
       };
@@ -74,6 +75,7 @@ describe('日常命令', () => {
       expect(bad).toEqual([]);
       // 目录跟着放行过的 cd 走
       if (writer || who === '审阅') {
+        expect(await ask(`cd "${h.repo}"`)).toMatch(/^放行/);
         expect(await ask('cd packages/report')).toMatch(/^放行/);
         expect(await ask('cat src/index.mjs')).toMatch(/^放行/);
         expect(await ask('grep -n export src/index.mjs')).toMatch(/^放行/);

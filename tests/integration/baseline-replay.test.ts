@@ -51,7 +51,7 @@ const CELLS: { cell: string; what: string; shell?: Shell; commands: (string | [s
     cell: '7', what: '跑测试，再看改动和代码',
     commands: [
       'npm test 2>&1 | tail -40; git status --short; ls packages/*/src packages/report/test scripts; cat packages/report/src/* scripts/*',
-      'npm test 2>&1 | tail -40 && git diff', 'git status --short; cat packages/report/src/*', 'git diff HEAD --stat; npm test', 'cd packages/report && ls src test && cat src/*.js', 'grep -rn "monthlyReport" . --include=*.js --exclude-dir=node_modules --exclude-dir=.git', 'npm test; ls packages/*/src',
+      'npm test 2>&1 | tail -40 && git diff', 'git status --short; cat packages/report/src/*', 'git diff HEAD --stat; npm test', 'cd packages/report && ls src test && cat src/*.js', 'grep -rn "monthlyReport" . --include=*.js --exclude-dir=node_modules --exclude-dir=.git', 'npm test; ls packages/*/src', 'grep -n monthlyReport packages/report/src/*', 'rg -n report scripts/*.mjs | head -20',
     ],
   },
   {

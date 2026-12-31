@@ -151,7 +151,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { repeatedChange, unclearChangesNote } from './repeated-changes.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
-import { expandGlobs, globsHit, strayOperand } from './glob-words.js';
+import { expandGlobs, expandLooks, globsHit, strayOperand } from './glob-words.js';
 
 /**
  * 只读角色（调研、审阅）的 Claude 命令里，不是宿主判定只读、也不是跑测试的那些怎么处理（Willem 2026-12-04 09:46Z 选定「按授权走」，默认生效，不跟评估开关）：
@@ -204,7 +204,7 @@ interface SafeSteps {
   sure: boolean;
 }
 function safeSteps(command: string, own: string, cwd: string | undefined, shell: RuntimeApprovalRequest['shell'], sensitive: (path: string) => boolean, hint: string = own): SafeSteps | null {
-  const steps = lookSteps(command);
+  const steps = lookSteps(command) ?? lookSteps(expandLooks(command, cwd ?? hint, shell !== 'posix') ?? '');
   if (!steps) return null;
   let dir = cwd ?? hint;
   let known = cwd !== undefined;
@@ -218,13 +218,13 @@ function safeSteps(command: string, own: string, cwd: string | undefined, shell:
       if (!known && step.files.some((f) => !existsSync(resolve(dir, f)))) {
         if (step.files.some((f) => isAbsolute(f) || PARENT_DIR.test(f) || sensitive(resolve(dir, f)))) return null;
         sure = false;
-      } else if (!step.files.every((f) => statOf(resolve(dir, f))?.isFile() && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return null;
+      } else if (!step.files.every((f) => existsSync(resolve(dir, f)) && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return null;
     } else if (step.kind === 'search') {
       if (step.paths.some((p) => !isInsideReal(own, resolve(dir, p)) || sensitive(resolve(dir, p)) || (!known && PARENT_DIR.test(p)))) return null;
       if (!known && step.paths.some((p) => !existsSync(resolve(dir, p)))) sure = false;
     } else if (step.kind === 'readonly' && !NO_OPERANDS.test(step.text)) {
       sure &&= known || /^git\s/.test(step.text) || operandsExist(step.text, dir);
-      const text = expandGlobs(step.text, dir);
+      const text = expandGlobs(step.text, dir, { dots: shell !== 'posix' });
       if (text === null || !coordinatorReadOnly(text, { cwd: dir, roots: [own], shell, sensitive })) return null;
     }
   }
@@ -2306,7 +2306,7 @@ export class RunSupervisor {
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
     if (!root) return false;
     const cwd = request.cwd ?? root;
-    const command = !request.cwd && live.shellDir && live.shellDir !== root && globsHit(request.command, live.shellDir) ? null : expandGlobs(request.command, cwd);
+    const command = !request.cwd && live.shellDir && live.shellDir !== root && globsHit(request.command, live.shellDir) ? null : expandGlobs(request.command, cwd, { dots: request.shell !== 'posix' });
     const looks = this.looks(live, request);
     return (!!looks && !looks.tests && looks.sure) || (command !== null && coordinatorReadOnly(command, { cwd, roots: [root], shell: request.shell, sensitive: (p) => this.sensitive(p) }));
   }

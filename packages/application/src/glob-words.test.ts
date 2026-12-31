@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { expandGlobs, globsHit, strayOperand } from './glob-words.js';
+import { expandGlobs, expandLooks, globsHit, strayOperand } from './glob-words.js';
 
 let dir: string;
 beforeEach(() => {
@@ -38,6 +38,22 @@ it('- 开头的文件名：不带目录的通配符展开以后会变成选项',
     }
     for (const c of ['cat ./*', 'cat *.txt', `cat ../${d}/a.txt`]) expect(strayOperand(c, join(dir, d), dir), c).toBe(false);
   }
+});
+
+it('查看类命令里带通配符的那几段展开成文件，跟着 cd 走；选项里的和认得的不动', () => {
+  for (const f of ['src/a.ts', 'src/b.ts', 'd/-delete', 'd/a.txt']) put(f);
+  expect(expandLooks('grep -n x src/*.ts --include=*.ts | head', dir)).toBe('grep -n x src/a.ts src/b.ts --include=*.ts | head');
+  expect(expandLooks('cd src && grep -n "a*" *.ts', dir)).toBe('cd src && grep -n "a*" a.ts b.ts');
+  expect(expandLooks('cat src/*; rg x src/a*', dir)).toBe('cat src/* ; rg x src/a.ts');
+  for (const c of ['rg x d/../d/*', 'cd d && rg x *', 'cd d && find * -name y', 'grep x src/*.md', 'grep x src/"a"*', 'grep x']) expect(expandLooks(c, dir), c).toBeNull();
+});
+
+it('点开头的：Bash 里不匹配，PowerShell 和不知道的算进去', () => {
+  for (const f of ['.env', 'a.txt', '.d/x']) put(f);
+  expect(expandGlobs('cat *', dir, { dots: false })).toBe('cat a.txt');
+  expect(expandGlobs('cat .e*', dir, { dots: false })).toBe('cat .env');
+  expect(expandGlobs('cat .d/*', dir, { dots: false })).toBe('cat .d/x');
+  expect(expandGlobs('cat *', dir)?.split(' ').sort()).toEqual(['.d', '.env', 'a.txt', 'cat']);
 });
 
 it('在那里匹配不匹配得到东西；换了目录、说不准的都算会', () => {

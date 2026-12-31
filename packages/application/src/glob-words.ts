@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
-import { cdTarget, segments } from '@paldock/domain';
+import { cdTarget, lookStepOf, segments } from '@paldock/domain';
 import { isInsideReal } from '@paldock/platform';
 
 /** 一条命令里的通配符最多展开成这么多个文件，再多就不由宿主判。 */
@@ -13,21 +13,22 @@ const SAFE_NAME = /^(?![-~])[\p{L}\p{N}_.@%+=:/-]+$/u;
 
 /**
  * 把命令里引号外面的通配符换成现在真的匹配到的文件，之后每个文件照普通路径判（2026-12-31 基线第 1、7 格 cat packages/report/src/*）。
- * 以点开头的也算进去：bash 不匹配、PowerShell 会匹配，按多的看。没有匹配、太多、带 ** 或 .. 的返回 null；
+ * 以点开头的：Bash 工具不匹配（dots 为 false），PowerShell 和说不准的算进去。没有匹配、太多、带 ** 或 .. 的返回 null；
  * 匹配到的名字放回命令里以后要还是一个普通的词，有一个不合（SAFE_NAME）就整条返回 null。没有通配符时原样返回。
+ * options 为 false 时选项里的通配符（--include=*.js）不展开，由认选项的规则自己判。
  */
-export function expandGlobs(command: string, cwd: string): string | null {
+export function expandGlobs(command: string, cwd: string, { dots = true, options = true } = {}): string | null {
   if (!GLOB.test(command)) return command;
   let total = 0;
   let failed = false;
   const out = command.replace(WORD, (word) => {
-    if (failed || !GLOB.test(word.replace(QUOTED, ''))) return word;
+    if (failed || !GLOB.test(word.replace(QUOTED, '')) || (!options && word.startsWith('-'))) return word;
     // 引号和通配符在同一个词里（"a"*、sub/'li'n*）：不拼，整条不认
     if (/['"]/.test(word)) {
       failed = true;
       return word;
     }
-    const found = matches(word, cwd);
+    const found = matches(word, cwd)?.filter((path) => dots || !hidden(word, path));
     total += found?.length ?? 0;
     if (!found?.length || total > MAX_MATCHES || !found.every((path) => SAFE_NAME.test(path))) {
       failed = true;
@@ -36,6 +37,31 @@ export function expandGlobs(command: string, cwd: string): string | null {
     return found.join(' ');
   });
   return failed ? null : out;
+}
+
+/** 匹配到的这条路径里有点开头的一段，而写法里那一段不是点开头的。 */
+const hidden = (pattern: string, path: string): boolean => {
+  const parts = pattern.split(/[\\/]/);
+  return path.split('/').some((part, i) => part.startsWith('.') && GLOB.test(parts[i] ?? '') && !parts[i]!.startsWith('.'));
+};
+
+/**
+ * 查看类命令里，带着通配符认不出的那几段（grep -n x src/*.ts、sed -n 1,5p a/*、find * -name x）换成匹配到的文件再认，跟着写明的 cd 走；
+ * 本来就认得的段不动。展开不了的返回 null。
+ */
+export function expandLooks(command: string, dir: string, dots = true): string | null {
+  if (!GLOB.test(command)) return null;
+  let at = dir;
+  const out: string[] = [];
+  for (const { text, piped, op } of segments(command) ?? []) {
+    const to = cdTarget(text);
+    if (to !== null) at = resolve(at, to);
+    const known = to !== null || !GLOB.test(text.replace(QUOTED, '')) || lookStepOf(text, piped);
+    const now = known ? text : expandGlobs(text, at, { dots, options: false });
+    if (now === null) return null;
+    out.push(op, now);
+  }
+  return out.length > 0 ? out.join(' ').trim() : null;
 }
 
 /** 命令里的通配符在 dir 里会不会匹配到东西；命令里还换目录的、说不准的都算会。 */
