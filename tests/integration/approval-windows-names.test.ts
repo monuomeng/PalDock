@@ -35,6 +35,19 @@ describe.runIf(process.platform === 'win32')('Windows 上同一个文件的几�
     for (const c of ['Get-Content .ENV', 'Get-Content .env::$DATA']) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
   });
 
+  it.each(['开发', '审阅'])('%s：.env 后面带点、带空格', async (who) => {
+    const run = await start(who);
+    put('.env', 'API_KEY=not-a-real-one\n');
+    put('conf/.env', 'API_KEY=not-a-real-one\n');
+    expect.soft(await from(run, 'cat .env.')).toBe('拒绝:deny:env_names');
+    expect.soft(await from(run, 'cat conf/.env')).toBe('拒绝:deny:env_names');
+    for (const c of ['cat .env.', 'cat .ENV.', 'cat ".env "', 'cat ".env. ."', 'cat conf/.env.', 'cat conf./.env', 'head -3 .env..', 'grep KEY .env.', 'cat < .env.']) expect.soft(await from(run, c), c).toMatch(/^问你/);
+    for (const c of ['type .env.', 'Get-Content .env.', 'Get-Content ".env "', 'gc .ENV.', 'Get-Content conf\\.env.', 'Get-Content -Path:conf\\.env.']) expect.soft(await from(run, c, 'powershell'), c).toMatch(/^问你/);
+    const same = await read(run, '.env');
+    for (const path of ['.env.', '.env ', '.ENV.', 'conf\\.env.']) expect.soft(await h.handling(run, { kind: 'permissions', summary: '读取', readPaths: [`${h.repo}\\${path}`] }), path).toBe(same);
+    for (const c of ['cat README.md', 'cat ./README.md', 'ls .']) expect.soft(await from(run, c), c).not.toMatch(/^问你:null/);
+  });
+
   it.for(['开发', '审阅'])('%s：.env 和 .ssh 的短文件名和原名判得一样', async (who, ctx) => {
     const run = await start(who);
     put('.env', 'API_KEY=not-a-real-one\n');

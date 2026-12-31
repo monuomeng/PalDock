@@ -17,6 +17,9 @@ describe('Windows 上同一个文件的几种写法', () => {
     ['cat C:/MYDOCU~1/a.txt', 'cat "C:/My Documents/a.txt"'],
     ['cat < ENV~1', 'cat < .env'],
     ['x=ENV~1; cat $x', 'x=.env; cat $x'],
+    ['cat .env. && cat conf./.env..', 'cat .env && cat conf/.env'],
+    ['cat ".env " ".ENV. ."', 'cat ".env" ".ENV"'],
+    ['cat ENV~1.', 'cat .env'],
   ])('bash：%s', (command, plain) => {
     expect(posix(command)).toBe(plain);
   });
@@ -29,7 +32,7 @@ describe('Windows 上同一个文件的几种写法', () => {
     expect(powershell(command)).toBe(plain);
   });
 
-  it.each(['cat README.md', 'git show HEAD~1:a.txt', 'git diff HEAD~2', 'cat //server/share/ENV~1', "sed -n '/a/p' x", "sed -n '/c/p' x", 'cmd /c dir', 'echo "a b" > out.txt', 'cat a~1.txt', 'npm test 2>&1 | tail -5'])('不相干的原样：%s', (command) => {
+  it.each(['cat README.md', 'git show HEAD~1:a.txt', 'git diff HEAD~2', 'cat //server/share/ENV~1', "sed -n '/a/p' x", "sed -n '/c/p' x", 'cmd /c dir', 'echo "a b" > out.txt', 'cat a~1.txt', 'npm test 2>&1 | tail -5', 'ls . .. ./ ../ ../..', 'go test ./...', 'cut -d" " -f1 a', 'cat ./.gitignore'])('不相干的原样：%s', (command) => {
     expect(posix(command)).toBe(command);
   });
 });

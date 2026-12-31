@@ -166,7 +166,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { repeatedChange, unclearChangesNote } from './repeated-changes.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
-import { windowsWords } from './windows-words.js';
+import { windowsWords, plainNames } from './windows-words.js';
 import { expandGlobs, expandLooks, followsLinks, globsHit, strayOperand, strayTargets } from './glob-words.js';
 
 /**
@@ -2045,7 +2045,7 @@ export class RunSupervisor {
     if (his) request = { ...request, userOnly: his };
     // Windows 上一个文件有好几种写法（短文件名、/c/x）：都换成真名再判
     if (windows && his?.kind !== 'network_path' && live.ownDir) {
-      const long = (p: string) => (isNetworkPath(p) ? p : longPath(p, request.cwd ?? live.ownDir));
+      const long = (p: string) => (isNetworkPath(p) ? p : longPath(plainNames(p), request.cwd ?? live.ownDir));
       request = { ...request, ...(request.cwd ? { cwd: long(request.cwd) } : {}), ...(request.readPaths ? { readPaths: request.readPaths.map(long) } : {}), ...(request.paths ? { paths: request.paths.map(long) } : {}) };
       if (request.kind === 'command' && request.command) request = judgedAs(request, windowsWords(request.command, request.shell, dirsFrom(request.command, request.cwd ?? live.shellDir ?? live.ownDir, live.ownDir)));
     }
