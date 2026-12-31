@@ -187,7 +187,7 @@ const command = (cmd: string, cwd: string) => ({ kind: 'command' as const, summa
 /** 第一次因为会读到凭据挡回去、告诉它怎么换的，原样再来一次才看得出最后怎么处理。 */
 const settled = async (run: FakeRun, what: Parameters<typeof handling>[1]): Promise<string> => {
   const first = await handling(run, what);
-  return /env_names|credential_sweep/.test(first) ? handling(run, what) : first;
+  return /env_names|credential_sweep|split_request|readonly_install/.test(first) ? handling(run, what) : first;
 };
 const claudeCommand = (cmd: string, cwd: string) => ({ ...command(cmd, cwd), detail: cmd });
 const pending = () =>
@@ -948,7 +948,7 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
     'rm a.txt': write(role),
     'echo a > f': write(role),
     [COMMANDS[2]!]: write(role),
-    'npm install': role === 'researcher' ? '问你:install_dependencies' : '交协调助手:install_dependencies',
+    'npm install': role === 'researcher' ? '拒绝:deny:readonly_install' : '交协调助手:install_dependencies',
     'curl https://example.com': '交协调助手:network',
     'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : write(role),
     'pnpm test': `放行:${ALLOW}`,
@@ -999,7 +999,7 @@ describe('Claude 成员各类命令宿主怎么处理（Willem 2026-12-04 09:46Z
     const { run } = await startNode('researcher', () => claude);
     const cwd = run.request.cwd;
     for (const c of ['pnpm test\nrm -rf src', 'pnpm test\r\nrm -rf src', 'go test -exec rm ./...', 'npm test --prefix ../other']) {
-      expect(await handling(run, command(c, cwd)), JSON.stringify(c)).toMatch(/^问你:/);
+      expect(await settled(run, command(c, cwd)), JSON.stringify(c)).toMatch(/^问你:/);
     }
     expect(await handling(run, command('pnpm test -- --reporter=dot', cwd))).toBe(`放行:${ALLOW}`);
   });

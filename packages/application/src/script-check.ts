@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync, type Stats } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { cdTarget, gitAskOf, remoteChangeOf, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
+import { cdTarget, commandWords, gitAskOf, remoteChangeOf, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 
 /**
@@ -24,11 +25,20 @@ export interface ScriptLook {
 
 const PRINTS = /^(?:cat|type|head|tail|less|more|printenv|env|set|grep|sed|awk|base64)(?=\s|$)/i;
 
+/** 路径现在是什么；不在了、名字太长、没权限看都返回 undefined（命令里的词不一定是路径，不能因为它抛错）。 */
+export function statOf(path: string): Stats | undefined {
+  try {
+    return statSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
 /** 从 dir 往上到 own，最近的一份 package.json（npm 也是这样找）。 */
 function packageOf(dir: string, own: string): { path: string; scripts: Record<string, string> } | null {
   for (let at = dir; isInsideReal(own, at); at = dirname(at)) {
     const path = join(at, 'package.json');
-    if (statSync(path, { throwIfNoEntry: false })?.isFile()) {
+    if (statOf(path)?.isFile()) {
       try {
         const scripts = (JSON.parse(readFileSync(path, 'utf8')) as { scripts?: unknown }).scripts ?? {};
         return typeof scripts === 'object' && scripts !== null ? { path, scripts: scripts as Record<string, string> } : null;
@@ -119,6 +129,51 @@ export function configSha256(cwd: string, own: string): string | null {
   if (!found) return null;
   const hash = createHash('sha256').update(readFileSync(found.path));
   const rc = join(dirname(found.path), '.npmrc');
-  if (statSync(rc, { throwIfNoEntry: false })?.isFile()) hash.update(readFileSync(rc));
+  if (statOf(rc)?.isFile()) hash.update(readFileSync(rc));
   return hash.digest('hex');
+}
+
+/** 按内容算哈希的上限；更大的（数据文件）看大小和修改时间。 */
+const MAX_CONTENT = 32 * 1024 * 1024;
+const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|ps1|psm1|cmd|bat|rb|pl|php|lua|r|sql|jar)$/i;
+
+/** 一个文件现在的样子；不是文件、不在了返回 null。 */
+export function fileState(path: string): string | null {
+  const stat = statOf(path);
+  if (!stat?.isFile()) return null;
+  if (stat.size <= MAX_CONTENT) {
+    try {
+      return createHash('sha256').update(readFileSync(path)).digest('hex');
+    } catch {
+      // 读不到内容：退回看大小和修改时间
+    }
+  }
+  return `${stat.size}:${stat.mtimeMs}:${stat.ino}`;
+}
+
+/** 命令里提到的每个现有文件（跟着 cd 走；目录不知道时从 own 和 dir 各找一遍）。 */
+function mentioned(command: string, own: string, dir: string | undefined): { dirs: string[]; files: string[] } {
+  const dirs = new Set([own, dir ?? own]);
+  for (const { text } of segments(command) ?? []) {
+    const to = cdTarget(text);
+    if (to !== null) for (const from of [...dirs]) dirs.add(resolve(from, to));
+  }
+  const files = new Set<string>();
+  for (const from of dirs) for (const path of commandWords(command, from, homedir(), resolve)) if (statOf(path)?.isFile()) files.add(path);
+  return { dirs: [...dirs], files: [...files].sort() };
+}
+
+/**
+ * 决定这条命令能不能跑靠的是哪些内容（2026-12-31 Willem 补充三、四）：命令里提到的文件（node x.mjs、-File x.ps1、bash x.sh），和运行目录的包配置。
+ * 等代批期间有一个变了，席位的允许就不算数。脚本再引用的别的文件看不到（已知限制）。
+ */
+export function usedFiles(command: string, own: string, dir: string | undefined): (string | null)[] {
+  const { dirs, files } = mentioned(command, own, dir);
+  return [...files.map((f) => `${f}=${fileState(f)}`), ...dirs.map((d) => configSha256(d, own))];
+}
+
+/** 命令里提到的脚本和程序的内容哈希，给「本任务内同范围」用；只算脚本（程序本身由调用方算），数据和输出文件变了不影响。一个都没有返回 null。 */
+export function usedScripts(command: string, own: string, dir: string | undefined): string | null {
+  const files = mentioned(command, own, dir).files.filter((f) => SCRIPT_FILE.test(f));
+  return files.length === 0 ? null : createHash('sha256').update(files.map((f) => `${f}=${fileState(f)}`).join('\n')).digest('hex');
 }

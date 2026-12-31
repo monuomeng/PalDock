@@ -68,7 +68,7 @@ describe('库里留着的审批严格度 all', () => {
   it('审阅那一轮（没有任务授权）：Claude 时 all 除了只看东西的每条都问你，默认只读命令和跑测试直接放行；Codex 两边都问你', async () => {
     expect(await noGrant('review', 'claude', 'all')).toEqual({ ...everyAsk, ...LOOKS });
     expect(await noGrant('review', 'claude', 'worktree_auto')).toEqual({
-      'rm a.txt': '问你:write', 'echo a > f': '问你:write', 'npm install': '问你:install_dependencies', 'mkdir -p x': '问你:write',
+      'rm a.txt': '问你:write', 'echo a > f': '问你:write', 'npm install': '拒绝:deny:readonly_install', 'mkdir -p x': '问你:write',
       ls: '放行:allow:run_command_in_worktree',
       'cat package.json': '放行:allow:run_command_in_worktree',
       'pnpm test': '放行:allow:run_command_in_worktree',

@@ -21,7 +21,12 @@ export type ShapeStep =
   | { kind: 'readonly'; text: string }
   | { kind: 'inline' }
   | { kind: 'script'; path: string }
-  | ({ kind: 'text' } & TextStep);
+  | ({ kind: 'text' } & TextStep)
+  /** 下面几种只有 delegableForm 给：跑测试、在这些位置里搜索、括号（子 shell，里面的 cd 出来就不算）。 */
+  | { kind: 'test' }
+  | { kind: 'search'; paths: string[] }
+  | { kind: 'open' }
+  | { kind: 'close' };
 
 const CD = /^cd[ \t]+(?:"(?!~)([^"$`*?[\]%!]*[^"$`*?[\]%!\\])"|'(?!~)([^'$`*?[\]%]*[^'$`*?[\]%\\])'|([\p{L}\p{N}_./:@+-]+))$/u;
 const ARGS = String.raw`((?:[ \t]+(?!@)[\w./:=@,+-]+)*)`;
@@ -96,7 +101,7 @@ export const cdAlwaysRuns = (parts: readonly Segment[], at: number): boolean => 
 };
 
 /** 一段是哪种形状；都不是返回 null。 */
-function stepOf(segment: string, piped: boolean): ShapeStep | null {
+export function shapeStepOf(segment: string, piped: boolean): ShapeStep | null {
   const step = shapeOf(segment.replace(TAIL, ''), piped);
   if (!step || !/[\r\n]/.test(segment)) return step;
   // 换行只许在内联脚本、awk / sed / jq 的单引号程序里面（探针 5 的多行 node -e，监督线程 2026-12-14）；别的段带换行不认
@@ -129,7 +134,7 @@ export function delegableShape(command: string): ShapeStep[] | null {
   if (!parts || parts.some((p) => p.text === '')) return null;
   const steps: ShapeStep[] = [];
   for (const part of parts) {
-    const step = stepOf(part.text, part.piped);
+    const step = shapeStepOf(part.text, part.piped);
     if (!step) return null;
     steps.push(step);
   }

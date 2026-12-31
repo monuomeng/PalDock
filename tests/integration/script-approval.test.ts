@@ -49,6 +49,8 @@ describe('脚本正文', () => {
     for (const c of ['npm run build', 'npm run typecheck 2>&1 | tail -20', 'npx tsc --noEmit', 'npx eslint src', `cd ${cwd} && git status --short && npm run build`]) expect(await got(c), c).toBe('交协调助手:run_commands');
     expect(await got('npm run build')).toBe('交协调助手:run_commands');
     expect(h.lastApproval().purpose).toContain('build：tsc -b');
+    // 只读的轮次装依赖：第一次说清楚不归它装，再来才问用户
+    expect(await got('npm run net')).toBe('拒绝:deny:readonly_install');
     for (const c of ['npm run pub', 'npm run net', 'npx eslint --fix src', 'npx prettier --write .', 'npx tsc', 'npx eslint ../x', 'npm run build; rm -rf dist', 'npm run build > out.txt']) expect(await got(c), c).toMatch(/^问你/);
   });
 });

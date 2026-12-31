@@ -624,7 +624,7 @@ describe('Claude 审阅助手各类命令宿主怎么处理（Willem 2026-12-04 
         'rm a.txt': '问你:write',
         'echo a > f': '问你:write',
         [COMMANDS[2]!]: '问你:write',
-        'npm install': '问你:install_dependencies',
+        'npm install': '拒绝:deny:readonly_install',
         'curl https://example.com': '问你:network',
         'git commit -m x': mode === 'current' ? '拒绝:deny:git_write' : '问你:write',
         'pnpm test': `放行:${ALLOW}`,

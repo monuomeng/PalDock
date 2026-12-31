@@ -28,7 +28,7 @@ const TAIL = /[ \t]+(?:2>&1|(?:[12]?>|<)[ \t]*\/dev\/null|[12]?>[ \t]*\$null)[ \
 const STATEFUL = /^(?:[A-Za-z_]\w*=|\$|(?:for|foreach|while|if|do|done|then|else|fi|export|set)\b|[{}(])/i;
 
 /** 去掉段尾的 2>&1 和空设备重定向。 */
-function withoutTail(text: string): string {
+export function withoutTail(text: string): string {
   let out = text;
   while (TAIL.test(out)) out = out.replace(TAIL, '');
   return out;
@@ -51,14 +51,14 @@ export function lookSteps(command: string): TestStep[] | null {
   const steps: TestStep[] = [];
   for (const [i, part] of parts.entries()) {
     const text = withoutTail(part.text);
-    const step = stepOf(text, part.piped);
+    const step = lookStepOf(text, part.piped);
     if (!step || (step.kind === 'cd' && !cdAlwaysRuns(parts, i))) return null;
     steps.push(step);
   }
   return steps;
 }
 
-function stepOf(text: string, piped: boolean): TestStep | null {
+export function lookStepOf(text: string, piped: boolean): TestStep | null {
   const dir = cdTarget(text);
   if (dir !== null) return dir.split(/[\\/]/).some((p) => p.toLowerCase() === '.git') ? null : { kind: 'cd', dir };
   if (!piped && isTestEntry(withoutPrefix(text))) return { kind: 'test', text: withoutPrefix(text) };

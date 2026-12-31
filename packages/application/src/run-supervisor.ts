@@ -71,7 +71,7 @@ import {
   visibleLine,
   tightenScope,
   scopeFingerprint,
-  isAutoApproved, isGitWrite, outOfScope, readonlyDelegateBlock, delegableShape, type ShapeStep, testCommandOf, P1_DEFAULTS,
+  isAutoApproved, isGitWrite, outOfScope, readonlyDelegateBlock, delegableForm, delegableShape, type ShapeStep, testCommandOf, P1_DEFAULTS,
   commandWords,
   protectedWriteHit,
   quotaSaid,
@@ -143,7 +143,7 @@ import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type Proce
 import { HOST_SOURCE } from './stop-service.js';
 import { credentialRead, envNames, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
-import { configSha256, lookAtScripts, scriptsChanged, type ScriptLook } from './script-check.js';
+import { configSha256, fileState, lookAtScripts, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -171,14 +171,24 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
   if (shape.cd === null) return true;
   // 目录要存在：isInsideReal 对不存在的路径按最近的存在的上级算，目录都不存在时问一下
   const target = resolve(base, shape.cd);
-  return !!statSync(target, { throwIfNoEntry: false })?.isDirectory() && isInsideReal(own, target);
+  return !!statOf(target)?.isDirectory() && isInsideReal(own, target);
 }
 
-/** 整条命令一行就能给席位看全：没有换行和看不见的字符，也不超长（席位看到的和要执行的是同一段文字）。 */
-const readableWhole = (request: RuntimeApprovalRequest) =>
-  !!request.command && !request.command.includes(REASON_MARK.trim()) && request.detail === request.command && request.command.length <= READONLY_DELEGATE_MAX && visibleLine(request.command) === request.command;
+/** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它。 */
+type Judged = RuntimeApprovalRequest & { original?: string };
+const originalOf = (request: Judged): string => request.original ?? request.command ?? '';
+const judgedAs = (request: Judged, command: string): Judged => (command === request.command ? request : { ...request, command, original: originalOf(request) });
 
-/** 不知道执行器现在在哪个目录时也放心的只读段：不带文件操作数。 */
+/** 整条命令一行就能给席位看全：没有换行和看不见的字符，也不超长（席位看到的和要执行的是同一段文字）。 */
+const readableWhole = (request: Judged) => {
+  const whole = originalOf(request);
+  return !!whole && !whole.includes(REASON_MARK.trim()) && request.detail === whole && whole.length <= READONLY_DELEGATE_MAX && visibleLine(whole) === whole;
+};
+
+/** 换个写法席位就能看全的：太长、有换行。带看不见的字符的不算，那种直接问用户。 */
+const manyLines = (request: RuntimeApprovalRequest) => (request.command?.length ?? 0) > READONLY_DELEGATE_MAX || /[\r\n]/.test(request.command?.trim() ?? '');
+
+/** 不知道执行器现在在哪个目录时也放心的只读段：不带文件操作数。只对 lookSteps 已经判成只读的段问这一句，自己不放行任何东西（git diff --output=x 单看也对得上，靠 lookSteps 挡）。 */
 const NO_OPERANDS =
   /^(?:ls|pwd|echo\b(?:\$\?|[^*?$])*|git(?:\s+--no-pager)?\s+(?:status|diff|log|branch)(?:\s+-[\w-]+(?:=\w+)?)*|(?:head|tail|wc)(?:\s+-\w+(?:\s+\d+)?)*|Select-Object(?:\s+-(?:First|Last|Skip)\s+\d+)+|Measure-Object(?:\s+-\w+)*)$/i;
 
@@ -202,12 +212,12 @@ function safeSteps(command: string, own: string, cwd: string | undefined, shell:
     if (step.kind === 'cd') {
       known ||= isAbsolute(step.dir);
       dir = resolve(dir, step.dir);
-      if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory() || !isInsideReal(own, dir)) return null;
+      if (!statOf(dir)?.isDirectory() || !isInsideReal(own, dir)) return null;
     } else if (step.kind === 'text') {
       if (!known && step.files.some((f) => !existsSync(resolve(dir, f)))) {
         if (step.files.some((f) => isAbsolute(f) || PARENT_DIR.test(f) || sensitive(resolve(dir, f)))) return null;
         sure = false;
-      } else if (!step.files.every((f) => statSync(resolve(dir, f), { throwIfNoEntry: false })?.isFile() && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return null;
+      } else if (!step.files.every((f) => statOf(resolve(dir, f))?.isFile() && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return null;
     } else if (step.kind === 'search') {
       if (step.paths.some((p) => !isInsideReal(own, resolve(dir, p)) || sensitive(resolve(dir, p)) || (!known && PARENT_DIR.test(p)))) return null;
       if (!known && step.paths.some((p) => !existsSync(resolve(dir, p)))) sure = false;
@@ -235,7 +245,7 @@ function nextShellDir(command: string, dir: string, own: string): string {
     if (to !== null) at = resolve(at, to);
     else if (/^(?:cd|chdir|pushd|popd|sl|Set-Location)(?![\w-])/i.test(text)) return own;
   }
-  return statSync(at, { throwIfNoEntry: false })?.isDirectory() && isInsideReal(own, at) ? at : own;
+  return statOf(at)?.isDirectory() && isInsideReal(own, at) ? at : own;
 }
 
 /** 一段里不是选项、数字、通配符的词，都是 dir 下现在就有的东西（通配符另外按现在匹配到的展开）。 */
@@ -248,16 +258,20 @@ const operandsExist = (text: string, dir: string): boolean =>
  */
 function shapeInOwnDir(steps: ShapeStep[], own: string, base: string): boolean {
   let dir = base;
+  const back: string[] = [];
   const fileInside = (path: string) => {
     const target = resolve(dir, path);
-    return !!statSync(target, { throwIfNoEntry: false })?.isFile() && isInsideReal(own, target);
+    return !!statOf(target)?.isFile() && isInsideReal(own, target);
   };
   for (const step of steps) {
     if (step.kind === 'script' && !fileInside(step.path)) return false;
     if (step.kind === 'text' && !step.files.every(fileInside)) return false;
+    if (step.kind === 'search' && !step.paths.every((p) => isInsideReal(own, resolve(dir, p)))) return false;
+    if (step.kind === 'open') back.push(dir);
+    if (step.kind === 'close') dir = back.pop() ?? base;
     if (step.kind !== 'cd') continue;
     const target = resolve(dir, step.dir);
-    if (!statSync(target, { throwIfNoEntry: false })?.isDirectory() || !isInsideReal(own, target)) return false;
+    if (!statOf(target)?.isDirectory() || !isInsideReal(own, target)) return false;
     dir = target;
   }
   return true;
@@ -430,6 +444,10 @@ interface LiveRun {
   shellAsks: Map<string, string>;
   /** 这一轮因为会读到凭据挡回去的次数（按命令或文件记），第二次就问你，不来回挡。 */
   credentialHints: Map<string, number>;
+  /** 这一轮里已经让它拆过一次太长、带换行的请求（见 askToSplit）。 */
+  splitAsked: boolean;
+  /** 这一轮里已经告诉过它只读的角色不装依赖。 */
+  installNoted: boolean;
   /** approvalId → 执行器请求 ID；回复时原样带回。 */
   approvals: Map<string, string>;
   output: string;
@@ -1514,6 +1532,8 @@ export class RunSupervisor {
       handle: undefined,
       pendingReplies: [],
       credentialHints: new Map(),
+      splitAsked: false,
+      installNoted: false,
       shellDir: undefined,
       shellAsks: new Map(),
       approvals: new Map(),
@@ -1859,7 +1879,13 @@ export class RunSupervisor {
         return;
       case 'approval_request':
         if (event.request.writes?.length) live.writeRequests.set(event.request.nativeRequestId, event.request.writes);
-        return this.onApprovalRequest(live, event.request);
+        try {
+          return this.onApprovalRequest(live, event.request);
+        } catch (e) {
+          // 判断出错也要给答复，不然执行器一直等、你也看不到卡片：拒绝并说明，不放行
+          this.deps.log(`run ${live.run.id} approval failed: ${e instanceof Error ? e.message : String(e)}`);
+          return this.refuseWithNote(live, redactRequest(event.request), 'deny:judge_failed', '宿主判断这条请求时出错，没有执行。换一种更简单的写法再试。');
+        }
       case 'file_written':
         return this.publish(this.deps.store.transaction(() => {
           this.recordWrites(live, event.writes);
@@ -1897,7 +1923,7 @@ export class RunSupervisor {
   private onApprovalRequest(live: LiveRun, original: RuntimeApprovalRequest): void {
     // 审批说明、命令原文、执行器自述先脱敏再用（2026-11-30：远端地址里可能带令牌，不进审批卡片和审计）；
     // 脱敏只换掉凭据本身，路径和命令结构不变，不影响下面的分类
-    let request = redactRequest(original);
+    let request: Judged = redactRequest(original);
     if (live.run.runtime === 'claude' && request.kind === 'command' && request.command && request.cwd === undefined) live.shellAsks.set(request.nativeRequestId, request.command);
     // 宿主直接放行（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：worktree 内的文件改动，
     // 以及 Claude 在 worktree 内跑的普通命令。Codex 的 workspace-write 沙箱本来就不会为这些来要审批，它来审批的命令
@@ -1966,7 +1992,7 @@ export class RunSupervisor {
         const look = remoteLook(request.command!, own);
         if (!look || ('command' in look && SENSITIVE_GIT.test(look.command))) return this.askApproval(live, request, 'sensitive');
         if ('redacted' in look) return this.refuseWithNote(live, request, 'deny:git_remote_redacted', `远端地址里带着凭据，这条命令没有执行。去掉凭据后的结果：\n${look.redacted}\n去掉看远端地址的那一段，再运行其余部分。`);
-        request = { ...request, command: look.command };
+        request = judgedAs(request, look.command);
       }
       // 叫醒看长任务结果的那一轮：只读这个子任务长任务的日志文件（在数据目录里，整个数据目录算敏感），只放行这几个文件本身（AU-14）
       if (this.readsOnlyJobLogs(live, request)) {
@@ -1975,7 +2001,7 @@ export class RunSupervisor {
       }
       if (this.guardsCredentials(live, request)) return;
       // 搜索里排除掉的名字（--exclude=.env）不是要读的东西，后面的规则按去掉它们判；审批里给人看的仍是原文
-      if (request.kind === 'command' && request.command) request = { ...request, command: withoutExcludes(request.command) };
+      if (request.kind === 'command' && request.command) request = judgedAs(request, withoutExcludes(request.command));
       if (this.asksGit(live, request)) return;
       // 按词看像碰了项目外（grep "/api/users" src、awk 的 /正则/），但每一段都认得、位置都核对过在自己目录里：不算
       if (operation === 'write_outside_worktree' && live.run.runtime === 'claude' && this.looks(live, request)?.sure) operation = 'run_command_in_worktree';
@@ -2021,6 +2047,7 @@ export class RunSupervisor {
       // 只读的轮次跑测试：脚本展开不全、或和任务开始时不一样的，交代批看一眼
       if (readonly && plainRun && scripts && !readonlyWrites && live.run.runtime === 'claude') {
         const why = scripts.unclear ?? (scriptsChanged(own, request.cwd ?? live.shellDir, live.subtask.baseCommit) ? 'package.json 里的脚本和任务开始时不一样' : undefined);
+        if (why && manyLines(request) && this.askToSplit(live, request)) return;
         if (why) return this.askApproval(live, request, undefined, { op: 'run_commands', fingerprint: null, purpose: `${READONLY_COMMAND_PURPOSE(this.whoOf(live))}（${why}）${scriptText(scripts)}`, toCoordinator: !locked && this.coordinatorAvailable(live) && this.deps.store.grants.project(live.task.workspaceId).approver !== 'me' && readableWhole(request) });
       }
       const auto =
@@ -2049,6 +2076,7 @@ export class RunSupervisor {
       }
       const delegated = !locked && scope && readonlyWrites && delegable && check === 'no' ? this.readonlyCommandAsk(live, request, scripts) : null;
       if (delegated) return this.askApproval(live, request, undefined, delegated);
+      if (readonlyWrites && delegable && manyLines(request) && this.askToSplit(live, request)) return;
       const effective = readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation;
       if (scope) return this.routeByGrant(live, request, effective, scope, scripts);
     }
@@ -2096,6 +2124,18 @@ export class RunSupervisor {
   private refuseWithNote(live: LiveRun, request: RuntimeApprovalRequest, result: string, note: string): void {
     this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), result);
     this.reply(live, request.nativeRequestId, 'deny', note);
+  }
+
+  /**
+   * 太长、带换行，席位看不全的：先拒一次并告诉它怎么换（2026-12-31 Willem：不能因为命令写法复杂就直接转给用户），这一轮里再来才问用户。
+   * 只有 Claude 收得到说明（Codex 的答复里没有放说明的地方），本来就该问用户的（我来批、没有席位）不走这里。
+   */
+  private askToSplit(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    if (live.splitAsked || live.run.runtime !== 'claude' || request.kind !== 'command' || !this.coordinatorAvailable(live)) return false;
+    if (this.deps.store.grants.project(live.task.workspaceId).approver === 'me') return false;
+    live.splitAsked = true;
+    this.refuseWithNote(live, request, 'deny:split_request', '这条请求太长或带换行，代批的人看不全，没有执行。拆成几条一行的命令分开运行；还是要原样运行就再发一次，会转给用户批准。');
+    return true;
   }
 
   /**
@@ -2153,12 +2193,12 @@ export class RunSupervisor {
    */
   private delegationState(live: LiveRun, request: RuntimeApprovalRequest): string {
     const { store } = this.deps;
-    const target = request.kind === 'command' ? launchTarget(request.command ?? '') : (request.paths ?? []).join('\n');
+    const own = live.worktree ?? '';
     return JSON.stringify([
       store.grants.project(live.task.workspaceId).version,
       store.tasks.getTask(live.task.id)?.title ?? null,
       store.tasks.getSubtask(live.subtask.id)?.goal ?? null,
-      this.artifactHash(request.cwd ?? live.worktree ?? '', target),
+      request.kind === 'command' ? usedFiles(request.command ?? '', own, request.cwd ?? live.shellDir) : (request.paths ?? []).map((p) => fileState(resolve(request.cwd ?? own, p))),
     ]);
   }
 
@@ -2191,20 +2231,23 @@ export class RunSupervisor {
    * 审批记成 grantOp run_commands：项目授权里跑命令本来就是 allowed，别的路径从来不会拿它来问，按它认出这一类；
    * 不带指纹，协调助手只能批这一次，不能放行本任务内同范围的。审批内容不是整条命令的（不是 Claude 适配器给的）不交。decideApproval 不用改（交给它的、不敏感、带 grantOp 的才能判）。
    */
-  private readonlyCommandAsk(live: LiveRun, request: RuntimeApprovalRequest, scripts: ScriptLook | null): GrantAsk | null {
+  private readonlyCommandAsk(live: LiveRun, request: Judged, scripts: ScriptLook | null): GrantAsk | null {
     if (!this.coordinatorAvailable(live)) return null;
     // 审批内容就是整条命令（Claude 适配器这样给）才交：协调助手看到的和要执行的是同一段文字，不会只看到截断的摘要
-    if (!request.command || request.detail !== request.command || request.command.includes(REASON_MARK.trim())) return null;
+    if (!request.command || request.detail !== originalOf(request) || originalOf(request).includes(REASON_MARK.trim())) return null;
     if (this.deps.store.grants.project(live.task.workspaceId).approver === 'me') return null;
     const ask: GrantAsk = { op: 'run_commands', fingerprint: null, purpose: `${READONLY_COMMAND_PURPOSE(this.whoOf(live))}${scriptText(scripts)}`, toCoordinator: true };
     // 每一段都认得，只是说不准执行器现在在哪个目录；或者是构建、代码检查，正文已经看过没有别的事，只是会写产物
     const checks = checksAsTests(request.command);
     if ((this.looks(live, request) || (checks && this.looks(live, { ...request, command: checks }))) && readableWhole(request) && !this.touchesSensitive(live, request)) return ask;
     // 第一层：只交认得的形状（只读的段加 node / python 跑内联脚本或自己目录里的脚本文件），cd 和脚本文件按真实路径核对在自己目录里
+    // 认不全的再换成能逐段核对的样子看一遍（delegableForm）；席位看到的始终是原文
     const steps = delegableShape(request.command);
-    if (!steps || !shapeInOwnDir(steps, live.worktree!, request.cwd ?? live.worktree!)) return null;
+    const form = steps ? { steps, text: request.command } : request.command.length <= READONLY_DELEGATE_MAX ? delegableForm(request.command) : null;
+    const from = request.cwd ? [request.cwd] : [live.shellDir ?? live.worktree!, live.worktree!];
+    if (!form || !from.some((dir) => shapeInOwnDir(form.steps, live.worktree!, dir))) return null;
     // 第二层：整条命令再过 readonlyDelegateBlock 和敏感路径
-    const block = readonlyDelegateBlock(request.command, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, steps);
+    const block = readonlyDelegateBlock(form.text, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, form.steps);
     if (block || this.touchesSensitive(live, request)) return null;
     return ask;
   }
@@ -2243,7 +2286,7 @@ export class RunSupervisor {
     const target = op === 'launch_outside_sandbox' ? launchTarget(command) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
     const upload = request.kind === 'command' && hasUpload(command);
     // 对话没有「任务结束」：不按「本任务内同范围」记住，每次都重新判
-    const fingerprint = live.task.kind === 'conversation' ? null : scopeFingerprint({ target, artifactSha256: this.artifactHash(request.cwd ?? live.worktree!, target), dirs: scope.writeDirs, network: scope.network, upload, grantVersion: project.version, configSha256: scripts?.sha256 ?? configSha256(request.cwd ?? live.worktree!, live.worktree!) });
+    const fingerprint = live.task.kind === 'conversation' ? null : scopeFingerprint({ target, artifactSha256: [this.artifactHash(request.cwd ?? live.worktree!, target), request.kind === 'command' ? usedScripts(command, live.worktree!, request.cwd ?? live.shellDir) : null].filter(Boolean).join(':') || null, dirs: scope.writeDirs, network: scope.network, upload, grantVersion: project.version, configSha256: scripts?.sha256 ?? configSha256(request.cwd ?? live.worktree!, live.worktree!) });
     const exceptions = store.grants.exceptions(live.task.id).filter((e) => e.op === op);
     const reused = scope.tiers[op] !== 'allowed';
     // 升级前把某个角色设成「每条都审批」的项目，按 2026-11-27 的决定已经升级成「我来批」（项目授权）：可以代批的问你，
@@ -2252,6 +2295,7 @@ export class RunSupervisor {
     const actor = `run:${live.run.id}`;
     // 对话里只读的助手：能确定只读的上面已经放行，走到这里的（跑测试、带通配符的查看）交席位判，不按「跑命令」直接放行
     if (route === 'allow' && op === 'run_commands' && this.readsOnlyRound(live)) {
+      if (manyLines(request) && this.askToSplit(live, request)) return;
       return this.askApproval(live, request, undefined, { op, fingerprint: null, purpose: READONLY_COMMAND_PURPOSE(this.whoOf(live)), toCoordinator: this.coordinatorAvailable(live) && scope.tiers.read_outside === 'delegable' && readableWhole(request) });
     }
     if (route === 'allow') {
@@ -2263,7 +2307,14 @@ export class RunSupervisor {
       return this.reply(live, request.nativeRequestId, 'allow_once');
     }
     const ask = { op, tier: scope.tiers[op], role: scope.role, goal: live.task.title, who: this.whoOf(live), target, upload, previous: exceptions };
-    this.askApproval(live, request, undefined, { op, fingerprint, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live) && (request.detail ?? command).length <= DELEGATE_SHOWN_MAX && command.length <= DELEGATE_SHOWN_MAX && !command.includes(REASON_MARK.trim()) });
+    // 只读的角色装依赖：先告诉它不归它装，这一轮里还要装才问用户
+    if (op === 'install_dependencies' && route === 'user' && live.policy.isolation === 'readonly' && live.run.runtime === 'claude' && !live.installNoted && project.approver !== 'me') {
+      live.installNoted = true;
+      return this.refuseWithNote(live, request, 'deny:readonly_install', '这一轮只读，不装依赖，没有执行。不装就能做的先做，缺什么在结论里写明；确实要装就再发一次，会转给用户批准。');
+    }
+    const fits = (request.detail ?? command).length <= DELEGATE_SHOWN_MAX && command.length <= DELEGATE_SHOWN_MAX;
+    if (route === 'coordinator' && !fits && this.askToSplit(live, request)) return;
+    this.askApproval(live, request, undefined, { op, fingerprint, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live) && fits && !command.includes(REASON_MARK.trim()) });
   }
 
   /** 项目授权现在是不是「只读」。每次都读最新的：干活途中改成只读，下一个请求就按只读判。 */

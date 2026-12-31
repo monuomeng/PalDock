@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import type { RuntimeApprovalRequest } from '@paldock/contracts';
 import { commandWords, segments, type CommandShell } from '@paldock/domain';
+import { statOf } from './script-check.js';
 
 /**
  * 命令、读文件工具会不会把项目里的真实凭据读进模型上下文（2026-12-31 Willem 决定 3：直接读真实 .env 和别的敏感凭据要他批准）。
@@ -106,7 +107,7 @@ function namedFiles(text: string, dir: string, known: boolean, ctx: CredentialCo
   const git = /^git(?=\s)/.test(text);
   for (const path of commandWords(text, dir, homedir(), resolve)) {
     if (!ctx.sensitive(path)) continue;
-    const at = statSync(path, { throwIfNoEntry: false });
+    const at = statOf(path);
     // git show HEAD:.env 读的是历史里的，现在在不在都算
     if (at?.isFile() || git) out.push(path);
     // 不知道现在在哪个目录：项目里有同样结尾的文件就算
@@ -131,7 +132,7 @@ function globFiles(pattern: string, dir: string, shell: CommandShell | undefined
       .flatMap((base) => (/[*?]/.test(part) ? list(base).filter((n) => globRe(part).test(n) && (shell !== 'posix' || part.startsWith('.') || !n.startsWith('.'))).map((n) => join(base, n)) : [resolve(base, part)]))
       .slice(0, MAX_ENTRIES);
   }
-  return found.filter((p) => statSync(p, { throwIfNoEntry: false })?.isFile());
+  return found.filter((p) => statOf(p)?.isFile());
 }
 
 const list = (dir: string): string[] => {
@@ -182,7 +183,7 @@ function sweepOf(text: string, next: string, dir: string, ctx: CredentialContext
   const tool = sweeps(text, next);
   if (!tool) return null;
   const operands = wordsOf(readable(text)).map(unquote).filter((w) => !w.startsWith('-')).map((w) => resolve(dir, w));
-  const dirs = operands.filter((p) => statSync(p, { throwIfNoEntry: false })?.isDirectory());
+  const dirs = operands.filter((p) => statOf(p)?.isDirectory());
   return swept(dirs.length > 0 ? dirs : [dir], filtersOf(text), tool, ctx, all);
 }
 
@@ -210,7 +211,7 @@ const under = (dir: string, file: string): boolean => {
 /** 读文件的工具：点名的敏感文件；Grep 要看内容（output_mode 是 content）时，目录里会扫到的。只列名字的（Glob、LS）不算。 */
 export function toolRead(request: RuntimeApprovalRequest, ctx: CredentialContext): CredentialRead | null {
   const paths = request.readPaths ?? [];
-  const files = paths.filter((p) => ctx.sensitive(p) && !statSync(p, { throwIfNoEntry: false })?.isDirectory());
+  const files = paths.filter((p) => ctx.sensitive(p) && !statOf(p)?.isDirectory());
   if (files.length > 0) return { kind: 'read', files };
   let input: Record<string, unknown>;
   try {
@@ -219,7 +220,7 @@ export function toolRead(request: RuntimeApprovalRequest, ctx: CredentialContext
     return null;
   }
   if (input.output_mode !== 'content') return null;
-  const dirs = paths.filter((p) => statSync(p, { throwIfNoEntry: false })?.isDirectory());
+  const dirs = paths.filter((p) => statOf(p)?.isDirectory());
   if (dirs.length === 0) return null;
   const filters = typeof input.glob === 'string' ? filtersOf(` -g "${input.glob}"`) : { include: [], exclude: [] };
   return swept(dirs, filters, 'rg', ctx, lazy(() => sensitiveFiles(ctx.root, ctx.sensitive)));
