@@ -67,7 +67,9 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
   let sweep: CredentialRead | null = null;
   const all = lazy(() => sensitiveFiles(ctx.root, ctx.sensitive));
 
-  for (const [i, text] of texts.entries()) {
+  for (const [i, written] of texts.entries()) {
+    // 当前目录的变量写法（cat "$PWD/.env"）和直接写路径一样
+    const text = written.replace(/\$\{PWD\}|\$PWD(?!\w)|\$\(pwd\)/g, () => dir);
     const cd = text.match(/^(?:cd|pushd|chdir|sl|Set-Location)\s+(?:\/d\s+)?("[^"]*"|'[^']*'|\S+)$/i);
     if (cd) {
       const to = unquote(cd[1]!);

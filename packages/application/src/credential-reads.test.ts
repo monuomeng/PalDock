@@ -20,7 +20,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 describe('命令会不会把凭据读进来', () => {
   it('点名、通配、换写法、带目录、管道、内联脚本：都算读', () => {
     const list = [
-      'cat .env', 'head -5 .env', 'cat ./conf/.env.local', 'cat conf/server.key', 'cat .e*', 'cat .en[v]', 'cat .{env,x}', 'cat conf/.env*', 'cat < .env', 'cat .env | grep A', 'grep A .env', 'grep -e A .env',
+      'cat .env', 'cat "$PWD/.env"', 'cat ${PWD}/.env', 'cat $(pwd)/.env', 'cd conf && cat "$PWD"/.env.local', 'head -5 .env', 'cat ./conf/.env.local', 'cat conf/server.key', 'cat .e*', 'cat .en[v]', 'cat .{env,x}', 'cat conf/.env*', 'cat < .env', 'cat .env | grep A', 'grep A .env', 'grep -e A .env',
       'cd conf && cat .env.local', 'cat ".env"', "cat '.e'nv", 'F=.env; cat $F', 'source .env && env', '. ./.env', 'export $(cat .env | xargs)', 'echo $(cat .env)', 'echo `cat .env`', 'ls .env | xargs cat',
       `node -e "console.log(require('fs').readFileSync('.env','utf8'))"`, `python3 -c "print(open('.env').read())"`, 'node --env-file=.env -p process.env.A', 'cp .env /tmp/x', 'cp .env copy.txt && cat copy.txt',
       'git diff --no-index /dev/null .env', 'git show HEAD:.env', 'base64 .env', 'awk 1 .env', "sed -n '1,5p' .env", 'npm test; cat .env', 'cat README.md\ncat .env', 'docker compose --env-file .env config',
