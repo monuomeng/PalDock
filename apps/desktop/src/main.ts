@@ -15,6 +15,7 @@ import { diagnosticEntries, readLogs, type DiagnosticEntry } from './diagnostic-
 import { LIFECYCLE_MODES, loadDesktopSettings, loginItemFor, loginItemRepair, onWindowClose, PAGE_RELOADS, pageCrashDialog, quitDialog, QUIT_FOR_INSTALL_ARG, saveDesktopSettings, startsHidden, type DesktopSettings, type LifecycleMode } from './lifecycle.js';
 import { interruptLink, notificationOf, shouldNotify, shouldReportShown, type InterruptEvent } from './notifications.js';
 import { startPowerDiagnostics } from './power-diagnostics.js';
+import { QuitGate } from './quit-gate.js';
 import { watchPresence, type Presence } from './presence.js';
 import { afterAttempt, BACKUP_PICKED, chooseDialog, hasDatabase, isBackupFolder, recoveryView, rejectExistingRoot, repairStamp, startOverDialog, startOverStamp, unseenDataDialog, usedFolderDialog, type Attempt, type RecoveryAction, type RecoveryView, type Stop, type StopReason } from './recovery.js';
 import { ServiceHost, type FirstStart, type HostStatus } from './service-host.js';
@@ -924,52 +925,45 @@ async function boot(): Promise<void> {
     presence = next;
     host?.setPresence({ ...next, busy });
   });
-  // 系统关机、注销（macOS、Linux 走 powerMonitor；Windows 走窗口的 session-end，见 createWindow）：只记退出原因
-  powerMonitor.on('shutdown', () => void (quitReason ??= 'system-shutdown'));
-
   // 退出（托盘菜单、随界面退出模式下关窗口、系统关机）：先让服务收尾再退出
   // 收尾期间再来的退出请求（比如关窗口后 window-all-closed 又调一次 app.quit）也要挡住，收尾完才真正退出：
   // 否则主进程先退了，服务还在收尾，锁和套接字没删（2026-12-02 冒烟偶发）
-  let asking = false;
-  let stopping = false;
   let stopped = false;
-  /** 有长任务在跑（AU-14）、有助手在干活：先问「等它做完 / 现在停掉」。返回 false：选了等，不退出，留在托盘。 */
-  const mayQuit = async (): Promise<boolean> => {
+  /** 有长任务在跑（AU-14）、有助手在干活：先问「等它做完 / 现在停掉」。返回 false：选了等。 */
+  const mayQuit = async (signal: AbortSignal): Promise<boolean> => {
     // 服务没连上、一时答不上来的不等：照只知道的长任务数问
     const working = connected ? await Promise.race([client.request('service.working', {}).catch(() => []), new Promise<string[]>((resolve) => setTimeout(() => resolve([]), WORKING_WAIT_MS))]) : [];
     const ask = quitDialog(runningJobs, quitReason === INSTALLER_QUIT, working);
-    if (!ask) return true;
+    if (!ask || signal.aborted) return true;
     surfaced('quit-dialog');
     // 不用会卡住主进程的那种：开着这个框的时候关机、注销，照样来得及把库关好
-    if ((await dialog.showMessageBox(ask)).response !== 0) return true;
-    quitting = false;
-    quitReason = null;
-    // 随界面退出模式下窗口已经关了：重新打开，不留一个看不见的进程
-    if (!window || window.isDestroyed()) createWindow();
-    return false;
+    return (await dialog.showMessageBox({ ...ask, signal })).response !== 0;
   };
+  const gate = new QuitGate({
+    // 测试时不弹框，照常停；系统在关机、注销的不问，问了会卡住关机
+    skipAsk: () => tests.hidden || quitReason === 'system-shutdown',
+    ask: mayQuit,
+    stay: () => {
+      quitting = false;
+      quitReason = null;
+      // 随界面退出模式下窗口已经关了：重新打开，不留一个看不见的进程
+      if (!window || window.isDestroyed()) createWindow();
+    },
+    stop: () => shutDown(),
+    log: desktopLog,
+  });
   app.on('before-quit', (event) => {
     quitting = true;
     if (stopped) return;
     event.preventDefault();
-    if (stopping || asking) return;
-    // 测试时不弹框，照常停；系统在关机、注销的不问，问了会卡住关机
-    if (tests.hidden || quitReason === 'system-shutdown') return shutDown();
-    asking = true;
-    void mayQuit()
-      .catch((error: unknown) => {
-        // 问不成的照退：他要退，不能退不掉
-        desktopLog(`quit dialog failed: ${(error as Error).message}`);
-        return true;
-      })
-      .then((go) => {
-        asking = false;
-        if (go) shutDown();
-      });
+    gate.request();
+  });
+  // 系统关机、注销（macOS、Linux 走 powerMonitor；Windows 走窗口的 session-end，见 createWindow）：记退出原因；正开着退出那个框的，不等他答
+  powerMonitor.on('shutdown', () => {
+    quitReason ??= 'system-shutdown';
+    gate.systemShutdown();
   });
   const shutDown = (): void => {
-    if (stopping) return;
-    stopping = true;
     sessionWatcher?.destroy();
     const startedAt = Date.now();
     desktopLog(`quit: ${quitReason ?? 'other'}, stopping local service`);
