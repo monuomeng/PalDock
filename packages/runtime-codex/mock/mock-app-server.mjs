@@ -445,7 +445,7 @@ const handlers = {
         kind: 'command',
         startedAtMs: Date.now(),
         environmentId: null,
-        command: 'echo early',
+        command: 'touch ../early.txt',
         cwd: thread.cwd,
       });
       void response.then(({ result }) => {

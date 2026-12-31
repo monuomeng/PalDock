@@ -388,7 +388,9 @@ describe('决定 85 重发：监督线程的两批对抗清单', () => {
         expect([row.routed_to, row.grant_op, row.fingerprint, row.risk_level], c).toEqual([null, null, null, 'high']);
       }
       const before = (baseline as Record<string, Record<string, string>>)[mode]!;
-      for (const c of [...same, ...same2, ...same3]) expect(await h.handling(run, command(c, cwd)), c).toBe(before[c]);
+      // 读凭据文件现在按敏感路径问，不再按写项目外问（2026-12-31）；都是只能你批
+      const now: Record<string, string> = { 'cat ~/.ssh/config': '问你:null' };
+      for (const c of [...same, ...same2, ...same3]) expect(await h.handling(run, command(c, cwd)), c).toBe(now[c] ?? before[c]);
     }, 120_000);
   }
 });

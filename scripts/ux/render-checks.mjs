@@ -2610,9 +2610,9 @@ for (const width of [1280, 1024]) {
   const grantCall = saved.calls.find(([n]) => n === 'project.setGrant')?.[1];
   const levelCall = saved.calls.find(([n]) => n === 'workspace.setRemoteApprovalLevel')?.[1];
   check(
-    `设置首页 ${width}：已保存，只走现有的两个命令；底部写正在跑的那一步按开始时的做完、外面的等级马上按新的`,
+    `设置首页 ${width}：已保存，只走现有的两个命令；底部写收紧的马上生效、放宽的从之后开始的步骤算起、外面的等级马上按新的`,
     grantCall?.approver === 'me' && grantCall?.network === 'off' && grantCall?.access === undefined && levelCall?.level === 'L0' && saved.calls.length === 2 &&
-      saved.line.includes('正在跑的那一步按它开始时的设置做完，之后开始的步骤按新的走') && saved.line.includes('已经发出去的审批也在点的时候按新的判断'),
+      saved.line.includes('收紧的马上生效，正在跑的那一步下一次请求就按新的判；放宽的从之后开始的步骤算起') && saved.line.includes('已经发出去的审批也在点的时候按新的判断'),
     JSON.stringify(saved),
   );
   // d 要确认的一项：选「完全访问」先弹确认框；「不改」就还是原来的，确认了才选上（还要保存）

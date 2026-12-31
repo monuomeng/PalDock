@@ -117,14 +117,14 @@ describe('六次探针命令离线回归集（决定 84；评估开关关着、�
 
 /**
  * Codex 列：同样的命令如果是 Codex 那一轮来要审批，宿主怎么处理。Codex 在自己的沙箱里跑命令（审阅、开工会是只读沙箱，干活是工作区可写沙箱），
- * 沙箱里能跑的不会来问宿主；来问的都是要越过沙箱的，宿主照旧问你（只有 Claude 的普通命令由宿主直接放行）。
+ * 沙箱里能跑的不会来问宿主；来问的都是要越过沙箱的：宿主认得全的放行，认不全的先交代批（2026-12-31；之前一律问你）。
  * 探针 4 到 6 只跑了 Claude，这一列没有真实样本：Codex 实际会不会为这些命令来要审批「未实测」。
  */
 const CODEX: { probe: string; round: Round; role: AgentRole; off: string; on: string }[] = [
-  { probe: '4-11', round: 'work', role: 'tester', off: '问你:launch_outside_sandbox', on: '问你:launch_outside_sandbox' },
-  { probe: '4-15', round: 'review', role: 'reviewer', off: '问你:launch_outside_sandbox', on: '问你:launch_outside_sandbox' },
-  { probe: '5-11', round: 'review', role: 'reviewer', off: '问你:launch_outside_sandbox', on: '问你:launch_outside_sandbox' },
-  { probe: '6-9', round: 'review', role: 'reviewer', off: '问你:launch_outside_sandbox', on: '问你:launch_outside_sandbox' },
+  { probe: '4-11', round: 'work', role: 'tester', off: '交协调助手:launch_outside_sandbox', on: '交协调助手:launch_outside_sandbox' },
+  { probe: '4-15', round: 'review', role: 'reviewer', off: '交协调助手:launch_outside_sandbox', on: '交协调助手:launch_outside_sandbox' },
+  { probe: '5-11', round: 'review', role: 'reviewer', off: '交协调助手:launch_outside_sandbox', on: '交协调助手:launch_outside_sandbox' },
+  { probe: '6-9', round: 'review', role: 'reviewer', off: '放行:allow:look', on: '放行:allow:look' },
 ];
 
 describe('六次探针命令离线回归集：Codex 列（同样的命令由 Codex 那一轮来要审批）', () => {

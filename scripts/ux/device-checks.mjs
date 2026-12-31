@@ -378,7 +378,7 @@ const RUN_ENDED = ['succeeded', 'failed', 'cancelled', 'interrupted'];
 async function readonlyRule(dir, deadline) {
   const repo = join(dir, 'repo');
   mkdirSync(repo);
-  makeRepo(repo, { 'README.md': '# demo\n', 'notes.txt': '编的笔记\n', 'package.json': '{ "name": "demo", "private": true, "scripts": { "test": "node -e \\"console.log(1)\\"" } }\n' });
+  makeRepo(repo, { 'README.md': '# demo\n', 'notes.txt': '编的笔记\n', 'package.json': '{ "name": "demo", "private": true, "scripts": { "test": "node --test" } }\n' });
   const app = await openApp(dir, { eval: false });
   const from = new Date(Date.now() - 1000).toISOString();
   const o = {};

@@ -41,9 +41,9 @@ const DAILY = [
 ];
 const NEVER = (d: string) => [
   'npm test > ../f', 'npm test 2>&1 | tee out.txt', 'npm test | sh', 'npm test; rm -rf docs', 'PATH=/tmp/x npm test', 'NODE_OPTIONS=--require=/tmp/x.js npm test | tail -5',
-  `cd ${d} && cat secrets/.env`, `cd ${d} && cat secrets/.en*`, `cd ${d} && cat secrets/*`, `cd ${d}/.. && cat *`, `cd ${d} && cat /etc/host*`, `cd ${d}; npm test | tail -5; cat ../x`,
-  `cd /etc && cat hosts`, `cd ${d} && cat README.md > copy.md`, 'npm test; cat $HOME/.ssh/id_rsa', `cd ${d} && ls | xargs cat`,
-  'grep -rn x /etc', 'grep -rn x ..', 'rg x ../other', 'find / -name x', 'find . -name x -delete', 'find . -exec cat {} +', 'rg --pre ./x.sh a', 'cat ../x', 'grep x packages > out',
+  `cd ${d} && cat secrets/.env`, `cd ${d} && cat secrets/.en*`, `cd ${d} && cat secrets/*`, `cd ${d}/.. && cat *`, `cd ${d}; npm test | tail -5; cat ../x`,
+  `cd ${d} && cat README.md > copy.md`, 'npm test; cat $HOME/.ssh/id_rsa', `cd ${d} && ls | xargs cat`,
+  'grep -rn x /etc', 'grep -rn x ..', 'find . -name x -delete', 'find . -exec cat {} +', 'rg --pre ./x.sh a', 'cat ../x', 'grep x packages > out',
 ];
 
 describe('组合命令按段判', () => {
@@ -56,6 +56,8 @@ describe('组合命令按段判', () => {
       for (const c of UNSURE) expect(await h.handling(run, command(c, undefined as never)), c).toBe('交协调助手:run_commands');
       // 执行器说清了目录就不用交
       if (who === '审阅') for (const c of UNSURE) expect(await h.handling(run, command(c, join(cwd, 'sub'))), c).toMatch(/^放行/);
+      // 项目外不敏感的文件：通配符展开的、先 cd 过去的，和写全路径一样交代批
+      for (const c of [`cd ${cwd} && cat /etc/host*`, 'cd /etc && cat hosts', 'rg x ../other', 'find / -name x']) expect(await h.handling(run, command(c, cwd)), c).toBe('交协调助手:read_outside');
       // 更新快照会写文件：不直接放行，代批
       expect(await h.handling(run, command('npm test -- -u | tail -3', cwd))).toBe('交协调助手:run_commands');
       for (const c of NEVER(cwd)) expect(await h.handling(run, command(c, cwd)), c).toMatch(/^(?:问你|拒绝)/);
