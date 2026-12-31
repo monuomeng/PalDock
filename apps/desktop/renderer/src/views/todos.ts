@@ -147,7 +147,8 @@ function card(t: TodoBoardItem, ctx: Ctx): HTMLElement {
     // 依据里已经写了「已过截止」的，这里不再写一遍
     t.dueText ? h('li', { class: t.overdue ? 'todo-overdue' : '' }, t.overdue && !t.reasons.some((r) => r.startsWith('已过截止')) ? `已过截止：${t.dueText}` : `截止 ${t.dueText}`) : null,
     t.repeatText ? h('li', {}, `${t.repeatText} 提醒`) : null,
-    t.remindText ? h('li', {}, `下次提醒 ${t.remindText}`) : null,
+    t.remindText ? h('li', {}, `下次提醒 ${t.remindText}${t.ringing ? '，免打扰里也响' : ''}`) : null,
+    t.heldText ? h('li', { 'data-e2e': 'todo-held' }, t.heldText) : null,
     t.waitingOn ? h('li', {}, `等 ${t.waitingOn}`) : null,
     t.nextStep ? h('li', {}, `下一步：${t.nextStep}`) : null,
     t.closedText ? h('li', {}, t.closedText) : null,
@@ -192,6 +193,7 @@ function actions(t: TodoBoardItem, ctx: Ctx): HTMLElement {
     { class: 'todo-more', open: expanded.has(t.id) },
     h('summary', {}, '更多'),
     postponeForm(t, ctx),
+    t.heldText ? h('div', { class: 'todo-more-row' }, actButton(t, ctx, 'ring', '到点照响')) : t.ringing ? h('div', { class: 'todo-more-row' }, actButton(t, ctx, 'no_ring', '免打扰里先不响')) : null,
     // 周期提醒没有「取消这条」，不用再提醒就「停掉」（= 取消，以后不再响）
     h('div', { class: 'todo-more-row' }, actButton(t, ctx, 'pause', '暂缓'), t.pinned ? actButton(t, ctx, 'unpin', '取消置顶') : actButton(t, ctx, 'pin', '置顶'), actButton(t, ctx, 'cancel', t.repeatText ? '停掉' : '取消这条', {}, 'danger')),
     delegateForm(t, ctx),

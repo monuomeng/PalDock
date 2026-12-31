@@ -192,7 +192,7 @@ describe('待办页上的操作（你本人点的）', () => {
     expect(() => todos.act({ todoId: t.id, expectedVersion: t.version, action: 'snooze', at: '2026-12-17 14:00' })).toThrow('提醒时间 2026-12-17 14:00 已经过了');
     expect(todos.act({ todoId: t.id, expectedVersion: t.version, action: 'snooze', at: '2026-12-17 20:00' }).receipt).toBe('好，「写周报」12 月 17 日（周四）20:00 再提醒你，截止还是 12 月 19 日（周六）18:00。');
     expect(() => todos.act({ todoId: t.id, expectedVersion: t.version, action: 'postpone', to: '2026-12-16' })).toThrow('12 月 16 日（周三）已经过了');
-    expect(todos.act({ todoId: t.id, expectedVersion: t.version, action: 'postpone', to: '2026-12-18' }).receipt).toBe('好，「写周报」从 12 月 17 日（周四）推到 12 月 18 日（周五），截止还是 12 月 19 日（周六）18:00。');
+    expect(todos.act({ todoId: t.id, expectedVersion: t.version, action: 'postpone', to: '2026-12-18' }).receipt).toBe('好，「写周报」从 12 月 17 日（周四）推到 12 月 18 日（周五），截止还是 12 月 19 日（周六）18:00。提醒跟着改到 12 月 18 日（周五）20:00。');
     expect(() => todos.act({ todoId: t.id, expectedVersion: t.version, action: 'pin' })).toThrow('这条待办刚被改过');
     expect(todos.act({ todoId: t.id, expectedVersion: fresh(t.id).version, action: 'pin' }).receipt).toBe('好，「写周报」置顶了。它延期到 12 月 18 日（周五），到那天排最前。');
     // 推到明天的延期不进今天（今天这一份的规则不因置顶变）
@@ -201,7 +201,7 @@ describe('待办页上的操作（你本人点的）', () => {
     expect(todos.act({ todoId: milk.id, expectedVersion: milk.version, action: 'pin' }).receipt).toBe('好，「买牛奶」置顶了，排到今天最前。');
     todos.act({ todoId: milk.id, expectedVersion: fresh(milk.id).version, action: 'unpin' });
     expect(todos.act({ todoId: t.id, expectedVersion: fresh(t.id).version, action: 'unpin' }).receipt).toBe('好，「写周报」不再置顶。');
-    expect(todos.act({ todoId: t.id, expectedVersion: fresh(t.id).version, action: 'pause' }).receipt).toBe('好，「写周报」先暂缓，截止还是 12 月 19 日（周六）18:00。提醒还在：12 月 17 日（周四）20:00。');
+    expect(todos.act({ todoId: t.id, expectedVersion: fresh(t.id).version, action: 'pause' }).receipt).toBe('好，「写周报」先暂缓，截止还是 12 月 19 日（周六）18:00。提醒还在：12 月 18 日（周五）20:00。');
     expect(fresh(t.id)).toMatchObject({ status: 'postponed', plannedOn: null, postponedFrom: '2026-12-18', pinnedRank: null });
   });
 });

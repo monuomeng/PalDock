@@ -1,4 +1,4 @@
-import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoAction, TodoBoard, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
+import type { Card, PersistentEvent, PersonalToolArgs, StorePort, TodoAction, TodoBoard, TodoBoardItem, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError, OPEN_TODO_STATUSES } from '@paldock/contracts';
 import {
   advancePassed,
@@ -24,9 +24,12 @@ import {
   withLate,
   LATE_MS,
   momentText,
+  movedReminder,
+  reminderHeldAt,
   type Capture,
   type Ordered,
   type Recurrence,
+  type ReminderHold,
   type TodoCommand,
   attentionWaits,
   projectWaits,
@@ -57,6 +60,15 @@ export interface TodoDeps {
 
 type Handled = { handled: false } | { handled: true; note: string };
 const NOT_HANDLED: Handled = { handled: false };
+/** 「这条到点照响」的记号（投递记录里一行，键 = 这个 + 提醒编号）：问过他还没答的没有 acknowledgedAt，答了照响的有。 */
+export const RING_KEY = 'todo-ring:';
+/** 回「照响」：前面可以带是哪一条（「关煤气照响」）。 */
+const RING = /^(?:(?:要|好|对|行|那就?)[，,\s]*)?(.*?)(?:那条|那个|这条)?(?:要|就)?(?:到点)?照(?:常|样)?响(?:吧|一下)?[。！!]?$/;
+/** 刚问完「要不要照响」时的短答。 */
+const RING_YES = /^(?:要|要的|好|好的|行|可以|响)[。！!]?$/;
+const RING_NO = /^(?:不用了|先不响|(?:不|不要|不用|别)(?:到点)?(?:照?响)?)[。！!]?$/;
+/** 问过多久以内回「照响」还算数。 */
+const RING_ASK_MS = 24 * 3_600_000;
 const PASSED: Handled = { handled: true, note: '宿主没照做：说的时间已经过了' };
 
 /** 要记的这件事，说的时刻已经过去了：返回那个时刻的说法。 */
@@ -128,6 +140,13 @@ export class TodoService {
     const deskOnly = by === 'desktop' && this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group';
     const now = this.now();
     const say = (text: string) => this.reply(sessionId, withLate(text, said, now), deskOnly);
+    if (!group) {
+      const ring = this.answerRing(sessionId, text, now);
+      if (ring) {
+        say(ring);
+        return { handled: true, note: '宿主记下了这条提醒在免打扰里响不响' };
+      }
+    }
     // 过后才收到的话：「今天」「10 分钟后」按他发的时候算；算出来已经过去的不建，说清楚
     const asOf = said ?? now;
     const passed = (at: string) => this.reply(sessionId, passedText(text, asOf, at, now), deskOnly);
@@ -135,7 +154,7 @@ export class TodoService {
       const command = parseTodoCommand(text, asOf);
       if (command === 'ambiguous') return NOT_HANDLED;
       // 改已有待办的说法要对得上至少一条（或是「今天先做什么」）；对不上的照新待办认（「提醒我明天把报告做完」）
-      const handled = command ? this.command(say, passed, here.id === personal.id ? null : here, text, command, now, asOf) : NOT_HANDLED;
+      const handled = command ? this.command(say, passed, sessionId, here.id === personal.id ? null : here, text, command, now, asOf) : NOT_HANDLED;
       if (handled.handled) return handled;
     }
     const capture = captureTodo(text, asOf, { group });
@@ -156,7 +175,8 @@ export class TodoService {
       : capture.kind === 'remind'
         ? groupPersonalReceipt(capture, now)
         : '记下了，记在你的个人待办里。不对就直接说。';
-    say(receipt);
+    // 群里答不了「照响」，请他到待办页改
+    say(receipt + this.heldNote(todo, now, group ? 'page' : 'reply', group ? null : sessionId));
     this.store.audit.append('host', 'todo.add', todo.id, 'ok');
     return { handled: true, note: '宿主记下了待办' };
   }
@@ -191,7 +211,7 @@ export class TodoService {
    * 对已有待办的固定说法。project：项目对话里只对这个项目的；个人空间里对全部（null）。
    * 说的词对不上返回没处理（调用方再看是不是一条新的）；对上多条宿主列出来，不改。
    */
-  private command(say: (text: string) => void, passed: (at: string) => void, project: WorkspaceRecord | null, text: string, command: TodoCommand, now: Date, asOf: Date): Handled {
+  private command(say: (text: string) => void, passed: (at: string) => void, sessionId: string, project: WorkspaceRecord | null, text: string, command: TodoCommand, now: Date, asOf: Date): Handled {
     const open = project === null ? this.store.todos.allOpen() : this.store.todos.openOf(project.id);
     if (command.op === 'today') {
       // 项目里今天这一份是空的：「今天先做什么」多半是问项目的活，交项目的协调助手
@@ -232,7 +252,7 @@ export class TodoService {
       this.store.audit.append('host', 'todo.done_occurrence', todo.id, 'ok');
       return { handled: true, note: '宿主按周期提醒的这一次处理了，没标完成' };
     }
-    say(this.apply(todo, command, now));
+    say(this.apply(todo, command, now) + (command.op === 'done' || (command.op === 'postpone' && command.to === null) ? '' : this.heldNote(todo, now, 'reply', sessionId)));
     this.store.audit.append('host', `todo.${command.op}`, todo.id, 'ok');
     return { handled: true, note: '宿主改了待办' };
   }
@@ -265,9 +285,118 @@ export class TodoService {
         }
         this.update(todo, { status: 'postponed', plannedOn: command.to, postponedFrom: todo.plannedOn ?? todo.postponedFrom });
         const from = todo.plannedOn ? `从 ${dayText(todo.plannedOn, now)}` : '';
-        return `好，「${todo.title}」${from}推到 ${dayText(command.to, now)}${due}。`;
+        return `好，「${todo.title}」${from}推到 ${dayText(command.to, now)}${due}。${this.moveReminder(todo, command.to, now)}`;
       }
     }
+  }
+
+  /**
+   * 改期带着一次性的提醒走（todo 是改之前的）：旧日子不响，新日子按原来的钟点响；提前提醒的照样提前那么多天。
+   * 已经响过一次的也跟到新日子（响完再说改到后天，指的就是到后天再提醒）。周期的不动。返回回执里说提醒的那一句，没有提醒为空。
+   */
+  private moveReminder(todo: TodoRecord, to: string, now: Date): string {
+    const triggers = this.store.todos.triggersOf(todo.id);
+    const once = triggers.filter((t) => t.kind === 'once');
+    const pending = once.find((t) => t.nextFireAt !== null);
+    const trigger = pending ?? once[0];
+    const rule = this.liveRecurring(todo.id)?.rule;
+    const same = rule ? `${recurrenceText(rule)} 的周期提醒照旧。` : '';
+    if (!trigger?.fireAt) return same;
+    // 响过又稍后提醒的，钟点按当初设的；还没响就改过时刻的，按改过的
+    const base = new Date(pending && pending.lastFiredAt === null ? pending.nextFireAt! : trigger.fireAt);
+    const next = movedReminder(base, pending && pending.lastFiredAt === null ? todo.plannedOn : null, to, now);
+    if (next <= now) {
+      if (!pending) return same;
+      this.deps.publish(this.store.todos.reschedule(pending.id, null).events);
+      return `原来的提醒 ${momentText(next, now)} 已经过了，不再响；还要提醒就说个时间。${same}`;
+    }
+    this.deps.publish(this.store.todos.remindAgain(todo.id, next.toISOString()).events);
+    return `提醒跟着改到 ${whenText(next, now)}。${same}`;
+  }
+
+  // ---- 到点时在免打扰里 ----
+
+  /** 下次要响的那条提醒，到点时会被压到什么时候；不会压住、他说过照响、群提醒（照样发到群里）为 null。 */
+  private heldNext(todo: TodoRecord, now: Date): { trigger: TodoTriggerRecord; at: Date; hold: ReminderHold } | null {
+    const trigger = this.nextTrigger(todo.id);
+    if (!trigger || todo.notify === 'group' || this.rings(trigger.id)) return null;
+    // 已经到点、正要投的按此刻算
+    const at = new Date(Math.max(Date.parse(trigger.nextFireAt!), now.getTime()));
+    const hold = reminderHeldAt(at, this.store.focus.current(), this.store.preferences.active(), todo.workspaceId);
+    return hold && { trigger, at, hold };
+  }
+
+  /** 他说过这条到点照响。 */
+  private rings(triggerId: string): boolean {
+    const mark = this.store.focus.delivery(`${RING_KEY}${triggerId}`);
+    return mark !== undefined && mark.acknowledgedAt !== null && mark.resolvedAt === null;
+  }
+
+  private heldText(hold: ReminderHold, now: Date): string {
+    const until = hold.until === null ? '等它结束' : `压到 ${whenText(hold.until, now)} `;
+    return `到点时在免打扰里${hold.by ? `（你说的「${hold.by}」）` : ''}，先不响，${until}再告诉你`;
+  }
+
+  /**
+   * 设好、改好提醒以后的一句：到点时会被免打扰压住就说压到几点，问要不要照响；标了重要的也一样。
+   * how：reply 在对话里答（记下在哪个对话问的），page 到待办页改。
+   */
+  private heldNote(todo: TodoRecord, now: Date, how: 'reply' | 'page', sessionId: string | null): string {
+    const next = this.heldNext(todo, now);
+    if (!next) return '';
+    if (how === 'reply' && sessionId) this.store.focus.track({ matterKey: `${RING_KEY}${next.trigger.id}`, class: 'result', workspaceId: todo.workspaceId, taskId: null, sessionId, title: '到点照响' });
+    const ask = how === 'reply' ? '要到点照响吗？要就回「照响」。' : '要到点照响，在待办页这一条的「更多」里点「到点照响」。';
+    return `\n${this.heldText(next.hold, now)}。${ask}`;
+  }
+
+  private heldOnBoard(todo: TodoRecord, now: Date): Pick<TodoBoardItem, 'heldText' | 'ringing'> {
+    const trigger = this.nextTrigger(todo.id);
+    if (trigger && this.rings(trigger.id)) return { ringing: true };
+    const next = this.heldNext(todo, now);
+    return next ? { heldText: this.heldText(next.hold, now) } : {};
+  }
+
+  /** 这条提醒到点照响（ring）或改回免打扰里先压住；免打扰的规则不动。 */
+  private setRing(todo: TodoRecord, trigger: TodoTriggerRecord, ring: boolean, now: Date): string {
+    const key = `${RING_KEY}${trigger.id}`;
+    const { focus } = this.store;
+    if (ring) focus.track({ matterKey: key, class: 'result', workspaceId: todo.workspaceId, taskId: null, sessionId: null, title: '到点照响' }), focus.acknowledge(key);
+    else focus.resolve(key);
+    const at = whenText(new Date(trigger.nextFireAt!), now);
+    const every = trigger.kind === 'recurring' ? '，以后每次都这样' : '';
+    if (ring) return `好，「${todo.title}」${at} 照响，免打扰里也响${every}。免打扰本身没改。`;
+    const next = this.heldNext(todo, now);
+    return `好，「${todo.title}」${next ? this.heldText(next.hold, now) : `${at} 提醒；那时要是在免打扰里就先压住`}。`;
+  }
+
+  /** 「照响」「关煤气照响」，和刚问完时的「要」「不用」；没问过、对不上哪一条的返回 null，照常往下走。 */
+  private answerRing(sessionId: string, text: string, now: Date): string | null {
+    const said = text.trim();
+    const named = RING.exec(said);
+    const no = RING_NO.test(said);
+    if (!named && !no && !RING_YES.test(said)) return null;
+    const personal = this.store.coordinator.getMainSession(sessionId)?.workspaceId === personalSpaceOf(this.store)?.id;
+    const title = no ? undefined : named?.[1]?.trim();
+    let todo: TodoRecord | undefined;
+    if (title) todo = personal ? matchOne(this.store.todos.allOpen(), title) : undefined;
+    else {
+      const since = new Date(now.getTime() - RING_ASK_MS).toISOString();
+      const asked = this.store.focus
+        .touchedSince(since)
+        .filter((d) => d.matterKey.startsWith(RING_KEY) && d.sessionId === sessionId && !d.resolvedAt && !d.acknowledgedAt)
+        // 最近问的那一条（同一时刻的，后记的在前）
+        .reverse()
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map((d) => d.matterKey.slice(RING_KEY.length));
+      todo = this.store.todos.allOpen().find((t) => this.nextTrigger(t.id)?.id === asked[0]);
+      // 短答只认刚问完的那一句：上一句不是在问照响，这句「要」「不用」就是在答别的
+      const before = this.store.coordinator.recentMessages(sessionId, 10).filter((m) => m.role !== 'user').at(-1);
+      if (!named && !before?.body.includes('照响')) return null;
+    }
+    const trigger = todo && this.nextTrigger(todo.id);
+    if (!todo || !trigger) return null;
+    this.store.audit.append('host', no ? 'todo.no_ring' : 'todo.ring', todo.id, 'ok');
+    return this.setRing(todo, trigger, !no, now);
   }
 
   /** 「今天先做 X」：对上恰好一条待办或进行中的，排到今天的次序第一（原来手动排过的顺延），截止和重要不动。 */
@@ -371,12 +500,15 @@ export class TodoService {
 
   /** 下次提醒的时刻（还会响的那条，最早的）。 */
   private nextRemind(todoId: string): Date | null {
-    const times = this.store.todos
+    const next = this.nextTrigger(todoId);
+    return next ? new Date(next.nextFireAt!) : null;
+  }
+
+  private nextTrigger(todoId: string): TodoTriggerRecord | undefined {
+    return this.store.todos
       .triggersOf(todoId)
-      .map((t) => t.nextFireAt)
-      .filter((at): at is string => at !== null)
-      .sort();
-    return times.length ? new Date(times[0]!) : null;
+      .filter((t) => t.nextFireAt !== null)
+      .sort((a, b) => a.nextFireAt!.localeCompare(b.nextFireAt!))[0];
   }
 
   /** 还会响的周期提醒。 */
@@ -470,7 +602,7 @@ export class TodoService {
     if (!todo || !OPEN_TODO_STATUSES.includes(todo.status)) return void this.deps.publish(this.store.todos.markFires([fire], 'delivered'));
     const key = `todo:${fire.triggerId}:${fire.fireAt}`;
     const body = reminderBody(todo, new Date(fire.fireAt), this.now());
-    delivery.remind({ key, workspaceId: todo.workspaceId, sessionId: null, title: '到点提醒', body }, false, todo.originConversationId);
+    delivery.remind({ key, workspaceId: todo.workspaceId, sessionId: null, title: '到点提醒', body }, false, todo.originConversationId, this.rings(fire.triggerId));
     this.deps.publish(this.store.todos.markFires([fire], 'delivered'));
     // 群提醒在标完之后发：发群出错也不会让这一次重投、群里收到两遍
     if (todo.notify === 'group' && todo.originConversationId) {
@@ -507,7 +639,7 @@ export class TodoService {
   // ---- 个人空间那一轮协调助手的工具 ----
 
   /** todo_add：记在个人空间，来源记成协调助手；结果带宿主写好的回执。 */
-  toolAdd(args: PersonalToolArgs<'todo_add'>): { id: string; version: number; receipt: string } {
+  toolAdd(args: PersonalToolArgs<'todo_add'>, sessionId: string | null = null): { id: string; version: number; receipt: string } {
     const personal = personalSpaceOf(this.store);
     if (!personal) throw new CodedError('unavailable', '个人空间还没建好');
     const now = this.now();
@@ -520,7 +652,7 @@ export class TodoService {
     const base = { title: args.title, plannedOn: args.plannedOn ?? null, dueAt, importance: (args.importance ?? 2) as 2 | 3 };
     const capture: Capture = at || rule ? { kind: 'remind', ...base, at, rule, notify: 'me' } : { kind: 'note', ...base };
     const todo = this.create(capture, personal.id, 'assistant', null, null, args.note ?? null);
-    return { id: todo.id, version: todo.version, receipt: captureReceipt(capture, placeOf(personal), now) };
+    return { id: todo.id, version: todo.version, receipt: captureReceipt(capture, placeOf(personal), now) + this.heldNote(todo, now, 'reply', sessionId) };
   }
 
   /**
@@ -559,13 +691,17 @@ export class TodoService {
     } else if (Object.keys(patch).length) record = this.update(todo, patch);
     else if (todo.version !== version) throw new CodedError('conflict', '这条待办刚被改过，请刷新');
     if (again) this.deps.publish(this.store.todos.remindAgain(id, again.toISOString()).events);
+    // 改了计划日、没另给提醒时间：提醒跟着走（和「推到后天」一样）
+    const moved = !again && !settling && record.plannedOn && record.plannedOn !== todo.plannedOn && (args.status === 'postponed' || todo.plannedOn !== null);
+    if (moved) this.moveReminder(todo, record.plannedOn!, now);
+    const held = again || moved ? this.heldNote(record, now, 'reply', sessionId) : '';
     if (todayOrder) this.deps.publish(this.store.todos.setDayPlan(localDate(now), todayOrder));
     if (settling) {
       this.store.audit.append('assistant', 'todo.confirmed_by_user_round', id, settling);
       // 了结只认你本人那一轮（群里的话不算）：对话接着群时这一轮是你在桌面上说的，回执同样只留桌面
       if (sessionId) this.reply(sessionId, SETTLE_DONE[settling](todo.title, reminder), this.store.channels.conversationOfMainSession(sessionId)?.kind === 'group');
     }
-    return { applied: true, id, version: record.version, receipt: this.stateText(record, now) };
+    return { applied: true, id, version: record.version, receipt: this.stateText(record, now) + held };
   }
 
   /** todo_list：没了结的待办（个人空间看全部，时刻是本机时间）和宿主排好的今天的次序（全的）。 */
@@ -636,7 +772,7 @@ export class TodoService {
   board(): TodoBoard {
     const now = this.now();
     const open = this.store.todos.allOpen();
-    const view = new BoardView(this.store, now, (id) => this.nextRemind(id), (id) => this.liveRecurring(id));
+    const view = new BoardView(this.store, now, (id) => this.nextRemind(id), (id) => this.liveRecurring(id), (t) => this.heldOnBoard(t, now));
     const ordered = this.todayOrder(open, now);
     const inToday = new Set(ordered.map((o) => o.id));
     const byId = new Map(open.map((t) => [t.id, t]));
@@ -665,7 +801,7 @@ export class TodoService {
   ofProject(workspaceId: string): TodoOfProject {
     const now = this.now();
     const open = this.store.todos.openOf(workspaceId);
-    const view = new BoardView(this.store, now, (id) => this.nextRemind(id), (id) => this.liveRecurring(id));
+    const view = new BoardView(this.store, now, (id) => this.nextRemind(id), (id) => this.liveRecurring(id), (t) => this.heldOnBoard(t, now));
     const ordered = this.todayOrder(open, now);
     const inToday = new Set(ordered.map((o) => o.id));
     const byId = new Map(open.map((t) => [t.id, t]));
@@ -703,7 +839,7 @@ export class TodoService {
     if (capture === null) return { added: false, receipt: '没认出来，没记。写成「提醒我 + 时间 + 事」或「记一下 + 事」。' };
     const todo = this.create(capture, personal.id, 'desk', null, null);
     this.store.audit.append('desktop', 'todo.add', todo.id, 'ok');
-    return { added: true, receipt: captureReceipt(capture, placeOf(personal), now, '') };
+    return { added: true, receipt: captureReceipt(capture, placeOf(personal), now, '') + this.heldNote(todo, now, 'page', null) };
   }
 
   /**
@@ -754,12 +890,18 @@ export class TodoService {
         if (todo.status !== 'waiting_confirm') throw new CodedError('bad_request', `「${todo.title}」不在等你确认`);
         return `好，「${todo.title}」${this.placeAfter(this.update(todo, { status: 'todo' }), now)}。要再交办，在「更多」里。`;
       case 'snooze':
-        return this.apply(todo, { op: 'snooze', query: todo.title, at: this.futureMinute(at!, now) }, now);
+        return this.apply(todo, { op: 'snooze', query: todo.title, at: this.futureMinute(at!, now) }, now) + this.heldNote(todo, now, 'page', null);
       case 'postpone':
         if (to! < localDate(now)) throw new CodedError('bad_request', `${dayText(to!, now)}已经过了`);
-        return this.apply(todo, { op: 'postpone', query: todo.title, to: to! }, now);
+        return this.apply(todo, { op: 'postpone', query: todo.title, to: to! }, now) + this.heldNote(todo, now, 'page', null);
       case 'pause':
         return this.apply(todo, { op: 'postpone', query: todo.title, to: null }, now);
+      case 'ring':
+      case 'no_ring': {
+        const trigger = this.nextTrigger(todo.id);
+        if (!trigger) throw new CodedError('bad_request', `「${todo.title}」没有还会响的提醒`);
+        return this.setRing(todo, trigger, action === 'ring', now);
+      }
       case 'pin': {
         const pinned = this.update(todo, { pinnedRank: todo.pinnedRank ?? this.nextPin() });
         // 按实际效果说：进了今天的排最前；延期到以后的、等别人的到回到今天时才排最前

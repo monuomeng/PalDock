@@ -353,6 +353,32 @@ export function activeHold(rules: readonly PreferenceRecord[], workspaceId: stri
   return rules.find((p) => p.status === 'active' && p.topic === 'notify.hold' && !expired(p, nowMs) && (p.scope === 'long' || (workspaceId !== null && p.workspaceId === workspaceId)));
 }
 
+/** 到点的待办提醒会被压到什么时候：by 是在管的那条的说法（手动开的免打扰为 null）；until 为 null = 没有期限（「先别催」没说到几时）。 */
+export interface ReminderHold {
+  by: string | null;
+  until: Date | null;
+}
+
+/**
+ * 到点时（at）待办提醒会不会被免打扰（手动的、通知时段、先别催）压住、压到什么时候（设提醒的回执用）；不会压住为 null。
+ * 和投递时同一套判断，只按此刻已有的规则算：一个管完了又有别的接着管就接着往后推。
+ */
+export function reminderHeldAt(at: Date, manual: FocusState | undefined, rules: readonly PreferenceRecord[], workspaceId: string | null): ReminderHold | null {
+  let until = at;
+  let by: string | null | undefined;
+  // 一圈最多推几次：防止规则首尾相接时死循环
+  for (let i = 0; i < 8; i += 1) {
+    const hold = activeHold(rules, workspaceId, until);
+    const focus = hold ? undefined : effectiveFocus(manual, rules, workspaceId, until);
+    if (!hold && !focus) break;
+    if (by === undefined) by = hold?.text ?? focus?.rule?.pref.text ?? null;
+    const end = hold ? holdSummaryAt(hold) : new Date(focus!.state.until);
+    if (end === null) return { by, until: null };
+    until = end;
+  }
+  return by === undefined ? null : { by, until };
+}
+
 /**
  * 「先别催」到期后那一条合成提醒什么时候发：到期时刻；落在 23:00–09:00 之间的顺延到 09:00（「今天」到 00:00 的发在当天 09:00）。
  * 没有有效期的为 null（不会到期）。

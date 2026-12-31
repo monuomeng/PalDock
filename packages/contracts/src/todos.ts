@@ -214,6 +214,10 @@ export interface TodoBoardItem {
   /** 截止已过（还没了结的）。 */
   overdue: boolean;
   remindText: string | null;
+  /** 下次提醒到点时在免打扰里：会压到什么时候（宿主写好的话）；不会压住的没有这个键。 */
+  heldText?: string;
+  /** 他说过这条到点照响（免打扰里也响）。 */
+  ringing?: true;
   /** 周期提醒：「每天 08:00」；有还会响的周期提醒时没有「完成」，只有「停掉」（在「更多」里）。 */
   repeatText: string | null;
   /** 周期提醒今天还有一次要响：主按钮是「这次做了」（和对话里「X 做完了」一样，跳过今天这次）。 */
@@ -276,6 +280,7 @@ export interface TodoBoard {
 /**
  * 待办页上的操作。周期提醒没有 done：done_once = 今天这次做了，cancel = 停掉。
  * not_yet = 等你确认的「还没好」，放回今天（关联的任务留着）。
+ * ring = 这条到点照响，免打扰里也响；no_ring = 改回免打扰里先压住。
  */
-export const TODO_ACTIONS = ['done', 'done_once', 'not_yet', 'reopen', 'snooze', 'postpone', 'pause', 'pin', 'unpin', 'cancel'] as const;
+export const TODO_ACTIONS = ['done', 'done_once', 'not_yet', 'reopen', 'snooze', 'postpone', 'pause', 'pin', 'unpin', 'ring', 'no_ring', 'cancel'] as const;
 export type TodoAction = (typeof TODO_ACTIONS)[number];

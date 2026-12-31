@@ -1,4 +1,5 @@
 import type { PersonalDataExport, PersistentEvent, StorePort } from '@paldock/contracts';
+import { RING_KEY } from './todo-service.js';
 import { personalSpaceOf } from './personal-space.js';
 
 /**
@@ -36,7 +37,7 @@ export function clearPersonalData(store: StorePort, publish: (events: Persistent
       const mine = new Set(rows.todos.filter((t) => t.workspaceId === personal.id).map((t) => t.id));
       const triggers = rows.triggers.filter((t) => mine.has(t.todoId));
       todos = store.todos.removeAllOf(personal.id);
-      forgotten = store.focus.forget(triggers.map((t) => `todo:${t.id}:`)) + store.focus.forget(['todo-missed:'], personal.id);
+      forgotten = store.focus.forget(triggers.flatMap((t) => [`todo:${t.id}:`, `${RING_KEY}${t.id}`])) + store.focus.forget(['todo-missed:'], personal.id);
       queued.push(...triggers.flatMap((t) => [`delivery:todo:${t.id}:`, `todo:${t.id}:`]));
     }
     const cards = store.outbox.forget(queued);

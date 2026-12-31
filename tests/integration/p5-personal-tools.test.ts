@@ -291,7 +291,7 @@ describe('个人空间的待办工具', () => {
     const at = later(24);
     const added = run.call('todo_add', { title: '交房租', remindAt: at }) as { id: string; receipt: string };
     expect(store.todos.triggersOf(added.id)[0]!.nextFireAt).toBe(parseLocalMinute(at)!.toISOString());
-    expect(added.receipt).toMatch(/^记下了：交房租，\d+ 月 \d+ 日（周.）\d{2}:\d{2} 提醒你（记在个人待办）。不对就直接说。$/);
+    expect(added.receipt).toMatch(/^记下了：交房租，(?:\d+ 年 )?\d+ 月 \d+ 日（周.）\d{2}:\d{2} 提醒你（记在个人待办）。不对就直接说。$/);
     expect((run.call('todo_list') as { todos: { nextRemind: string }[] }).todos[0]!.nextRemind).toBe(at);
     run.reply('好');
 

@@ -364,6 +364,22 @@ export function parseTailAdvance(text: string): { days: number; minutes: number;
 /** 提前 days 天的那天 09:00。 */
 export const advanceOf = (at: Date, days: number): Date => atLocal(at.getFullYear(), at.getMonth(), at.getDate() - days, DAY_DEFAULT.h, DAY_DEFAULT.m);
 
+/**
+ * 改期以后一次性提醒的时刻：钟点照旧，日子跟着走。提醒本来就早于计划日的（提前一天提醒）照样提前那么多天，
+ * 提前到已经过去的就放在新的那天；其余的都在新的那天。from 是原来的计划日，没有就只看新的那天。
+ */
+export function movedReminder(at: Date, from: LocalDate | null, to: LocalDate, now: Date): Date {
+  const noon = (day: LocalDate) => {
+    const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+    return Date.UTC(y, m - 1, d, 12);
+  };
+  const [y, m, d] = to.split('-').map(Number) as [number, number, number];
+  const on = (days: number) => atLocal(y, m - 1, d - days, at.getHours(), at.getMinutes());
+  const ahead = from === null ? 0 : Math.round((noon(from) - noon(localDate(at))) / 86_400_000);
+  const early = ahead > 0 ? on(ahead) : null;
+  return early && early > now ? early : on(0);
+}
+
 const [atH, atM] = [(r: Recurrence) => Number(r.at.slice(0, 2)), (r: Recurrence) => Number(r.at.slice(3, 5))];
 
 /** 周期规则在 after 之后（不含）的下一次；超出 activeTo 返回 null。activeFrom / activeTo 是本机日期。 */

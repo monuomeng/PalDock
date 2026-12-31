@@ -336,7 +336,7 @@ export class McpGateway {
     if (!todos) throw new CodedError('unavailable', '待办功能没启动');
     switch (tool) {
       case 'todo_add':
-        return todos.toolAdd(args as PersonalToolArgs<'todo_add'>);
+        return todos.toolAdd(args as PersonalToolArgs<'todo_add'>, this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null);
       case 'todo_list':
         return todos.toolList();
       case 'todo_update':

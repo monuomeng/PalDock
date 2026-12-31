@@ -26,6 +26,7 @@ export class BoardView {
     private readonly now: Date,
     private readonly nextRemind: (todoId: string) => Date | null,
     private readonly liveRecurring: (todoId: string) => TodoTriggerRecord | undefined,
+    private readonly held: (todo: TodoRecord) => Pick<TodoBoardItem, 'heldText' | 'ringing'>,
   ) {}
 
   /** 「记成待办」来的才带 origin（别的条目不多这个键）。 */
@@ -63,6 +64,7 @@ export class BoardView {
       reasons,
       task: t.linkedTaskId ? this.task(t.linkedTaskId) : null,
       closedText: t.doneAt && !open ? `${whenText(new Date(t.doneAt), this.now)} ${t.status === 'done' ? '完成' : '取消'}` : null,
+      ...(remind ? this.held(t) : {}),
       ...this.origin(t.id),
     };
   }

@@ -92,6 +92,8 @@ const clock = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour:
 const PRUNE_EVERY_MS = 3_600_000;
 /** 普通消息发出后等桌面回报多久（过了的回报不记）。 */
 const SHOWN_WAIT_MS = 10 * 60_000;
+/** 免打扰里照响的提醒，弹出来时写明的原因。 */
+const RING_WHY = '你说过这条到点照响';
 /** 简报的事项键前缀（桌面通知用 brief:<编号>）。 */
 export const BRIEF_KEY = 'brief:';
 /** 删掉或暂停的「先别催」留标题多久（放出来时写「「今天别催我」删掉了。」）。 */
@@ -695,17 +697,18 @@ export class DeliveryService {
   /**
    * 到点的待办提醒、错过事项汇总（P5-03，监督 12-18 定）：按结果类走免打扰（静默的进结束摘要）；只主动打扰一端：
    * 桌面在用（没锁屏、没空闲、界面开着）打扰桌面，否则发已绑定的单聊，没有可发的就留在桌面。quiet：只记下、不打扰。
-   * 返回这次怎么处理的。
+   * ring：他说过这条到点照响，免打扰和「先别催」都不压它（规则本身不动）。返回这次怎么处理的。
    */
-  remind(m: Omit<MatterInput, 'class' | 'taskId'>, quiet = false, origin: string | null = null): 'desktop' | 'channel' | 'held' | 'quiet' | 'skipped' {
+  remind(m: Omit<MatterInput, 'class' | 'taskId'>, quiet = false, origin: string | null = null, ring = false): 'desktop' | 'channel' | 'held' | 'quiet' | 'skipped' {
     const matter: MatterInput = { ...m, class: 'result', taskId: null };
     const record = this.store.focus.track({ matterKey: m.key, class: 'result', workspaceId: m.workspaceId, taskId: null, sessionId: m.sessionId, title: m.body });
     if (record.acknowledgedAt || record.resolvedAt || !interruptsLeft(record.interrupts, false)) return 'skipped';
     if (quiet) return 'quiet';
     // 「先别催」：待办提醒不主动打断，记下，它不再管时（到期、删掉、暂停）和别的压住的一起告诉你（P5-04 K2）
     const hold = activeHold(this.store.preferences.active(), m.workspaceId || null, this.now());
-    if (hold) return this.holds.set(hold.id, hold), this.store.focus.markHeld(m.key), 'held';
-    const decision = mayInterrupt(this.focusFor(m.workspaceId), { class: 'result', workspaceId: m.workspaceId, taskId: null }, this.now().getTime());
+    if (hold && !ring) return this.holds.set(hold.id, hold), this.store.focus.markHeld(m.key), 'held';
+    const free = mayInterrupt(this.focusFor(m.workspaceId), { class: 'result', workspaceId: m.workspaceId, taskId: null }, this.now().getTime());
+    const decision = ring ? { interrupt: true as const, why: hold || !free.interrupt ? RING_WHY : null } : free;
     if (!decision.interrupt) return this.store.focus.markHeld(m.key), 'held';
     const presence = this.deps.presence();
     const away = presence.locked || presence.idle || !presence.uiRunning;
