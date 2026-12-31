@@ -1,8 +1,7 @@
-import { segments } from './delegable-shape.js';
-import { maskFilterPatterns } from './filter-patterns.js';
+import { segments, type Segment } from './delegable-shape.js';
 import { msys, optionValue, shellWords } from './shell-words.js';
 import { readOnlyCheck } from './task-grant.js';
-import { maskLiterals, textStepOf } from './text-tools.js';
+import { textStepOf } from './text-tools.js';
 
 /**
  * 宿主禁止写路径（P4-17，2026-12-01 Willem 定）：按这次 Run 实际获准写入的工作树算，
@@ -85,46 +84,46 @@ export function commandWords(
   return [...new Set(words.map(toPath))];
 }
 
-/** 选项的值：带引号的一段，或一个不含变量、反引号、重定向和分隔符的词（允许 {a,b}）。 */
-const VALUE = String.raw`(?:"[^"$\x60]*"|'[^']*'|[^\s'"$\x60;|&<>()]+)(?=\s|$)`;
 /** 会执行别的程序或写文件的 find 动作。 */
 const FIND_ACTS = /\s-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)\b/;
-/** 按段首的程序，哪些选项的值是要排除的名字（2026-12-31 基线第 7 格：grep … --exclude-dir=.git 被当成要动 .git 拒了）。 */
-const EXCLUSIONS: readonly [program: RegExp, option: RegExp][] = [
-  [/^(?:grep|egrep|fgrep)\s/, new RegExp(String.raw`(?<=\s)--exclude(?:-dir)?(?:=|\s+)${VALUE}`, 'g')],
-  [/^rg\s/, new RegExp(String.raw`(?<=\s)(?:-g|--i?glob)(?:=|\s+)(?=["']?!)${VALUE}`, 'g')],
-  [/^(?:Get-ChildItem|gci|ls|dir)\s/i, new RegExp(String.raw`(?<=\s)-Exclude\s+${VALUE}(?:\s*,\s*${VALUE})*`, 'gi')],
-  // 前面再有一个取反（! -not -path x）就是要找它，不算排除
-  [/^find\s(?!.*\s-(?:exec|execdir|ok|okdir|delete|fprint|fls))/s, new RegExp(String.raw`(?<=\s)(?<!(?:!|-not)\s+)(?:\\?!|-not)\s+-i?(?:path|name|wholename)\s+${VALUE}`, 'g')],
-];
-
-/** 去掉一段里点名的排除项；grep -v 的模式也是排除。别的文字原样留下，照旧判。 */
-function withoutExclusions(segment: string, piped: boolean): string {
-  const rule = EXCLUSIONS.find(([program]) => program.test(segment));
-  const text = rule ? segment.replace(rule[1], ' ') : segment;
-  const step = /^grep\s(?:.*\s)?(?:-[a-zA-Z]*v[a-zA-Z]*|--invert-match)\s/s.test(text) ? textStepOf(text, piped) : null;
-  return step ? maskLiterals(text, step.literals) : text;
-}
-
-const readsOnlySegment = (text: string, piped: boolean) =>
-  readOnlyCheck(text).kind === 'readonly' || textStepOf(text, piped) !== null || (/^find\s/.test(text) && !FIND_ACTS.test(text) && !/[$`<>()]/.test(text));
+/** 把前一段给的文件名交给只读的程序看。 */
+const XARGS_READS = /^xargs(?:\s+-(?:0|r|0r|r0|n\s*\d+))*\s+(?:wc|cat|head|tail|ls|stat|grep|md5sum|sha256sum)(?:\s+[\w.,:=/@+-]+)*$/;
+/** 一个目录名，或写成 {a,b}。 */
+const DIR_NAMES = String.raw`[\w.@+*-]+|\{[\w.@+*,-]+\}`;
+/** 整个目录都不进去的搜索选项（2026-12-31 基线第 7 格：grep … --exclude-dir=.git 被当成要动 .git 拒了）。 */
+const GREP_SKIPS = new RegExp(String.raw`(?<=\s)--exclude-dir(?:=|\s+)(?:"(?:${DIR_NAMES})"|'(?:${DIR_NAMES})'|${DIR_NAMES})(?=\s|$)`, 'g');
 
 /**
- * 命令里可能是写入目标的文字：去掉点名的排除项，再去掉每一段都只读的整条管道（cat .git/HEAD; npm test）。
+ * 去掉一段里「整个目录都不进去」的选项，后面接什么都碰不到那个目录。别的排除写法不算：find -not -path './.git/*' 会列出 ./.git 本身，
+ * -not -name .git 照样列出里面的文件，grep --exclude 只管文件名（监督线程 2026-12-31 审 da644a2a）。
+ * rg 的 -g '!.git' 不用管：! 和名字连在一起，本来就不会被认成 .git 这个位置。
+ */
+const withoutSkippedDirs = (segment: string): string => (/^(?:grep|egrep|fgrep)\s/.test(segment) ? segment.replace(GREP_SKIPS, ' ') : segment);
+
+const readsOnlySegment = ({ text, piped }: Segment) =>
+  readOnlyCheck(text).kind === 'readonly' ||
+  textStepOf(text, piped) !== null ||
+  (/^find\s/.test(text) && !FIND_ACTS.test(text) && !/[$`<>()]/.test(text)) ||
+  (piped && XARGS_READS.test(text));
+
+/**
+ * 命令里可能是写入目标的文字：去掉整个目录都不进去的搜索选项，再去掉每一段都只读的整条管道（cat .git/HEAD; npm test）。
  * 管道里有一段不是只读的就整条留下（echo .git | xargs rm -rf）；别的段里有变量、反引号时也都留下，
  * 免得前面读到、存下的名字被拿去写（D=.git; rm -rf $D、ls .git; rm -rf $_）。分不了段的原样返回。
  */
 function writableText(command: string): string {
-  const parts = segments(maskFilterPatterns(command, true));
+  const parts = segments(command);
   if (!parts) return command;
-  const pipelines: { text: string; piped: boolean }[][] = [];
+  const pipelines: Segment[][] = [];
   for (const part of parts) {
     if (part.piped) pipelines.at(-1)!.push(part);
     else pipelines.push([part]);
   }
-  const acting = pipelines.filter((line) => !line.every((p) => readsOnlySegment(p.text, p.piped)));
-  const kept = acting.some((line) => line.some((p) => /[$`]/.test(p.text))) ? pipelines : acting;
-  return kept.map((line) => line.map((p) => withoutExclusions(p.text, p.piped)).join(' | ')).join(' ; ');
+  const textOf = (line: Segment[]) => line.map((p) => p.text).join(' | ');
+  // 整条再判一遍：过滤块里的正则要连着前面的 | 才认得出
+  const acting = pipelines.filter((line) => !line.every(readsOnlySegment) && readOnlyCheck(textOf(line)).kind !== 'readonly');
+  const kept = acting.some((line) => /[$`]/.test(textOf(line))) ? pipelines : acting;
+  return kept.map((line) => line.map((p) => withoutSkippedDirs(p.text)).join(' | ')).join(' ; ');
 }
 
 /**

@@ -22,23 +22,18 @@ describe('protectedWriteHit：排除项和只读的段不是写入目标（2026-
   const isInside = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
   const hit = (command: string) => protectedWriteHit({ kind: 'command', command }, { cwd: '/proj', protectedPaths: ['/proj/.git', '/other'], isInside, resolve: posix.resolve });
 
-  it('点名的排除项不算', () => {
+  it('整个目录都不进去的搜索选项不算', () => {
     for (const c of [
       'grep -rn "cents" --include=* . --exclude-dir=node_modules --exclude-dir=.git -i',
-      "grep -rn x . --exclude-dir={node_modules,.git}",
-      "grep -rn x . --exclude-dir '.git' | head -20",
-      "rg x -g '!.git/' src; npm test",
-      "find . -type f -not -path './.git/*' | xargs wc -l",
-      "find . ! -path './.git/*' -name '*.js' | xargs node --check",
-      "find . -type f | grep -v '/.git/' | xargs wc -l",
-      'Get-ChildItem -Recurse -Exclude .git, node_modules | ForEach-Object { node $_.FullName }',
-      "gci -r | Where-Object { $_.FullName -notlike '.git/*' } | ForEach-Object { node $_ }",
+      'grep -rn x . --exclude-dir={node_modules,.git}',
+      "grep -rl x . --exclude-dir '.git' | xargs sed -i s/a/b/",
+      "rg -l x -g '!.git/' -g '!**/dist/**' src | xargs sed -i s/a/b/",
     ])
       expect(hit(c), c).toBeNull();
   });
 
   it('只读的整条管道不连累后面的命令', () => {
-    for (const c of ['cat .git/HEAD; npm test', 'ls .git && npm test', 'cat .git/HEAD | head -1; npm run build', 'npm test; find .git -type f | head'])
+    for (const c of ['cat .git/HEAD; npm test', 'ls .git && npm test', 'cat .git/HEAD | head -1; npm run build', 'npm test; find .git -type f | head', "npm test; find . -type f -not -path './.git/*' | xargs wc -l", "npm test; find . -type f | grep -v '.git/' | head", "npm test; gci -r | Where-Object { $_.FullName -notmatch '.git/|dist' } | Select-Object FullName"])
       expect(hit(c), c).toBeNull();
   });
 
@@ -60,6 +55,16 @@ describe('protectedWriteHit：排除项和只读的段不是写入目标（2026-
       'grep x . --exclude-dir=.git > .git/config',
       'grep -rl x .git --exclude-dir=.git | xargs rm',
       'rm -rf --exclude-dir=.git .git',
+      "find . -not -path './.git/*' | xargs rm -rf",
+      'find . -not -name .git -type f | xargs rm',
+      "find . -type f | grep -v '.git/' | xargs rm",
+      "gci -r | Where-Object { $_.FullName -notlike '.git/*' -or $_.FullName -notlike 'x' } | Remove-Item",
+      'Get-ChildItem -Recurse -Exclude .git | Remove-Item',
+      'grep -rl x . --exclude=.git | xargs rm',
+      'grep -rl x . --exclude-dir=.git/hooks | xargs rm',
+      "find . \\( -not -path './.git/*' -o -name config \\) | xargs rm",
+      "gci -Force | Where-Object { $_.Name -notlike '.git' -or $_.Name -notlike 'zzz' } | Remove-Item -Recurse -Force",
+      'find .git -type f | xargs cat rm > .git/x',
       'rsync -a --exclude=.git ./ /other/',
       "rg x -g '.git/**' | xargs rm",
       'find .git -not -path x -delete',

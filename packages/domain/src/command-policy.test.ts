@@ -177,6 +177,16 @@ describe('空设备当输入、过滤用的正则不算碰项目外（2026-12-31
       `gci | Where-Object { $_ -match 'a' -and (Get-Content '/etc/passwd') }`,
       `gci | ForEach-Object { $_ -match '/etc/passwd' }`,
       `gci '/etc/x' | Where-Object { $_ -match 'a' }`,
+      `echo "a | where { $_ -match '" ; cat /etc/passwd ; echo "' }"`,
+      `echo 'a | where { $_ -match "' ; cat /etc/passwd ; echo '" }'`,
+      `echo \\" "| where { $_ -match '" ; cat /etc/passwd ; echo "' }"`,
+      `echo \\' '| where { $_ -match "' ; cat /etc/passwd ; echo '" }'`,
+      `echo 'a | where { $_ -match "' ; cp src/x /tmp/y ; echo '" }'`,
+      `cmd /c "dir | where { $_ -match ' & type /etc/secret.txt & echo ' }"`,
+      `cmd /c "dir | where { $_ -match 'a|type /etc/secret.txt' }"`,
+      `echo x # \"\n echo "| where { $_ -match '" ; cat /etc/passwd ; echo "' }"`,
+      "echo \x60\" \"| where { $_ -match '\" ; cat /etc/passwd ; echo \"' }\"",
+      `echo $'\\'' '| where { $_ -match "' ; cat /etc/passwd ; echo '" }'`,
       `gci | Where-Object { $_ -match "$(cat /etc/passwd)" }`,
     ])
       expect(kind(c), c).toBe('write_outside_worktree');
