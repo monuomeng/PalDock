@@ -586,7 +586,7 @@ describe('监督 12-18 复审 53f9df3', () => {
     const bare = once(personal.id, '买牛奶', null);
     for (const t of [later, past, bare]) todos.act({ todoId: t.id, expectedVersion: t.version, action: 'done' });
     setNow(new Date(2026, 11, 17, 17, 0));
-    const reopen = (id: string) => todos.toolUpdate({ id, version: db().todos.get(id)!.version, status: 'todo' }, true, personalSession);
+    const reopen = (id: string) => todos.toolUpdate({ id, version: db().todos.get(id)!.version, status: 'todo' }, { mayEdit: true, mayConfirm: true }, personalSession);
     reopen(later.id);
     expect(lastSystem(personalSession)).toBe('按你说的，把「交报告」重新打开了。提醒接着：下次 12 月 18 日（周五）09:00。不对就直接说，或在待办页改回。');
     reopen(past.id);
@@ -630,7 +630,7 @@ describe('监督 12-18 复审 53f9df3', () => {
     const { todos, personal } = await setup();
     const a = once(personal.id, '甲', null);
     const before = changedCount();
-    todos.toolUpdate({ id: a.id, version: a.version, todayOrder: [a.id] }, false, null);
+    todos.toolUpdate({ id: a.id, version: a.version, todayOrder: [a.id] }, { mayEdit: true, mayConfirm: false }, null);
     expect(changedCount()).toBeGreaterThan(before);
   });
 

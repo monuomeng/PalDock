@@ -133,14 +133,14 @@ describe('B1 改期带着提醒走', () => {
     todos.act({ todoId: t.id, expectedVersion: t.version, action: 'postpone', to: '2026-12-20' });
     expect(nextOf('开周会')).toEqual([at(20, 10).toISOString()]);
     t = find('开周会');
-    const moved = todos.toolUpdate({ id: t.id, version: t.version, plannedOn: '2026-12-21' }, true, session);
+    const moved = todos.toolUpdate({ id: t.id, version: t.version, plannedOn: '2026-12-21' }, { mayEdit: true, mayConfirm: true }, session);
     expect(moved).toMatchObject({ applied: true, receipt: expect.stringContaining('下次 12 月 21 日（周一）10:00 提醒') });
     t = find('开周会');
-    todos.toolUpdate({ id: t.id, version: t.version, plannedOn: '2026-12-22', remindAt: '2026-12-22 15:00' }, true, session);
+    todos.toolUpdate({ id: t.id, version: t.version, plannedOn: '2026-12-22', remindAt: '2026-12-22 15:00' }, { mayEdit: true, mayConfirm: true }, session);
     expect(nextOf('开周会')).toEqual([at(22, 15).toISOString()]);
     // 只改别的字段不动提醒
     t = find('开周会');
-    todos.toolUpdate({ id: t.id, version: t.version, importance: 3 }, true, session);
+    todos.toolUpdate({ id: t.id, version: t.version, importance: 3 }, { mayEdit: true, mayConfirm: true }, session);
     expect(nextOf('开周会')).toEqual([at(22, 15).toISOString()]);
   });
 });

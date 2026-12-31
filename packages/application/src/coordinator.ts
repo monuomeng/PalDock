@@ -23,7 +23,7 @@ import {
 } from '@paldock/contracts';
 import { memoryLayer, memoryLayerFromSent, MEMORY_LAYER_CLEARED, MEMORY_LAYER_MARKS, MEMORY_LAYER_UNREADABLE, withMemoryReplaced, effectivePreferences, isPlainConfirmation, isResumeFailure, isUnmetClosed, nowText, P3_DEFAULTS, layerFromSent, PREFERENCE_LAYER_MARKS, preferenceLayer, PREFERENCES_CLEARED, withReplacedNote, remoteChangeOf, runMachine, STYLE_MARK, STYLE_RESET, styleParagraph, taskMachine, taskRef, visibleLine, type P3Limits } from '@paldock/domain';
 import { beforeRestore } from './restore-cutoff.js';
-import { bodyForModel, handOverSaid, isOwnWords, openHandOvers, questionForModel, titleForModel } from './handover.js';
+import { bodyForModel, handOverSaid, isOwnWords, openHandOvers, questionForModel, saidByUser, titleForModel } from './handover.js';
 import { coordinatorMember } from './members.js';
 import { delegateInstructions, delegatePrompt, soloReviewPrompt, wakePrompt } from './prompts.js';
 import { instructionsFor } from './role-prompts.js';
@@ -1301,6 +1301,14 @@ PalDock 已经在对话里放了${card}，飞书、Telegram 上也会发同一�
    */
   ownWordsRound(runId: string): boolean {
     return this.ownWordsMessage(runId) !== undefined;
+  }
+
+  /** 这次 Run 是他本人的一句话（在哪里说的都算，群里 @ 也算）或任务事件唤醒的吗；外部客户端的话、判不了的都不算。 */
+  userOrTaskRound(runId: string): boolean {
+    const found = this.wakeOfRun(runId);
+    if (found?.wake.runId !== runId) return false;
+    if (found.wake.trigger === 'task_event') return true;
+    return found.wake.messageId !== null && saidByUser(this.store.messages.get(found.wake.messageId));
   }
 
   /** 唤醒这次 Run 的那句你本人直接说的话（P5-04 pref_save 要核对原文）；不是你本人那一轮为 undefined。 */

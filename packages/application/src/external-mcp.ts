@@ -10,6 +10,7 @@ import {
   type StorePort,
 } from '@paldock/contracts';
 import type { CoordinatorService } from './coordinator.js';
+import { isPersonalSpace } from './personal-space.js';
 import type { TaskService } from './task-service.js';
 
 export interface ExternalMcpDeps {
@@ -54,6 +55,8 @@ export class ExternalMcpService {
     if (sessionId && !session) throw new CodedError('not_found', '会话不存在');
     const unique = session ? [session.workspaceId] : [...new Set(workspaceIds)];
     for (const id of unique) if (!store.tasks.getWorkspace(id)) throw new CodedError('not_found', '项目不存在');
+    // 个人空间不开放给外部客户端：直接给项目、只绑定一个会话都一样
+    if (unique.some((id) => isPersonalSpace(store, id))) throw new CodedError('bad_request', '个人空间不能开放给外部客户端，请选代码项目或项目里的会话');
     const token = `${TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
     const client = store.externalClients.create({ name, tokenHash: hashOf(token), workspaceIds: unique, sessionId: session?.sessionId ?? null });
     store.audit.append('desktop', 'external.create', client.id, session ? 'session:1' : `projects:${unique.length}`);

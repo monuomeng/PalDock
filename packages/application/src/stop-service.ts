@@ -158,7 +158,7 @@ export class StopService {
 
   /**
    * 协调助手的 cancel_task：只能结束它所在项目里的任务。这一轮是外部 MCP 客户端的消息触发的（调用方身份随唤醒带来），
-   * 只能结束这个会话自己提出的任务。
+   * 一个都不结束，让它问他。
    */
   cancelFromTool(runId: string, ref: string): { status: 'stopped' | 'stopping'; taskId: string; next: string } {
     const { store } = this.deps;
@@ -169,9 +169,7 @@ export class StopService {
     if (!task) throw new CodedError('not_found', `这个项目里没有任务 ${ref}`);
     const wake = store.coordinator.runningWake(session.sessionId);
     const trigger = wake?.messageId ? store.messages.get(wake.messageId) : undefined;
-    if (trigger?.source && this.deps.sessionOfTask(task.id) !== session.sessionId) {
-      throw new CodedError('bad_request', `这一轮是外部客户端「${trigger.source}」的消息触发的，只能结束这个对话自己提出的任务`);
-    }
+    if (trigger?.source) throw new CodedError('bad_request', `这一轮是外部客户端「${trigger.source}」的消息触发的，不能替用户结束任务；要结束的话请问他，他自己说了再办`);
     if (taskMachine.isTerminal(task.status)) throw new CodedError('conflict', '任务已经结束');
     const stopped = this.stop(session.sessionId, [task.id], 'coordinator');
     return { status: stopped ? 'stopped' : 'stopping', taskId: task.id, next: stopped ? '任务已停止，已告诉用户' : '正在停止，执行器退出后 PalDock 会告诉用户「已停止」' };

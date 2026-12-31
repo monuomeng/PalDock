@@ -596,6 +596,17 @@ describe('停止任务', () => {
     expect(() => tools(turn).call('cancel_task', { task: taskId })).toThrow();
   });
 
+  it('外部 MCP 客户端的消息开的那一轮：cancel_task 连这个对话自己提出的任务也不停，要他自己说', async () => {
+    await setup();
+    const { dev, taskId } = await startDeveloper(1);
+    coordinator.send(main.sessionId, '那个活先不要了吧', 'k-mcp-own', 'Claude Desktop');
+    const turn = await coordinatorTurn(2);
+    expect(() => tools(turn).call('cancel_task', { task: taskId })).toThrow(/外部客户端「Claude Desktop」.*问他/);
+    turn.succeed('要停吗？');
+    expect(taskStatus(taskId)).toBe('running');
+    expect(dev.ended).toBe(false);
+  });
+
   it('外部 MCP 客户端的消息只能停这个对话自己提出的任务：别的会话的任务停不了，cancel_task 也不行；桌面本人照常能停', async () => {
     await setup();
     // 另一个会话提出并开始的任务

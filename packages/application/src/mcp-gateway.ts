@@ -336,12 +336,12 @@ export class McpGateway {
     if (!todos) throw new CodedError('unavailable', '待办功能没启动');
     switch (tool) {
       case 'todo_add':
-        return todos.toolAdd(args as PersonalToolArgs<'todo_add'>, this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null);
+        return todos.toolAdd(args as PersonalToolArgs<'todo_add'>, this.userOrTaskRound(caller), this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null);
       case 'todo_list':
         return todos.toolList();
       case 'todo_update':
         // 改成了的那句点名回执写进这一轮所在的对话
-        return todos.toolUpdate(args as PersonalToolArgs<'todo_update'>, this.ownWordsOnly(caller, before), this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null);
+        return todos.toolUpdate(args as PersonalToolArgs<'todo_update'>, { mayEdit: this.userOrTaskRound(caller), mayConfirm: this.ownWordsOnly(caller, before) }, this.deps.store.runs.getRun(caller.runId)?.sessionId ?? null);
       default:
         throw new CodedError('bad_request', `没有工具 ${tool}`);
     }
@@ -407,6 +407,11 @@ export class McpGateway {
     if (![...before].every(isPersonalTool)) return false;
     if (!(this.deps.onlyPaldockTools?.(caller.runId) ?? false)) return false;
     return this.deps.coordinator?.()?.ownWordsRound(caller.runId) ?? false;
+  }
+
+  /** 这一轮是他本人的话或任务事件开的（读没读过别的不管）：记待办、改待办、提前结束免打扰要它。 */
+  private userOrTaskRound(caller: McpCaller): boolean {
+    return this.deps.coordinator?.()?.userOrTaskRound(caller.runId) ?? false;
   }
 
   private run<N extends McpToolName>(caller: McpCaller, tool: N, args: McpToolArgs<N>, before: ReadonlySet<string>): unknown {
@@ -653,6 +658,8 @@ export class McpGateway {
     if (minutes === 0) {
       const prior = delivery.view();
       if (!prior.active) return { active: false, summary: null, next: '现在没有免打扰，不用结束' };
+      // 外部客户端的话开的那一轮：不替他结束
+      if (!this.userOrTaskRound(caller)) return { active: true, summary: null, ask: '要现在结束免打扰吗？', next: '免打扰没有结束：这一轮不是用户本人说的。把 ask 原样问他，他答了再办' };
       const manual = prior.rules.length === 0;
       const skipRules = round?.ownWords !== undefined && round.onlyPaldockTools;
       const skipped = skipRules ? delivery.rulesInForce() : [];

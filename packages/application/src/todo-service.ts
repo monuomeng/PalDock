@@ -58,6 +58,8 @@ export interface TodoDeps {
   tickMs?: number;
 }
 
+/** 没改、要他本人确认时给协调助手的说明。 */
+export const ASK_OWNER = '这件要他本人确认：把 ask 原样问他，等他答；他答了在那一轮再改。';
 type Handled = { handled: false } | { handled: true; note: string };
 const NOT_HANDLED: Handled = { handled: false };
 /** 「这条到点照响」的记号（投递记录里一行，键 = 这个 + 提醒编号）：问过他还没答的没有 acknowledgedAt，答了照响的有。 */
@@ -639,7 +641,8 @@ export class TodoService {
   // ---- 个人空间那一轮协调助手的工具 ----
 
   /** todo_add：记在个人空间，来源记成协调助手；结果带宿主写好的回执。 */
-  toolAdd(args: PersonalToolArgs<'todo_add'>, sessionId: string | null = null): { id: string; version: number; receipt: string } {
+  toolAdd(args: PersonalToolArgs<'todo_add'>, mayAdd: boolean, sessionId: string | null = null): { id: string; version: number; receipt: string } | { applied: false; ask: string; note: string } {
+    if (!mayAdd) return { applied: false, ask: `要记一条待办「${args.title}」吗？`, note: ASK_OWNER };
     const personal = personalSpaceOf(this.store);
     if (!personal) throw new CodedError('unavailable', '个人空间还没建好');
     const now = this.now();
@@ -656,10 +659,10 @@ export class TodoService {
   }
 
   /**
-   * todo_update。mayConfirm：这一轮是你本人直接说的、到这时只用过待办工具（宿主判）。
+   * todo_update。mayEdit：这一轮是他本人的话或任务事件开的（宿主判），不是就什么都不改、问他。mayConfirm：这一轮是你本人直接说的、到这时只用过待办工具（宿主判）。
    * 完成、取消、要你验收改成不要都会了结或放过验收：不是你本人那一轮就不改，返回给你看的一句问话；改成了宿主在对话里点名说一句。
    */
-  toolUpdate(args: PersonalToolArgs<'todo_update'>, mayConfirm: boolean, sessionId: string | null): ToolUpdateResult {
+  toolUpdate(args: PersonalToolArgs<'todo_update'>, { mayEdit, mayConfirm }: { mayEdit: boolean; mayConfirm: boolean }, sessionId: string | null): ToolUpdateResult {
     const todo = this.store.todos.get(args.id);
     if (!todo || !this.visibleToPersonal(todo)) throw new CodedError('not_found', '没有这条待办');
     const settling = settlingOf(args, todo);
@@ -672,7 +675,8 @@ export class TodoService {
         note: '把 ask 原样问他。今天这次做完了就不用改；以后都不用提醒了用 status cancelled（同样要他这一轮亲口说）。',
       };
     }
-    if (settling && !mayConfirm) return { applied: false, ask: SETTLE_ASK[settling](todo.title), note: '这件要他本人确认：把 ask 原样问他，等他答；他答了在那一轮再改。' };
+    if (settling && !mayConfirm) return { applied: false, ask: SETTLE_ASK[settling](todo.title), note: ASK_OWNER };
+    if (!mayEdit) return { applied: false, ask: `要改待办「${todo.title}」吗？`, note: ASK_OWNER };
     const now = this.now();
     const { id, version, remindAt, todayOrder, pinned, dueAt, ...fields } = args;
     const patch: TodoPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));

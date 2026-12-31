@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { EXTERNAL_ENDPOINT_FILE, type CommandArgsOf, type CommandName } from '@paldock/contracts';
 import { LocalService } from '@paldock/local-service';
@@ -58,6 +59,19 @@ describe('对外 MCP 接口（试验）', () => {
     await service?.stop();
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
+
+  /** 起一个本地服务并连上。 */
+  async function boot() {
+    root = mkdtempSync(join(tmpdir(), 'paldock-ext-mcp-'));
+    const dataRoot = join(root, 'data');
+    mkdirSync(dataRoot);
+    const ipcPath = createIpcPath(dataRoot);
+    const token = createToken();
+    service = await LocalService.start({ dataRoot, ipcPath, token, runtime: new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: join(root, 'claude-home') }) });
+    client = new IpcClient(() => {}, () => {});
+    await client.connect(ipcPath, token);
+    return { dataRoot, call: <N extends CommandName>(name: N, args: CommandArgsOf<N>) => client!.request(name, args) };
+  }
 
   function repo(name: string): string {
     const dir = join(root, name);
@@ -195,5 +209,42 @@ describe('对外 MCP 接口（试验）', () => {
     const detail = await call('chat.get', { sessionId: second.sessionId });
     expect(detail.messages.find((m) => m.body === '从外面来的')).toMatchObject({ source: 'Claude Desktop', channel: null });
     expect((await call('chat.get', { sessionId: first.sessionId })).messages).toEqual([]);
+  });
+
+  it('个人空间不开放：直接给项目、只绑定它的一个会话都拒；一起选了代码项目也拒，不留下令牌', { timeout: 30_000 }, async () => {
+    const { call, dataRoot } = await boot();
+    const ws = await call('workspace.add', { rootPath: repo('one') });
+    const db = new DatabaseSync(join(dataRoot, 'paldock.db'), { readOnly: true });
+    const personal = (db.prepare(`SELECT id FROM workspaces WHERE kind = 'personal'`).get() as { id: string }).id;
+    db.close();
+    const session = (await call('chat.sessions', { workspaceId: personal }))[0] ?? (await call('chat.newSession', { workspaceId: personal }));
+    for (const args of [{ workspaceIds: [personal] }, { workspaceIds: [ws.id, personal] }, { workspaceIds: [], sessionId: session.sessionId }]) {
+      await expect(call('external.create', { name: 'Outside', ...args })).rejects.toThrow(/个人空间不能开放/);
+    }
+    expect(await call('external.list', {})).toEqual([]);
+  });
+
+  it.each([['外部客户端说的', false], ['他在桌面上说的', true]])('简单计划的自动确认：%s', { timeout: 60_000 }, async (_who, own) => {
+    const { call, dataRoot } = await boot();
+    const ws = await call('workspace.add', { rootPath: repo('one') });
+    const text = '[mock:plan-job secs=1] 帮我改一下';
+    const { token } = await call('external.create', { name: 'Outside', workspaceIds: [ws.id] });
+    const mcp = mcpClient({ PALDOCK_DATA_ROOT: dataRoot, PALDOCK_EXTERNAL_TOKEN: token });
+    bridges.push(mcp);
+    const [session] = (await mcp.tool('list_sessions', { projectId: ws.id })).value.sessions as { sessionId: string }[];
+    if (own) await call('chat.send', { sessionId: session!.sessionId, text, idempotencyKey: 'auto-own-1' });
+    else await mcp.tool('send_message', { sessionId: session!.sessionId, text, waitSeconds: 20 });
+    const db = new DatabaseSync(join(dataRoot, 'paldock.db'), { readOnly: true });
+    const look = () => db.prepare(`SELECT p.status, p.auto_confirm_at AS autoAt, f.status AS preflight FROM plans p LEFT JOIN plan_preflights f ON f.plan_id = p.id`).get() as { status: string; autoAt: string | null; preflight: string } | undefined;
+    try {
+      const deadline = Date.now() + 20_000;
+      while ((look()?.preflight ?? 'pending') === 'pending' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      // 预检查完就排；排没排在同一步里写好，不用等到点
+      await new Promise((r) => setTimeout(r, 300));
+      expect(look()!.preflight).not.toBe('pending');
+      expect(look()).toMatchObject({ status: 'proposed', autoAt: own ? expect.any(String) : null });
+    } finally {
+      db.close();
+    }
   });
 });

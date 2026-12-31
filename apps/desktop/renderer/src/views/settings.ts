@@ -544,7 +544,7 @@ function externalSection(clients: ExternalClientRecord[], workspaces: WorkspaceR
     'select',
     { 'aria-label': '只绑定一个会话', 'data-keep': 'ext-bound' },
     h('option', { value: '' }, '不绑定（按上面勾选的项目）'),
-    ...sessions.map((s) => h('option', { value: s.session.sessionId }, `${s.workspaceName} · ${s.session.title}`)),
+    ...sessions.filter((s) => picks.some((p) => p.w.id === s.session.workspaceId)).map((s) => h('option', { value: s.session.sessionId }, `${s.workspaceName} · ${s.session.title}`)),
   ) as HTMLSelectElement;
   const result = h('div', {});
   const copyBlock = (label: string, text: string) => {

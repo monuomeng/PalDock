@@ -154,7 +154,7 @@ describe('待办页上的操作（你本人点的）', () => {
     // 工具：他本人那一轮改回待办，周期提醒从下一次接着算
     const daily = db().todos.create({ workspaceId: t.workspaceId, title: '吃药', source: 'desk' }, { kind: 'recurring', fireAt: null, rule: { every: 'day', at: '21:00' }, nextFireAt: new Date(2026, 11, 18, 21, 0).toISOString() }).record;
     todos.act({ todoId: daily.id, expectedVersion: daily.version, action: 'cancel' });
-    const r = todos.toolUpdate({ id: daily.id, version: fresh(daily.id).version, status: 'todo' }, true, null);
+    const r = todos.toolUpdate({ id: daily.id, version: fresh(daily.id).version, status: 'todo' }, { mayEdit: true, mayConfirm: true }, null);
     expect(r).toMatchObject({ applied: true, receipt: '改好了：「吃药」，待办，下次 12 月 18 日（周五）21:00 提醒。' });
   });
 
@@ -266,11 +266,11 @@ describe('监督复审 718d013', () => {
     const t = daily('喝水');
     todos.act({ todoId: t.id, expectedVersion: t.version, action: 'cancel' });
     const before = fresh(t.id);
-    const r = todos.toolUpdate({ id: t.id, version: before.version, status: 'todo' }, false, null);
+    const r = todos.toolUpdate({ id: t.id, version: before.version, status: 'todo' }, { mayEdit: true, mayConfirm: false }, null);
     expect(r).toMatchObject({ applied: false, ask: '「喝水」已经了结了。要重新打开吗？' });
     expect(fresh(t.id)).toMatchObject({ status: 'cancelled', version: before.version });
     expect(db().todos.triggersOf(t.id)[0]!.nextFireAt).toBeNull();
-    const ok = todos.toolUpdate({ id: t.id, version: before.version, status: 'todo' }, true, null);
+    const ok = todos.toolUpdate({ id: t.id, version: before.version, status: 'todo' }, { mayEdit: true, mayConfirm: true }, null);
     expect(ok).toMatchObject({ applied: true, receipt: '改好了：「喝水」，待办，下次 12 月 17 日（周四）21:00 提醒。' });
     expect(db().todos.triggersOf(t.id)[0]!.nextFireAt).toBe(new Date(2026, 11, 17, 21, 0).toISOString());
   });
