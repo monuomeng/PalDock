@@ -34,7 +34,14 @@ function withoutTail(text: string): string {
 /** 去掉认得的环境变量赋值和 timeout 前缀。 */
 export const withoutPrefix = (text: string): string => text.replace(PREFIX, '');
 
+/** 至少有一段在跑测试的组合命令。 */
 export function testShape(command: string): TestStep[] | null {
+  const steps = lookSteps(command);
+  return steps?.some((s) => s.kind === 'test') ? steps : null;
+}
+
+/** 同样的形状，不要求跑测试：cd 进项目再看几样东西也算（cd x && git status && cat a）。 */
+export function lookSteps(command: string): TestStep[] | null {
   if (hasConfusableChars(command)) return null;
   const parts = segments(command);
   if (!parts || parts.some((p) => p.text === '')) return null;
@@ -45,7 +52,7 @@ export function testShape(command: string): TestStep[] | null {
     if (!step || (step.kind === 'cd' && !cdAlwaysRuns(parts, i))) return null;
     steps.push(step);
   }
-  return steps.some((s) => s.kind === 'test') ? steps : null;
+  return steps;
 }
 
 function stepOf(text: string, piped: boolean): TestStep | null {

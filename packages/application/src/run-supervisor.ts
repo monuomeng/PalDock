@@ -64,7 +64,7 @@ import {
   DELEGATE_SHOWN_MAX,
   READONLY_DELEGATE_MAX,
   REASON_MARK,
-  testShape,
+  lookSteps,
   visibleLine,
   tightenScope,
   scopeFingerprint,
@@ -145,6 +145,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { repeatedChange, unclearChangesNote } from './repeated-changes.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
+import { expandGlobs } from './glob-words.js';
 
 /**
  * 只读角色（调研、审阅）的 Claude 命令里，不是宿主判定只读、也不是跑测试的那些怎么处理（Willem 2026-12-04 09:46Z 选定「按授权走」，默认生效，不跟评估开关）：
@@ -173,28 +174,39 @@ const readableWhole = (request: RuntimeApprovalRequest) =>
   !!request.command && !request.command.includes(REASON_MARK.trim()) && request.detail === request.command && request.command.length <= READONLY_DELEGATE_MAX && visibleLine(request.command) === request.command;
 
 /** 不知道执行器现在在哪个目录时也放心的只读段：不带文件操作数。 */
-const NO_OPERANDS = /^(?:ls|pwd|echo\b.*|git(?:\s+--no-pager)?\s+(?:status|diff|log|branch)(?:\s+-[\w-]+(?:=\w+)?)*)$/;
+const NO_OPERANDS =
+  /^(?:ls|pwd|echo\b(?:\$\?|[^*?$])*|git(?:\s+--no-pager)?\s+(?:status|diff|log|branch)(?:\s+-[\w-]+(?:=\w+)?)*|(?:head|tail|wc)(?:\s+-\w+(?:\s+\d+)?)*|Select-Object(?:\s+-(?:First|Last|Skip)\s+\d+)+|Measure-Object(?:\s+-\w+)*)$/i;
 
 /**
- * 跑测试的组合命令（testShape，2026-12-31 基线第 6、7 格 npm test 2>&1 | tail -50）：从 base 起按顺序走，cd 的目录、文件操作数、
- * 只读段碰到的路径都要在 own 里、不敏感。执行器没说现在在哪个目录（cwd 为空）时，带文件操作数的不认。
+ * 跑测试、只看东西的组合命令（lookSteps，2026-12-31 基线第 6、7 格 npm test 2>&1 | tail -50）：从 base 起按顺序走，cd 的目录、文件操作数、
+ * 只读段碰到的路径（通配符按现在匹配到的文件）都要在 own 里、不敏感。不成立返回 null；成立时 tests 是有没有跑测试，
+ * sure 是目录说不说得准：执行器没说现在在哪（cwd 为空）、又没有先 cd 到绝对路径，带文件操作数的就说不准，由调用方交代批。
  */
-function testsAndLooks(command: string, own: string, cwd: string | undefined, shell: RuntimeApprovalRequest['shell'], sensitive: (path: string) => boolean): boolean {
-  const steps = testShape(command);
-  if (!steps) return false;
+interface SafeSteps {
+  tests: boolean;
+  sure: boolean;
+}
+function safeSteps(command: string, own: string, cwd: string | undefined, shell: RuntimeApprovalRequest['shell'], sensitive: (path: string) => boolean): SafeSteps | null {
+  const steps = lookSteps(command);
+  if (!steps) return null;
   let dir = cwd ?? own;
   let known = cwd !== undefined;
+  let sure = true;
   for (const step of steps) {
     if (step.kind === 'cd') {
       known ||= isAbsolute(step.dir);
       dir = resolve(dir, step.dir);
-      if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory() || !isInsideReal(own, dir)) return false;
+      if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory() || !isInsideReal(own, dir)) return null;
     } else if (step.kind === 'text') {
-      if (step.files.length > 0 && !known) return false;
-      if (!step.files.every((f) => statSync(resolve(dir, f), { throwIfNoEntry: false })?.isFile() && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return false;
-    } else if (step.kind === 'readonly' && !NO_OPERANDS.test(step.text) && !(known && coordinatorReadOnly(step.text, { cwd: dir, roots: [own], shell, sensitive }))) return false;
+      if (step.files.length > 0 && !known) sure = false;
+      if (!step.files.every((f) => statSync(resolve(dir, f), { throwIfNoEntry: false })?.isFile() && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return null;
+    } else if (step.kind === 'readonly' && !NO_OPERANDS.test(step.text)) {
+      sure &&= known;
+      const text = expandGlobs(step.text, dir);
+      if (text === null || !coordinatorReadOnly(text, { cwd: dir, roots: [own], shell, sensitive })) return null;
+    }
   }
-  return true;
+  return { tests: steps.some((s) => s.kind === 'test'), sure };
 }
 
 /**
@@ -1933,7 +1945,7 @@ export class RunSupervisor {
       // 项目设成只读时，所有角色和运行方式都一样（2026-12-31 Willem：项目授权是上限，自动放行不能绕过）
       const locked = this.projectReadOnly(live);
       const readonly = locked || live.policy.isolation === 'readonly';
-      const readonlyWrites = readonly && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !this.runsTests(live, request);
+      const readonlyWrites = readonly && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !this.runsTests(live, request) && !this.looks(live, request)?.sure;
       const auto =
         !uncertain &&
         !readonlyWrites &&
@@ -2049,13 +2061,16 @@ export class RunSupervisor {
     // 审批内容就是整条命令（Claude 适配器这样给）才交：协调助手看到的和要执行的是同一段文字，不会只看到截断的摘要
     if (!request.command || request.detail !== request.command || request.command.includes(REASON_MARK.trim())) return null;
     if (this.deps.store.grants.project(live.task.workspaceId).approver === 'me') return null;
+    const ask: GrantAsk = { op: 'run_commands', fingerprint: null, purpose: READONLY_COMMAND_PURPOSE(this.whoOf(live)), toCoordinator: true };
+    // 每一段都认得，只是说不准执行器现在在哪个目录
+    if (this.looks(live, request) && readableWhole(request) && !this.touchesSensitive(live, request)) return ask;
     // 第一层：只交认得的形状（只读的段加 node / python 跑内联脚本或自己目录里的脚本文件），cd 和脚本文件按真实路径核对在自己目录里
     const steps = delegableShape(request.command);
     if (!steps || !shapeInOwnDir(steps, live.worktree!, request.cwd ?? live.worktree!)) return null;
     // 第二层：整条命令再过 readonlyDelegateBlock 和敏感路径
     const block = readonlyDelegateBlock(request.command, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, steps);
     if (block || this.touchesSensitive(live, request)) return null;
-    return { op: 'run_commands', fingerprint: null, purpose: READONLY_COMMAND_PURPOSE(this.whoOf(live)), toCoordinator: true };
+    return ask;
   }
 
   /** 协调助手那一轮要跑测试（testCommandOf 认的，带不带 cd、cd 到哪都算；路径写反斜杠的也算）。 */
@@ -2067,7 +2082,11 @@ export class RunSupervisor {
   private coordinatorReadsProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     if (request.kind !== 'command' || !request.command || !this.readsOnlyRound(live)) return false;
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
-    return !!root && coordinatorReadOnly(request.command, { cwd: request.cwd ?? root, roots: [root], shell: request.shell, sensitive: (p) => this.sensitive(p) });
+    if (!root) return false;
+    const cwd = request.cwd ?? root;
+    const command = expandGlobs(request.command, cwd);
+    const looks = this.looks(live, request);
+    return (!!looks && !looks.tests && looks.sure) || (command !== null && coordinatorReadOnly(command, { cwd, roots: [root], shell: request.shell, sensitive: (p) => this.sensitive(p) }));
   }
 
   /**
@@ -2172,10 +2191,14 @@ export class RunSupervisor {
     });
   }
 
+  private looks(live: LiveRun, request: RuntimeApprovalRequest): SafeSteps | null {
+    return safeSteps(request.command ?? '', live.worktree!, request.cwd, request.shell, (p) => this.sensitive(p));
+  }
+
   private runsTests(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     const command = request.command ?? '';
     const own = live.worktree!;
-    return runsTestsIn(command, own, request.cwd ?? own) || testsAndLooks(command, own, request.cwd, request.shell, (p) => this.sensitive(p));
+    return runsTestsIn(command, own, request.cwd ?? own) || ((looks) => !!looks?.tests && looks.sure)(this.looks(live, request));
   }
 
   /**

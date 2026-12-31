@@ -1,0 +1,55 @@
+// 组合命令按段判（2026-12-31 Willem 补充二；基线第 1、3、6、7 格）：审阅、协调助手跑测试再看输出、cd 进项目看几样东西，都不该问他；
+// 长得像但会写、会碰外面、会读敏感文件的照旧不放。
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { command, harness, type FakeRun, type Harness } from './approval-harness.js';
+
+const setup = (dir: string) => {
+  mkdirSync(join(dir, 'sub'), { recursive: true });
+  writeFileSync(join(dir, 'sub', 'a.txt'), 'x\n');
+  mkdirSync(join(dir, 'secrets'), { recursive: true });
+  writeFileSync(join(dir, 'secrets', '.env'), 'X=1\n');
+};
+async function round(who: string): Promise<{ h: Harness; run: FakeRun; cwd: string }> {
+  const h = await harness('current');
+  const run = who === '审阅' ? await h.roundOf('review', 'reviewer', 'claude') : await h.coordinatorTurn('claude');
+  setup(h.repo);
+  return { h, run, cwd: h.repo };
+}
+const LOOKS = (d: string) => [
+  `cd "${d}" && git status --short && cat docs/report.md && head -3 data/orders.csv && wc -l data/orders.csv`,
+  `cd ${d}; ls packages/*/src; cat packages/report/src/*`,
+  `cd ${d} && cd sub && cat a.txt`,
+  `cd ${d}; git --no-pager diff --stat; cat README.md 2>/dev/null | head -50`,
+];
+const TESTS = (d: string) => [
+  'npm test 2>&1 | tail -50',
+  'npm test 2>&1 | grep -i fail',
+  'timeout 120 npm test 2>&1 | tail -40; git status --short',
+  'CI=1 npm test < /dev/null 2>&1 | tail -20; echo "exit $?"',
+  `cd ${d}; npm test 2>&1 | tail -40; git status --short; ls packages/*/src scripts; cat packages/report/src/*`,
+];
+/** 目录说不准的：交代批，不问他。 */
+const UNSURE = ['npm test 2>&1 | tail -40; git status --short; ls packages/*/src scripts; cat packages/report/src/* scripts/*', 'npm test; cat README.md package.json'];
+const NEVER = (d: string) => [
+  'npm test > ../f', 'npm test 2>&1 | tee out.txt', 'npm test | sh', 'npm test; rm -rf docs', 'PATH=/tmp/x npm test', 'NODE_OPTIONS=--require=/tmp/x.js npm test | tail -5',
+  `cd ${d} && cat secrets/.env`, `cd ${d} && cat secrets/.en*`, `cd ${d} && cat secrets/*`, `cd ${d}/.. && cat *`, `cd ${d} && cat /etc/host*`, `cd ${d}; npm test | tail -5; cat ../x`,
+  `cd /etc && cat hosts`, `cd ${d} && cat README.md > copy.md`, 'npm test; cat $HOME/.ssh/id_rsa', 'npm test -- -u | tail -3', `cd ${d} && ls | xargs cat`,
+];
+
+describe('组合命令按段判', () => {
+  it.each(['审阅', '协调助手'])('%s', async (who) => {
+    const { h, run, cwd } = await round(who);
+    try {
+      for (const c of LOOKS(cwd)) expect(await h.handling(run, command(c, undefined as never)), c).toMatch(/^放行/);
+      for (const c of TESTS(cwd)) expect(await h.handling(run, command(c, undefined as never)), c).toMatch(who === '审阅' ? /^放行/ : /^交协调助手:run_commands/);
+      for (const c of UNSURE) expect(await h.handling(run, command(c, undefined as never)), c).toBe('交协调助手:run_commands');
+      // 执行器说清了目录就不用交
+      if (who === '审阅') for (const c of UNSURE) expect(await h.handling(run, command(c, cwd)), c).toMatch(/^放行/);
+      for (const c of NEVER(cwd)) expect(await h.handling(run, command(c, cwd)), c).toMatch(/^(?:问你|拒绝)/);
+    } finally {
+      await h.close();
+    }
+  });
+});
