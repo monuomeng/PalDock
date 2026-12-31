@@ -167,8 +167,8 @@ describe('个人空间的待办工具', () => {
     const run = await roundOf(0);
     const caller = gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
     const names = gateway.list(caller).map((t) => t.name);
-    // 偏好工具（P5-04）跟在待办工具后面
-    expect(names.slice(-6)).toEqual(['todo_add', 'todo_update', 'todo_list', 'pref_save', 'pref_list', 'pref_update']);
+    // 偏好工具（P5-04）、固定安静时段的工具跟在待办工具后面
+    expect(names.slice(-7)).toEqual(['todo_add', 'todo_update', 'todo_list', 'pref_save', 'pref_list', 'pref_update', 'quiet_hours']);
     const added = run.call('todo_add', { title: '交房租', plannedOn: '2026-12-20', importance: 3 }) as { id: string };
     expect(store.todos.get(added.id)).toMatchObject({ title: '交房租', plannedOn: '2026-12-20', importance: 3, source: 'assistant' });
     expect(run.call('todo_list')).toMatchObject({ todos: [{ id: added.id, title: '交房租' }] });
@@ -179,8 +179,8 @@ describe('个人空间的待办工具', () => {
     coordinator.send(project.sessionId, '记个事', 'say-2');
     const other = await roundOf(1);
     const projectCaller = gateway.authenticate(other.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!;
-    // 项目主对话那一轮 = 协调助手原来的那些 + 待办三个（只管这个项目的）+ 恰好 pref_save（P5-04）
-    expect(gateway.list(projectCaller).map((t) => t.name)).toEqual([...mcpToolsFor('coordinator', false).map((t) => t.name), 'todo_add', 'todo_update', 'todo_list', 'pref_save']);
+    // 项目主对话那一轮 = 协调助手原来的那些 + 待办三个（只管这个项目的）+ 恰好 pref_save（P5-04）+ quiet_hours
+    expect(gateway.list(projectCaller).map((t) => t.name)).toEqual([...mcpToolsFor('coordinator', false).map((t) => t.name), 'todo_add', 'todo_update', 'todo_list', 'pref_save', 'quiet_hours']);
     expect(other.call('todo_list')).toEqual({ today: '今天没有要做的待办。', todos: [] });
     expect(() => other.call('todo_update', { id: added.id, version: 1, note: 'x' })).toThrow('没有这条待办');
     other.reply('好');
@@ -718,7 +718,7 @@ describe('偏好：监督审 f35801d 的 E1–E10', () => {
     coordinator.send(session.sessionId, '以后汇报都先给结论吧', 'say-1');
     const run = await roundOf(0);
     expect(() => run.call('pref_save', { text: '汇报都先给结论', quote: '汇报都先给结论', replaces: rule.id })).toThrow('通知规则不能用 pref_save 顶掉');
-    expect(() => run.call('pref_save', { text: '下午两点到四点别打扰', quote: '汇报都先给结论' })).toThrow('通知这类（别打扰、静音、先别催）由 PalDock 自己认');
+    expect(() => run.call('pref_save', { text: '下午两点到四点别打扰', quote: '汇报都先给结论' })).toThrow('通知这类（别打扰、静音、先别催）由 PalDock 自己管');
     run.reply('好');
     expect(store.preferences.get(rule.id)!.status).toBe('active');
     expect(prefs()).toHaveLength(1);
@@ -738,7 +738,7 @@ describe('偏好：监督审 f35801d 的 E1–E10', () => {
     const run = await roundOf(0);
     expect(() => run.call('pref_update', { id: name.id, version: 99, action: 'delete' })).toThrow('这条偏好刚被改过');
     expect(store.preferences.get(name.id)).toBeDefined();
-    expect(() => run.call('pref_update', { id: rule.id, version: rule.version, action: 'edit', text: '以后下午别打扰' })).toThrow('通知规则不用工具改字');
+    expect(() => run.call('pref_update', { id: rule.id, version: rule.version, action: 'edit', text: '以后下午别打扰' })).toThrow('通知规则不用 pref_update 改字');
     expect(() => run.call('pref_update', { id: expired.id, version: expired.version, action: 'edit', text: '回复短一点' })).toThrow('已替换、已过期的不能改');
     expect(run.call('pref_update', { id: report.id, version: report.version, action: 'pause' })).toEqual({ applied: true, note: '回执 PalDock 发了，不用再复述' });
     expect(lastSystem(session.sessionId)).toBe('暂停了：「汇报简短」。在偏好页或说一声能恢复。');

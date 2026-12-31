@@ -5,6 +5,10 @@ import {
   isMcpTool,
   isPersonalTool,
   isWatchTool,
+  isQuietTool,
+  QUIET_TOOLS,
+  quietToolDefinitions,
+  type QuietToolArgs,
   isPreferenceTool,
   isMemoryTool,
   MEMBER_MEMORY_TOOLS,
@@ -226,10 +230,12 @@ export class McpGateway {
     const watch = round && this.deps.steward?.() ? watchToolDefinitions() : [];
     // 项目主对话里待办三个也列（只管这个项目的）；按对话列、不按轮列，表一变续用的会话就丢缓存，不该用的那一轮调了再拒
     const todos = round && !round.personal && this.deps.todos?.() ? projectTodoToolDefinitions() : [];
-    if (!this.inPersonalSpace(caller)) return [...tools, ...todos, ...prefs, ...watch, ...this.memoryTools(caller, round)];
+    // 固定的安静时段两边都有
+    const quiet = round ? quietToolDefinitions() : [];
+    if (!this.inPersonalSpace(caller)) return [...tools, ...todos, ...prefs, ...quiet, ...watch, ...this.memoryTools(caller, round)];
     // 个人空间（AU-16）：派工、计划、进程这些工具不列出来；协调助手多出待办工具（P5）
     const kept = tools.filter((t) => !PERSONAL_BLOCKED_TOOLS.has(t.name));
-    return caller.role === 'coordinator' ? [...kept, ...personalToolDefinitions(), ...prefs, ...watch] : kept;
+    return caller.role === 'coordinator' ? [...kept, ...personalToolDefinitions(), ...prefs, ...quiet, ...watch] : kept;
   }
 
   /** 这次 Run 在个人空间里（AU-16）。 */
@@ -292,6 +298,13 @@ export class McpGateway {
       const args = WATCH_TOOLS[tool].args.safeParse(rawArgs ?? {});
       if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
       return this.guarded(caller, actor, tool, () => this.runWatch(caller, args.data, round));
+    }
+    if (isQuietTool(tool)) {
+      const round = this.preferenceRound(caller, before);
+      if (!round) return deny('unauthorized', 'quiet_only', `${tool} 只在和你的对话里能用`);
+      const args = QUIET_TOOLS[tool].args.safeParse(rawArgs ?? {});
+      if (!args.success) return deny('bad_request', 'invalid_args', args.error.issues[0]?.message ?? '参数错误');
+      return this.guarded(caller, actor, tool, () => this.runQuiet(caller, args.data, round));
     }
     if (isMemoryTool(tool)) {
       const round = this.preferenceRound(caller, before);
@@ -399,7 +412,7 @@ export class McpGateway {
   /**
    * 偏好工具那一轮（P5-04）：协调助手在主对话里正在跑的那一轮（不是代批席位、不是协调代判），接着项目群的对话不算。
    * 个人空间的那一轮三个工具都有，项目里的只有 pref_save。
-   * before：这一轮在这次调用之前调过的 PalDock 工具；调过待办、偏好、记忆和 hostWordsOnly 那两个以外的（会读到任务输出）同用过执行器自己的工具一样算。
+   * before：这一轮在这次调用之前调过的 PalDock 工具；调过待办、偏好、记忆和 hostWordsOnly 那几个以外的（会读到任务输出）同用过执行器自己的工具一样算。
    * memory_recall 也算自己的工具（监督审 f4387e6 R1）：它查到的字每一轮都在「项目记忆」那一层里，拦它挡不住什么，反倒让「先查编号再改口、再忘」都不生效。
    */
   private preferenceRound(caller: McpCaller, before: ReadonlySet<string> = new Set()): PreferenceRound | undefined {
@@ -420,6 +433,12 @@ export class McpGateway {
     const steward = this.deps.steward?.();
     if (!steward) throw new CodedError('unavailable', '关注规则没启动');
     return steward.toolWatch(args, { sessionId: round.sessionId, workspaceId: round.workspaceId, ownWords: round.onlyPaldockTools ? round.ownWords : undefined, hereOnly: !this.userOrTaskRound(caller) });
+  }
+
+  private runQuiet(caller: McpCaller, args: QuietToolArgs, round: PreferenceRound): unknown {
+    const preferences = this.deps.preferences?.();
+    if (!preferences) throw new CodedError('unavailable', '偏好功能没启动');
+    return preferences.toolQuiet(args, round, { mayLook: this.userOrTaskRound(caller), focus: this.deps.delivery?.()?.view() });
   }
 
   private runMemory<N extends MemoryToolName>(tool: N, args: MemoryToolArgs<N>, workspaceId: string, round: PreferenceRound | undefined): unknown {
@@ -457,7 +476,7 @@ export class McpGateway {
   /**
    * 等你确认的改完成、要你验收的改成不要：只认这一轮是你本人直接说的一句话唤醒的，
    * 且到这次调用为止只调过下面点名的工具、没用过执行器自己的任何工具（读网页、读文件、跑命令都算；查工具定义不算）。判不了就不算。
-   * 点名的：待办工具，和 hostWordsOnly 那两个。
+   * 点名的：待办工具，和 hostWordsOnly 那几个。
    */
   private ownWordsOnly(caller: McpCaller, before: ReadonlySet<string>): boolean {
     if (![...before].every((t) => isPersonalTool(t) || this.hostWordsOnly(caller, t))) return false;
@@ -475,9 +494,9 @@ export class McpGateway {
     if (!this.userOrTaskRound(caller)) throw new CodedError('unauthorized', `这一轮不是用户本人说的，${instead}`);
   }
 
-  /** 返回里只有宿主写的字和他自己起的名字的两个工具，逐个点名：project_watch；set_focus（拿回过摘要、点名过任务的除外）。 */
+  /** 返回里只有宿主写的字和他自己起的名字的工具，逐个点名：project_watch、quiet_hours；set_focus（拿回过摘要、点名过任务的除外）。 */
   private hostWordsOnly(caller: McpCaller, tool: string): boolean {
-    return tool === 'project_watch' || (tool === 'set_focus' && !this.focusSummaryRead.has(caller.runId) && !this.focusTaskNamed.has(caller.runId));
+    return tool === 'project_watch' || tool === 'quiet_hours' || (tool === 'set_focus' && !this.focusSummaryRead.has(caller.runId) && !this.focusTaskNamed.has(caller.runId));
   }
 
   private run<N extends McpToolName>(caller: McpCaller, tool: N, args: McpToolArgs<N>, before: ReadonlySet<string>): unknown {

@@ -1,10 +1,11 @@
-import type { MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, HoldRule, StorePort } from '@paldock/contracts';
+import type { FocusView, MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, QuietToolArgs, HoldRule, StorePort, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { dayText, localDate, passedText, withLate, asksToForget, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { dayText, localDate, passedText, withLate, asksToForget, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, whenText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
 import type { MemoryService } from './memory-service.js';
 import { clearPersonalData, exportPersonalData } from './personal-data.js';
 import { personalSpaceOf } from './personal-space.js';
 import { HOST_SOURCE } from './stop-service.js';
+import { ASK_OWNER } from './todo-service.js';
 
 /**
  * 个人偏好（P5-04，契约见 docs/phases/p5-personal-assistant/plan.md「P5-04 数据契约」）。
@@ -49,7 +50,7 @@ const CANDIDATES_PER_ROUND = 5;
 /** 原话至少几个字才算对得上（一两个字的「以」「吧」哪句话里都有，监督审 f35801d E8）。 */
 const QUOTE_MIN = 4;
 const NOTIFY_REFUSED =
-  '通知这类（别打扰、静音、先别催）由 PalDock 自己认，记成偏好也不会照着执行。请用户照这几种说法说：以后上午别打扰 / 工作日中午别打扰 / 晚上十点以后完全静音 / 今天别催我；别的钟点到偏好页加一条通知时段。';
+  '通知这类（别打扰、静音、先别催）由 PalDock 自己管，记成偏好也不会照着执行。每天固定的安静时段用 quiet_hours，接下来几小时的用 set_focus；今天先别催，请用户说「今天别催我」。';
 
 /** pref_save 直接生效要的明确说法（触发这一轮的那条消息里得有）。 */
 const EXPLICIT = /记住|以后|别再|不要再|每次都/;
@@ -76,6 +77,15 @@ function withCurrentNames(rule: QuietRule | HoldRule, nameOf: ReadonlyMap<string
   if (!('except' in rule) || !rule.except) return rule;
   return { ...rule, except: rule.except.map((e) => ({ id: e.id, label: nameOf.has(e.id) ? `项目「${nameOf.get(e.id)}」` : '已删除的项目' })) };
 }
+
+/** 存一条通知时段的结果：存下了哪条、顶掉了哪几条、有没有因为改成完全静音去掉例外；一模一样的不存，same 是现有的那条。 */
+type SavedRule = { record: PreferenceRecord; overlapping: PreferenceRecord[]; droppedExcept: boolean } | { record: null; same: PreferenceRecord };
+
+type QuietToolResult =
+  | { applied: true; rules: { id: string; version: number; rule: string; scope: string; paused: boolean }[]; temporary: string }
+  | { applied: true; receipt: string; note: string }
+  | { applied: false; ask: string; note: string }
+  | { applied: false; reason: string };
 
 export class PreferenceService {
   private readonly now: () => Date;
@@ -294,7 +304,7 @@ export class PreferenceService {
     }
     if (args.action === 'edit') {
       if (!args.text) throw new CodedError('bad_request', 'edit 要给新的文字');
-      if (old.topic !== null) throw new CodedError('bad_request', '通知规则不用工具改字：请用户照说法重说一遍，或到偏好页改时段');
+      if (old.topic !== null) throw new CodedError('bad_request', '通知规则不用 pref_update 改字：时段用 quiet_hours 改，或请用户到偏好页改');
       this.editable(old);
       const own = ownClauses(round.ownWords.body, args.text, true);
       const text = oneLine(own ?? args.text);
@@ -477,33 +487,136 @@ export class PreferenceService {
    */
   rule(input: { id?: string | undefined; expectedVersion?: number | undefined; workspaceId?: string | null | undefined; from: string; to: string; days: QuietRule['days']; tier: QuietRule['tier'] }): { receipt: string } {
     const old = input.id ? this.store.preferences.get(input.id) : undefined;
-    // 改时段时点名的例外跟着走（改成完全静音的不带，回执说一句）
-    const oldExcept = old?.topic === 'notify.quiet' ? (old.rule as QuietRule | null)?.except : undefined;
-    const keepExcept = oldExcept && input.tier === 'quiet' ? { except: oldExcept } : {};
-    const built = ruleFor('notify.quiet', { v: 1, from: input.from, to: input.to, days: input.days, tier: input.tier, ...keepExcept });
-    if ('problem' in built) throw new CodedError('bad_request', built.problem);
-    const rule = built.rule as QuietRule;
     if (input.id && !old) throw new CodedError('not_found', '这条偏好已经不在了');
     if (old && old.version !== input.expectedVersion) throw new CodedError('conflict', '这条偏好刚被改过，页面已刷新，再改一次');
+    const saved = this.saveRule({ ...input, old, workspaceId: old ? old.workspaceId : (input.workspaceId ?? null) }, { source: 'settings' });
+    if (!saved.record) return { receipt: saved.same.id === old?.id ? '没有改动。' : `这条已经有了：${saved.same.text}。` };
+    this.store.audit.append('user', old ? 'pref.update' : 'pref.add', saved.record.id, 'ok');
+    return { receipt: this.savedText(saved, old !== undefined, (p) => p.text) };
+  }
+
+  /**
+   * 存一条通知时段（偏好页和 quiet_hours 共用）：old 是改哪一条；except 不给就是点名的例外照旧（改成完全静音的不带）。
+   * 和生效的一模一样的不存（same）；时段重叠的顶掉（overlapping）。
+   */
+  private saveRule(
+    input: { old: PreferenceRecord | undefined; workspaceId: string | null; from: string; to: string; days: QuietRule['days']; tier: QuietRule['tier']; except?: QuietRule['except'] },
+    from: Pick<NewPreference, 'source' | 'channel' | 'sourceQuote' | 'sourceMessageId' | 'sourceRunId'>,
+  ): SavedRule {
+    const { old, workspaceId } = input;
+    const oldExcept = old?.topic === 'notify.quiet' ? (old.rule as QuietRule | null)?.except : undefined;
+    const except = input.tier === 'quiet' ? (input.except ?? oldExcept) : input.except;
+    const built = ruleFor('notify.quiet', { v: 1, from: input.from, to: input.to, days: input.days, tier: input.tier, ...(except?.length ? { except } : {}) });
+    if ('problem' in built) throw new CodedError('bad_request', built.problem);
+    const rule = built.rule as QuietRule;
     if (old && (old.topic !== 'notify.quiet' || (old.status !== 'active' && old.status !== 'paused'))) throw new CodedError('bad_request', '只有生效或暂停的通知时段能改');
-    const workspaceId = old ? old.workspaceId : (input.workspaceId ?? null);
     if (workspaceId !== null && this.store.tasks.getWorkspace(workspaceId)?.kind !== 'project') throw new CodedError('bad_request', '通知时段只能加在长期或某个项目上');
     const scope: PreferenceScope = workspaceId === null ? 'long' : 'project';
     const same = (p: PreferenceRecord) => JSON.stringify(p.rule) === JSON.stringify(rule);
-    if (old && same(old)) return { receipt: '没有改动。' };
+    if (old && same(old)) return { record: null, same: old };
     const twin = this.store.preferences.active().find((p) => p.topic === 'notify.quiet' && p.scope === scope && p.workspaceId === workspaceId && p.id !== old?.id && same(p) && !this.expired(p));
-    if (twin) return { receipt: `这条已经有了：${twin.text}。` };
+    if (twin) return { record: null, same: twin };
     // 暂停着的改完还是暂停，暂停时不顶任何规则；恢复时才按新存一条算（监督审 f35801d J1）
     const paused = old?.status === 'paused';
-    const next: NewPreference = { scope, kind: 'notify', topic: 'notify.quiet', rule, text: quietRuleText(rule), status: paused ? 'paused' : 'active', source: 'settings', workspaceId };
+    const next: NewPreference = { scope, kind: 'notify', topic: 'notify.quiet', rule, text: quietRuleText(rule), status: paused ? 'paused' : 'active', workspaceId, ...from };
     const overlapping = paused ? [] : this.overlappingRules(next, old?.id);
     const olds = [...(old ? [old] : []), ...overlapping];
     const record = olds.length ? this.supersedeWith(olds, next) : this.create(next);
-    this.store.audit.append('user', old ? 'pref.update' : 'pref.add', record.id, 'ok');
-    const where = workspaceId ? `（只管项目「${this.store.tasks.getWorkspace(workspaceId)!.name}」的事）` : '';
-    const named = overlapping.length ? `原来的${overlapping.map((p) => `「${p.text}」`).join('、')}和它时段重叠，不再算了。` : '';
-    const dropped = oldExcept && !rule.except ? '完全静音没有例外，原来点名的项目不再单独叫你。' : '';
-    return { receipt: `${old ? '改好了' : '加好了'}：${record.text}${where}。${named}${dropped}` };
+    return { record, overlapping, droppedExcept: oldExcept !== undefined && input.tier === 'silent' };
+  }
+
+  /** 存好以后的回执。textOf：每一条怎么写（项目对话里别的项目的名字不写出来）。 */
+  private savedText({ record, overlapping, droppedExcept }: SavedRule & { record: PreferenceRecord }, edited: boolean, textOf: (p: PreferenceRecord) => string, everywhere = ''): string {
+    const where = record.workspaceId ? `（只管项目「${this.store.tasks.getWorkspace(record.workspaceId)!.name}」的事）` : everywhere;
+    const named = overlapping.length ? `原来的${overlapping.map((p) => `「${textOf(p)}」`).join('、')}和它时段重叠，不再算了。` : '';
+    const dropped = droppedExcept ? '完全静音没有例外，原来点名的项目不再单独叫你。' : '';
+    return `${edited ? '改好了' : '加好了'}：${textOf(record)}${where}。${named}${dropped}`;
+  }
+
+  /**
+   * quiet_hours（协调助手的工具，主对话那一轮）：每天固定的安静时段，列、加、改、暂停、恢复、删。增删改只认你本人那一轮、没读过外部内容的
+   * （和 set_focus 同一个条件），宿主发回执，固定的和临时的（focus）两样都写，临时的不动。只碰通知时段，别的编号一律当没有。
+   * 个人空间管长期的和各项目的；项目对话管这个项目的，管所有项目的要他说清（scope: all）才动。mayLook：这一轮能不能列。
+   */
+  toolQuiet(args: QuietToolArgs, round: PreferenceRound, { mayLook, focus }: { mayLook: boolean; focus: FocusView | undefined }): QuietToolResult {
+    const project = round.personal ? null : (this.store.tasks.getWorkspace(round.workspaceId) ?? null);
+    const all = this.store.preferences.all().filter((p) => p.topic === 'notify.quiet' && (p.status === 'active' || p.status === 'paused') && !this.expired(p) && (!project || p.workspaceId === null || p.workspaceId === project.id));
+    const textOf = (p: PreferenceRecord) => this.quietText(p, project);
+    // 免打扰来自固定时段的（rules 有字）不算临时的
+    const temporary = focus?.active && !focus.rules.length && focus.until ? `临时免打扰：开着，到 ${whenText(new Date(focus.until), this.now())}，没动。` : '临时免打扰：现在没开。';
+    if (args.action === 'list') {
+      if (!mayLook) throw new CodedError('unauthorized', '这一轮不是用户本人说的，不列他的安静时段；他要看，请他自己在对话里说或看偏好页');
+      const names = new Map(this.store.tasks.listWorkspaces().map((w) => [w.id, w.name]));
+      return { applied: true, rules: all.map((p) => ({ id: p.id, version: p.version, rule: textOf(p), scope: p.workspaceId ? `只管项目「${names.get(p.workspaceId) ?? '已删除的项目'}」` : '所有项目都算', paused: p.status === 'paused' })), temporary };
+    }
+    const words = round.onlyPaldockTools ? round.ownWords : undefined;
+    if (!words) return { applied: false, ask: '要改每天固定的安静时段吗？从几点到几点？', note: ASK_OWNER };
+    const failed = (reason: string): QuietToolResult => ({ applied: false, reason: `没改：${reason}` });
+    if (!project && args.scope === 'this_project') return failed('个人空间里没有「这个项目」；只管某个项目的，请他到那个项目的对话里说。');
+    if (args.action !== 'set' && args.id === undefined) return failed('要写是哪一条：先 list 拿编号和版本。');
+    const old = args.id === undefined ? undefined : all.find((p) => p.id === args.id);
+    if (args.id !== undefined && !old) return failed('没有这条时段。');
+    if (old && old.version !== args.version) return failed('版本对不上，这条可能刚被改过：先 list 再看。');
+    if (old?.workspaceId && args.scope === 'all') return failed('这条只管一个项目，改不成管所有项目的：另加一条管所有项目的，再删掉这条。');
+    if (project && old && !old.workspaceId && args.scope !== 'all') return { applied: false, ask: `「${textOf(old)}」管的是所有项目，不只这个。要一起改吗？`, note: `${ASK_OWNER}他说要，scope 填 all。` };
+    const done = (what: string, target: string, receipt: string): QuietToolResult => {
+      this.store.audit.append('assistant', what, target, 'ok');
+      const text = `${receipt}${temporary}`;
+      this.reply(round.sessionId, text);
+      return { applied: true, receipt: text, note: 'PalDock 已经发了回执，不用再说一遍' };
+    };
+    if (args.action === 'remove') {
+      const text = textOf(old!);
+      this.deps.publish(this.store.preferences.remove(old!.id).events);
+      return done('pref.delete', old!.id, `删了：${text}。要的话再说一遍。`);
+    }
+    if (args.action !== 'set') {
+      const pause = args.action === 'pause';
+      if (old!.status !== (pause ? 'active' : 'paused')) return failed(pause ? '这条已经暂停着了。' : '这条没有暂停，正在管着。');
+      const { record, overlapping } = this.setPaused(old!, pause);
+      const named = overlapping.length ? `原来的${overlapping.map((p) => `「${textOf(p)}」`).join('、')}和它时段重叠，不再算了。` : '';
+      return done('pref.update', record.id, pause ? `暂停了：${textOf(record)}。说一声就恢复。` : `恢复了：${textOf(record)}。${named}`);
+    }
+    return this.setQuiet(args, old, words, round, project, { failed, done });
+  }
+
+  private setQuiet(
+    { from, to, days, tier, exceptProjects, scope }: QuietToolArgs,
+    old: PreferenceRecord | undefined,
+    words: MessageRecord,
+    round: PreferenceRound,
+    project: WorkspaceRecord | null,
+    { failed, done }: { failed(reason: string): QuietToolResult; done(what: string, target: string, receipt: string): QuietToolResult },
+  ): QuietToolResult {
+    const was = old?.rule as QuietRule | undefined;
+    const hours = { from: from ?? was?.from, to: to ?? was?.to, days: days ?? was?.days ?? 'every', tier: tier ?? was?.tier ?? 'quiet' } as const;
+    if (!hours.from || !hours.to) return failed('要写从几点到几点。');
+    const named = exceptProjects?.map((name) => ({ name, found: this.store.tasks.listWorkspaces().filter((w) => w.kind === 'project' && w.name === name) }));
+    const wrong = named?.find((n) => n.found.length !== 1);
+    if (wrong) return failed(wrong.found.length ? `有 ${wrong.found.length} 个叫「${wrong.name}」的项目，分不清是哪一个。` : `没有叫「${wrong.name}」的项目，先问他是哪一个，不要自己挑。`);
+    const except = named?.map(({ found: [w] }) => ({ id: w!.id, label: `项目「${w!.name}」` }));
+    const built = ruleFor('notify.quiet', { v: 1, ...hours, ...(except?.length ? { except } : {}) });
+    if ('problem' in built) return failed(`${built.problem}。`);
+    if (project && !old && !scope) return { applied: false, ask: `「${quietRuleText(built.rule as QuietRule)}」只管这个项目，还是所有项目都算？`, note: `${ASK_OWNER}只管这个项目 scope 填 this_project，所有项目都算填 all。` };
+    const workspaceId = old ? old.workspaceId : project && scope === 'this_project' ? project.id : null;
+    if (workspaceId && except?.length) return failed('只管一个项目的时段没有例外可点。');
+    const saved = this.saveRule(
+      { old, workspaceId, from: hours.from, to: hours.to, days: hours.days, tier: hours.tier, ...(except ? { except } : {}) },
+      { source: 'own_words', channel: words.channel ?? 'desk', sourceMessageId: words.id, sourceQuote: looksSecret(words.body) ? null : words.body.slice(0, PREFERENCE_QUOTE_MAX), sourceRunId: round.runId },
+    );
+    // 例外是他这一轮点的名字，照写；以前点的，在项目对话里不写别的项目叫什么
+    const textOf = (p: PreferenceRecord) => (except?.length && p.id === saved.record?.id ? p.text : this.quietText(p, project));
+    if (!saved.record) return failed(saved.same.id === old?.id ? '和现在的一样。' : `已经有一条一样的了：${textOf(saved.same)}。`);
+    const paused = saved.record.status === 'paused' ? '这条还暂停着，要它管用就说恢复。' : '';
+    return done(old ? 'pref.update' : 'pref.add', saved.record.id, this.savedText(saved, old !== undefined, textOf, '（所有项目都算）') + paused);
+  }
+
+  /** 时段那一句。项目对话里，管所有项目的那几条点名的例外只写有几个，不写别的项目叫什么。 */
+  private quietText(p: PreferenceRecord, project: WorkspaceRecord | null): string {
+    const rule = withCurrentNames(p.rule as QuietRule, new Map(this.store.tasks.listWorkspaces().map((w) => [w.id, w.name]))) as QuietRule;
+    if (!project || !rule.except || rule.except.every((e) => e.id === project.id)) return quietRuleText(rule);
+    const { except, ...plain } = rule;
+    return `${quietRuleText(plain)}，点名的 ${except.length} 个项目除外`;
   }
 
   /** 一条在哪一层发给助手（选「全部」时算「没发给助手」用）：长期和私事按个人空间，项目级按那个项目，会话级按那个对话。 */
@@ -608,16 +721,16 @@ export class PreferenceService {
    * 暂停 / 恢复（偏好页和 pref_update 共用）。「先别催」不能暂停（不要了就删）。
    * 恢复一条通知时段按新存一条算：重叠的生效规则被顶掉，named 是回执里点名那句（监督审 f35801d J1）。
    */
-  private setPaused(old: PreferenceRecord, pause: boolean): { record: PreferenceRecord; named: string } {
+  private setPaused(old: PreferenceRecord, pause: boolean): { record: PreferenceRecord; overlapping: PreferenceRecord[]; named: string } {
     if (pause && old.topic === 'notify.hold') throw new CodedError('bad_request', '「先别催」不能暂停，不要了就删');
     const overlapping = !pause && old.topic === 'notify.quiet' ? this.overlappingRules(old, old.id) : [];
     if (overlapping.length === 0) {
       const change = this.store.preferences.update(old.id, old.version, { status: pause ? 'paused' : 'active' });
       this.deps.publish(change.events);
-      return { record: change.record, named: '' };
+      return { record: change.record, overlapping, named: '' };
     }
     const record = this.supersedeWith([old, ...overlapping], { ...this.copy(old), status: 'active' });
-    return { record, named: `原来的${overlapping.map((p) => `「${p.text}」`).join('、')}和它时段重叠，不再算了。` };
+    return { record, overlapping, named: `原来的${overlapping.map((p) => `「${p.text}」`).join('、')}和它时段重叠，不再算了。` };
   }
 
   private expired(p: PreferenceRecord): boolean {
@@ -627,7 +740,7 @@ export class PreferenceService {
   /** 改口要顶掉的那条：这一轮够得着的、还生效的；通知规则不行（只由用户那几种说法或偏好页改，监督审 f35801d E6）。 */
   private replaceable(id: string, round: PreferenceRound): PreferenceRecord {
     const old = this.store.preferences.get(id);
-    if (old?.topic) throw new CodedError('bad_request', '通知规则不能用 pref_save 顶掉：请用户照说法重说一遍，或到偏好页改时段');
+    if (old?.topic) throw new CodedError('bad_request', '通知规则不能用 pref_save 顶掉：时段用 quiet_hours 改，或请用户到偏好页改');
     const reachable = old && (old.scope === 'long' || (old.scope === 'project' ? old.workspaceId === round.workspaceId : old.sessionId === round.sessionId));
     if (!old || !reachable || (old.status !== 'active' && old.status !== 'paused')) throw new CodedError('not_found', `没有能改的偏好 ${id}`);
     if (old.kind === 'personal' && !round.personal) throw new CodedError('not_found', `没有能改的偏好 ${id}`);

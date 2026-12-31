@@ -37,6 +37,7 @@ export * from './inspection.js';
 export * from './steward.js';
 export * from './personal-tools.js';
 export * from './watch-tools.js';
+export * from './quiet-tools.js';
 export * from './mentions.js';
 export type * from './run-launches.js';
 export type * from './members.js';

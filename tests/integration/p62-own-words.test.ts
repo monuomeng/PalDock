@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpGateway } from '@paldock/application';
-import { memoryToolDefinitions, mcpToolsFor, personalToolDefinitions, preferenceToolDefinitions, projectTodoToolDefinitions, watchToolDefinitions, type AgentRole, type CommandArgsOf, type CommandName, type CommandResultOf } from '@paldock/contracts';
+import { memoryToolDefinitions, mcpToolsFor, personalToolDefinitions, preferenceToolDefinitions, projectTodoToolDefinitions, quietToolDefinitions, watchToolDefinitions, type AgentRole, type CommandArgsOf, type CommandName, type CommandResultOf } from '@paldock/contracts';
 import { LocalService } from '@paldock/local-service';
 import { createIpcPath, createToken, IpcClient } from '@paldock/platform';
 import { ClaudeAdapter, MOCK_CLAUDE_PATH } from '@paldock/runtime-claude';
@@ -84,7 +84,7 @@ it('设免打扰也一样：先查定义不挡，读过网页就拒', async () =
  * PalDock 不替执行器转接第三方的工具；哪天转接了，这里会红：第三方的工具挂在 paldock 名下，适配器分不出来，要重看 outside-words.ts。
  */
 it('网关给执行器列的工具，名字、说明、参数全来自宿主自己的几张表，没有第三方写的', async () => {
-  const host = new Set([...(['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const).flatMap((r) => [false, true].flatMap((on) => mcpToolsFor(r, on))), ...personalToolDefinitions(), ...projectTodoToolDefinitions(), ...preferenceToolDefinitions(), ...memoryToolDefinitions(), ...watchToolDefinitions()].map((t) => JSON.stringify(t)));
+  const host = new Set([...(['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const).flatMap((r) => [false, true].flatMap((on) => mcpToolsFor(r, on))), ...personalToolDefinitions(), ...projectTodoToolDefinitions(), ...quietToolDefinitions(), ...preferenceToolDefinitions(), ...memoryToolDefinitions(), ...watchToolDefinitions()].map((t) => JSON.stringify(t)));
   const gateway = (service as unknown as { mcp: McpGateway }).mcp;
   // 连着一个外部客户端也一样：它有自己的六个工具，不进执行器这边
   mkdirSync(join(root, 'repo'));

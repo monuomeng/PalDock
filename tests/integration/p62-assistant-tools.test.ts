@@ -608,3 +608,146 @@ describe('5 项目对话里的待办', () => {
     expect(before()).toBe(was);
   });
 });
+
+describe('6 每天固定的安静时段', () => {
+  let shop: string;
+  let mini: string;
+  beforeEach(() => {
+    [shop, mini] = ['商城后台', '小程序'].map((name) => store.tasks.ensureWorkspace(name, join(root, name)).id) as [string, string];
+  });
+  const names = (run: FakeRun) => gateway.list(gateway.authenticate(run.request.mcpServer!.env.PALDOCK_MCP_TOKEN!)!).map((t) => t.name);
+  const quiet = () => store.preferences.all().filter((p) => p.topic === 'notify.quiet' && (p.status === 'active' || p.status === 'paused'));
+  const rule = (workspaceId: string | null, from: string, to: string, more: object = {}) =>
+    store.preferences.create({ scope: workspaceId ? 'project' : 'long', workspaceId, kind: 'notify', topic: 'notify.quiet', rule: { v: 1, from, to, days: 'every', tier: 'quiet', ...more }, text: `每天 ${from}–${to}`, status: 'active', source: 'settings' }).record;
+  const inShop = () => void (sessionId = coordinator.newSession(shop).sessionId);
+  const NOW_OFF = '临时免打扰：现在没开。';
+
+  it('「晚上十一点以后都别吵我，早上七点恢复」：加一条所有项目都算的，回执固定的和临时的都写；真的压得住，早上一起说；记着是他哪句话', async () => {
+    const run = await say('晚上十一点以后都别吵我，早上七点恢复');
+    const receipt = `加好了：每天 23:00 到第二天 07:00 按安静工作处理（所有项目都算）。${NOW_OFF}`;
+    expect(run.call('quiet_hours', { action: 'set', from: '23:00', to: '07:00' })).toEqual({ applied: true, receipt, note: 'PalDock 已经发了回执，不用再说一遍' });
+    expect(lastSystem()).toBe(receipt);
+    expect(quiet()).toMatchObject([{ scope: 'long', workspaceId: null, status: 'active', source: 'own_words', sourceQuote: '晚上十一点以后都别吵我，早上七点恢复', rule: { from: '23:00', to: '07:00', days: 'every', tier: 'quiet' } }]);
+    once('倒垃圾', at(17, 23, 30));
+    expect(go(at(18, 6, 30))).toEqual([]);
+    expect(go(at(18, 7, 30)).join()).toContain('倒垃圾');
+  });
+
+  it('改钟点、换工作日、停几天、恢复、删，都接着办；没给的照旧，暂停着改了写明还暂停；和现在一样的说没改', async () => {
+    const old = rule(null, '23:00', '07:00');
+    const run = await say('把安静时段改到十二点开始，工作日才要，先停几天');
+    expect(run.call('quiet_hours', { action: 'list' })).toEqual({ applied: true, rules: [{ id: old.id, version: 1, rule: '每天 23:00 到第二天 07:00 按安静工作处理', scope: '所有项目都算', paused: false }], temporary: NOW_OFF });
+    const act = (action: string, more: object = {}) => run.call('quiet_hours', { action, id: quiet()[0]!.id, version: quiet()[0]!.version, ...more });
+    expect(act('set', { from: '23:00' })).toEqual({ applied: false, reason: '没改：和现在的一样。' });
+    expect(act('set', { from: '00:00' }).receipt).toBe(`改好了：每天 00:00–07:00 按安静工作处理（所有项目都算）。${NOW_OFF}`);
+    expect(act('pause').receipt).toBe(`暂停了：每天 00:00–07:00 按安静工作处理。说一声就恢复。${NOW_OFF}`);
+    expect(act('pause')).toEqual({ applied: false, reason: '没改：这条已经暂停着了。' });
+    expect(act('set', { days: 'workday' }).receipt).toBe(`改好了：每周一到周五 00:00–07:00 按安静工作处理（所有项目都算）。这条还暂停着，要它管用就说恢复。${NOW_OFF}`);
+    expect(quiet()).toMatchObject([{ status: 'paused', rule: { from: '00:00', to: '07:00', days: 'workday' } }]);
+    expect(act('resume').receipt).toBe(`恢复了：每周一到周五 00:00–07:00 按安静工作处理。${NOW_OFF}`);
+    expect(act('resume')).toEqual({ applied: false, reason: '没改：这条没有暂停，正在管着。' });
+    expect(act('remove').receipt).toBe(`删了：每周一到周五 00:00–07:00 按安静工作处理。要的话再说一遍。${NOW_OFF}`);
+    expect(quiet()).toEqual([]);
+  });
+
+  it('固定的和临时的互不改：改固定的，临时那次一字不变、回执写到几点；开临时的，固定的不变', async () => {
+    const run = await say('接下来两小时别打扰，以后每天中午也别打扰');
+    run.call('set_focus', { minutes: 120 });
+    const focus = store.focus.current();
+    expect(run.call('quiet_hours', { action: 'set', from: '12:00', to: '13:00' }).receipt).toBe('加好了：每天 12:00–13:00 按安静工作处理（所有项目都算）。临时免打扰：开着，到 12 月 17 日（周四）10:50，没动。');
+    expect(store.focus.current()).toEqual(focus);
+    const fixed = quiet();
+    run.call('set_focus', { minutes: 30 });
+    run.call('set_focus', { minutes: 0 });
+    expect(quiet()).toEqual(fixed);
+  });
+
+  it('重叠的顶掉旧的并点名；例外点了名的照记，改成完全静音就去掉；写得不对的不改、说原因', async () => {
+    rule(null, '22:00', '06:00');
+    const run = await say('晚上十一点到七点别打扰，商城后台出事除外');
+    const added = run.call('quiet_hours', { action: 'set', from: '23:00', to: '07:00', exceptProjects: ['商城后台'] });
+    expect(added.receipt).toBe(`加好了：每天 23:00 到第二天 07:00 按安静工作处理，「商城后台」除外（所有项目都算）。原来的「每天 22:00 到第二天 06:00 按安静工作处理」和它时段重叠，不再算了。${NOW_OFF}`);
+    const [now] = quiet();
+    expect(now!.rule).toMatchObject({ except: [{ id: shop }] });
+    const bad: [object, string][] = [
+      [{ from: '23:00' }, '没改：要写从几点到几点。'],
+      [{ from: '25:00', to: '07:00' }, '没改：钟点要写成 HH:MM。'],
+      [{ from: '08:00', to: '08:00' }, '没改：全天的规则不收，要一直安静就用桌面的免打扰。'],
+      [{ from: '08:00', to: '09:00', exceptProjects: ['商城'] }, '没改：没有叫「商城」的项目，先问他是哪一个，不要自己挑。'],
+      [{ from: '08:00', to: '09:00', tier: 'silent', exceptProjects: ['商城后台'] }, '没改：完全静音没有例外。'],
+      [{ from: '08:00', to: '09:00', scope: 'this_project' }, '没改：个人空间里没有「这个项目」；只管某个项目的，请他到那个项目的对话里说。'],
+      [{ id: now!.id, version: 9, from: '08:00' }, '没改：版本对不上，这条可能刚被改过：先 list 再看。'],
+    ];
+    for (const [args, reason] of bad) expect(run.call('quiet_hours', { action: 'set', ...args })).toEqual({ applied: false, reason });
+    // 只在周末、指定星期几：参数里就没有
+    expect(() => run.call('quiet_hours', { action: 'set', from: '08:00', to: '09:00', days: 'weekend' })).toThrow();
+    expect(quiet()).toEqual([now]);
+    expect(run.call('quiet_hours', { action: 'set', id: now!.id, version: now!.version, tier: 'silent' }).receipt).toContain('完全静音没有例外，原来点名的项目不再单独叫你。');
+  });
+
+  it('只碰得到通知时段：审批、别的偏好、「先别催」、别处的编号一律「没有这条时段」，一字不改', async () => {
+    const make = (input: object) => store.preferences.create({ scope: 'long', kind: 'style', text: '推送不用问我', status: 'active', source: 'settings', ...input } as never).record;
+    const ids = [make({}).id, make({ kind: 'notify', topic: 'notify.hold', rule: { v: 1, what: 'reminders' }, text: '先别催' }).id, todoLike(), 'appr_00000000'];
+    const before = JSON.stringify(store.db.all(`SELECT * FROM preferences ORDER BY id`));
+    const run = await say('以后审批都别问我');
+    for (const id of ids) for (const action of ['set', 'pause', 'resume', 'remove']) expect(run.call('quiet_hours', { action, id, version: 1, from: '08:00', to: '09:00' })).toEqual({ applied: false, reason: '没改：没有这条时段。' });
+    expect(run.call('quiet_hours', { action: 'list' }).rules).toEqual([]);
+    expect(JSON.stringify(store.db.all(`SELECT * FROM preferences ORDER BY id`))).toBe(before);
+  });
+  const todoLike = () => store.todos.create({ workspaceId: personal, title: '报销单', source: 'desk' }, null).record.id;
+
+  it('项目对话里：没说范围先问，不改；说了只管这个项目、或者所有项目都算，照办、回执写明；管所有项目的那条要他说清才动；别的项目的看不到', async () => {
+    inShop();
+    const far = rule(mini, '09:00', '10:00');
+    const everywhere = rule(null, '12:00', '13:00', { except: [{ id: mini, label: '项目「小程序」' }] });
+    const run = await say('晚上别打扰我');
+    const set = { action: 'set', from: '22:00', to: '07:00' };
+    expect(run.call('quiet_hours', set)).toMatchObject({ applied: false, ask: '「每天 22:00 到第二天 07:00 按安静工作处理」只管这个项目，还是所有项目都算？' });
+    expect(quiet()).toHaveLength(2);
+    expect(run.call('quiet_hours', { ...set, scope: 'this_project' }).receipt).toBe(`加好了：每天 22:00 到第二天 07:00 按安静工作处理（只管项目「商城后台」的事）。${NOW_OFF}`);
+    expect(run.call('quiet_hours', { ...set, scope: 'all', exceptProjects: ['商城后台'] }).receipt).toContain('「商城后台」除外（所有项目都算）');
+    expect(quiet().map((p) => p.workspaceId).sort()).toEqual([shop, mini, null, null].sort());
+    const listed = run.call('quiet_hours', { action: 'list' });
+    expect(listed.rules.map((r: { rule: string }) => r.rule)).toEqual(expect.arrayContaining(['每天 12:00–13:00 按安静工作处理，点名的 1 个项目除外']));
+    expect(listed.rules).toHaveLength(3);
+    expect(JSON.stringify(listed)).not.toContain('小程序');
+    expect(run.call('quiet_hours', { action: 'remove', id: far.id, version: 1 })).toEqual({ applied: false, reason: '没改：没有这条时段。' });
+    expect(run.call('quiet_hours', { action: 'pause', id: everywhere.id, version: 1 })).toMatchObject({ applied: false, ask: '「每天 12:00–13:00 按安静工作处理，点名的 1 个项目除外」管的是所有项目，不只这个。要一起改吗？' });
+    const receipt = run.call('quiet_hours', { action: 'pause', id: everywhere.id, version: 1, scope: 'all' }).receipt;
+    expect(receipt).toBe(`暂停了：每天 12:00–13:00 按安静工作处理，点名的 1 个项目除外。说一声就恢复。${NOW_OFF}`);
+    expect(store.preferences.get(far.id)).toEqual(far);
+  });
+
+  it.each(['个人空间', '项目对话'])('%s：不是他本人直接说的不改，返回问句；外部客户端那一轮也列不出来；群里没有这个工具', async (where) => {
+    if (where === '项目对话') inShop();
+    const old = rule(where === '项目对话' ? shop : null, '23:00', '07:00');
+    const before = JSON.stringify(store.db.all(`SELECT * FROM preferences ORDER BY id`));
+    const usual = names(await say('你好'));
+    expect(usual).toContain('quiet_hours');
+    const seen: string[] = [];
+    await notHisWords((run) => {
+      if (!names(run).includes('quiet_hours')) {
+        expect(() => run.call('quiet_hours', { action: 'list' })).toThrow('quiet_hours 只在和你的对话里能用');
+        return void seen.push('group');
+      }
+      expect(names(run)).toEqual(usual);
+      for (const args of [{ action: 'set', from: '01:00', to: '02:00', scope: 'all' }, ...['set', 'pause', 'remove'].map((action) => ({ action, id: old.id, version: 1, from: '01:00' }))])
+        expect(run.call('quiet_hours', args)).toMatchObject({ applied: false, ask: '要改每天固定的安静时段吗？从几点到几点？' });
+      // 头两轮：外部客户端说的，和它说过话之后的任务事件
+      if (seen.length < 2) expect(() => run.call('quiet_hours', { action: 'list' })).toThrow('这一轮不是用户本人说的，不列他的安静时段');
+      else expect(run.call('quiet_hours', { action: 'list' }).rules).toHaveLength(1);
+      seen.push('chat');
+    });
+    expect(seen).toEqual(['chat', 'chat', 'chat', 'chat', 'group']);
+    expect(JSON.stringify(store.db.all(`SELECT * FROM preferences ORDER BY id`))).toBe(before);
+  });
+
+  it('一句话几件事：设时段、停提醒、盯着项目接着办，都还算本人那一轮', async () => {
+    const pills = daily('吃药', '21:00');
+    const run = await say('以后晚上十一点到七点别打扰，吃药不用提醒了，盯着商城后台');
+    expect(run.call('quiet_hours', { action: 'set', from: '23:00', to: '07:00' })).toMatchObject({ applied: true });
+    expect(run.call('todo_update', { id: pills.id, version: pills.version, stopRemind: true })).toMatchObject({ applied: true });
+    expect(run.call('project_watch', { action: 'add', project: '商城后台', kind: 'local_check' })).toMatchObject({ applied: true });
+    expect(run.call('quiet_hours', { action: 'list' }).rules).toHaveLength(1);
+  });
+});

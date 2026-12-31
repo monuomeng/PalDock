@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mcpToolsFor, personalToolDefinitions, projectTodoToolDefinitions, watchToolDefinitions } from '@paldock/contracts';
+import { mcpToolsFor, personalToolDefinitions, projectTodoToolDefinitions, quietToolDefinitions, watchToolDefinitions } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setCoordinatorEval } from './coordinator-eval.js';
 import { coordinatorInstructions, mainInstructions, personalSpaceInstructions } from './prompts.js';
@@ -44,6 +44,13 @@ describe('评估开关（research-task-analysis.md 2.5）', () => {
     expect(texts().personal).toContain('project_watch');
     const roles = ['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const;
     for (const role of roles) for (const on of [false, true]) expect(mcpToolsFor(role, on).map((t) => t.name)).not.toContain('project_watch');
+  });
+
+  it('固定安静时段的工具（0.6.0-p6.2）：单独一张表钉住；六个角色的工具表和说明里都没有，由网关只在主对话那一轮列出', () => {
+    expect(sha(JSON.stringify(quietToolDefinitions()))).toBe('3b469843daf9d8477a63b62f2d3706d066758d4acafe2d49ceb0146385ca25e4');
+    for (const text of Object.values(texts())) expect(text).not.toContain('quiet_hours');
+    const roles = ['coordinator', 'developer', 'tester', 'reviewer', 'docs', 'researcher'] as const;
+    for (const role of roles) for (const on of [false, true]) expect(mcpToolsFor(role, on).map((t) => t.name)).not.toContain('quiet_hours');
   });
 
   it('关着：六个角色的工具表和 92c7aef 逐字节相同（reply_in_group 不列出）；开着专业助手多一个 reply_in_group', () => {

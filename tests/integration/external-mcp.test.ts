@@ -262,7 +262,7 @@ describe('对外 MCP 接口（试验）', () => {
     }
   });
 
-  it('外部客户端经对外接口发话：项目待办的三个工具都办不成，库不变；读对话消息看不到个人和别的项目的待办；他本人说的照样能记', { timeout: 60_000 }, async () => {
+  it('外部客户端经对外接口发话：项目待办、固定安静时段的工具都办不成，库不变；读对话消息看不到个人和别的项目的待办；他本人说的照样能记', { timeout: 60_000 }, async () => {
     const { call, dataRoot } = await boot();
     const [ws, far] = [await call('workspace.add', { rootPath: repo('one') }), await call('workspace.add', { rootPath: repo('two') })];
     const { token } = await call('external.create', { name: 'Outside', workspaceIds: [ws.id] });
@@ -270,7 +270,7 @@ describe('对外 MCP 接口（试验）', () => {
     bridges.push(mcp);
     const [session] = (await mcp.tool('list_sessions', { projectId: ws.id })).value.sessions as { sessionId: string }[];
     const db = new DatabaseSync(join(dataRoot, 'paldock.db'));
-    const rows = () => JSON.stringify([db.prepare(`SELECT * FROM todos ORDER BY id`).all(), db.prepare(`SELECT * FROM todo_triggers ORDER BY id`).all()]);
+    const rows = () => JSON.stringify([db.prepare(`SELECT * FROM todos ORDER BY id`).all(), db.prepare(`SELECT * FROM todo_triggers ORDER BY id`).all(), db.prepare(`SELECT * FROM preferences ORDER BY id`).all()]);
     const ended = () => (db.prepare(`SELECT count(*) AS n FROM runs WHERE session_id = ? AND ended_at IS NOT NULL`).get(session!.sessionId) as { n: number }).n;
     const tools = (...list: [string, object][]) => `帮个忙 [mock:tools ${JSON.stringify(list)}]`;
     /** 他在桌面说一句，等助手回完。 */
@@ -287,13 +287,14 @@ describe('对外 MCP 接口（试验）', () => {
       const mine = db.prepare(`SELECT id, version FROM todos WHERE workspace_id = ? AND status = 'todo'`).get(ws.id) as { id: string; version: number };
       expect(mine).toBeDefined();
       const before = rows();
-      const text = tools(['todo_add', { title: '塞进来的' }], ['todo_list', {}], ['todo_update', { ...mine, status: 'cancelled' }], ['todo_update', { ...mine, note: '改了' }]);
+      const text = tools(['todo_add', { title: '塞进来的' }], ['todo_list', {}], ['todo_update', { ...mine, status: 'cancelled' }], ['todo_update', { ...mine, note: '改了' }], ['quiet_hours', { action: 'list' }], ['quiet_hours', { action: 'set', from: '00:00', to: '23:59', scope: 'all' }]);
       await mcp.tool('send_message', { sessionId: session!.sessionId, text, waitSeconds: 20 });
       expect(rows()).toBe(before);
       const read = JSON.stringify((await mcp.tool('read_messages', { sessionId: session!.sessionId })).value);
       // 助手那一轮确实调了、被拒了，拒的话里也没有标题
       expect(read).toContain('要改这个项目的待办吗？是哪一条、改成什么？');
-      expect(read).toContain('不列这个项目的待办');
+      expect(read).toContain('不列他的安静时段');
+      expect(read).toContain('要改每天固定的安静时段吗？');
       expect(read).not.toMatch(/私事甲|别处乙/);
     } finally {
       db.close();
