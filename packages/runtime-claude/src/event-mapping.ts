@@ -74,9 +74,9 @@ function writesOf(toolName: string, input: Record<string, unknown>, path: string
 }
 
 /** 审批决定 → `can_use_tool` 的响应体。批准时原样带回参数，不让执行器换成别的输入。 */
-export function permissionResponse(decision: RuntimeApprovalDecision, input: Record<string, unknown>): unknown {
+export function permissionResponse(decision: RuntimeApprovalDecision, input: Record<string, unknown>, note?: string): unknown {
   if (decision === 'allow_once') return { behavior: 'allow', updatedInput: input };
-  return { behavior: 'deny', message: decision === 'cancel' ? 'PalDock 已取消这次操作' : 'PalDock 拒绝了这次操作' };
+  return { behavior: 'deny', message: decision === 'cancel' ? 'PalDock 已取消这次操作' : note ? `PalDock 拒绝了这次操作：${note}` : 'PalDock 拒绝了这次操作' };
 }
 
 interface ModelUsage {

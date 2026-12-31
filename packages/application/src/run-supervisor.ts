@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { AgentRole, errorKindOf, REMOTE_CHANGE_PURPOSE, runtimeErrorKind } from '@paldock/contracts';
 import type {
   CheckCommand,
@@ -138,6 +138,7 @@ import { landingSession } from './landing-session.js';
 import { bringsOutsideWords } from './outside-words.js';
 import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { HOST_SOURCE } from './stop-service.js';
+import { credentialRead, envNames, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
@@ -179,8 +180,9 @@ const NO_OPERANDS =
 
 /**
  * 跑测试、只看东西的组合命令（lookSteps，2026-12-31 基线第 6、7 格 npm test 2>&1 | tail -50）：从 base 起按顺序走，cd 的目录、文件操作数、
- * 只读段碰到的路径（通配符按现在匹配到的文件）都要在 own 里、不敏感。不成立返回 null；成立时 tests 是有没有跑测试，
- * sure 是目录说不说得准：执行器没说现在在哪（cwd 为空）、又没有先 cd 到绝对路径，带文件操作数的就说不准，由调用方交代批。
+ * 搜索的位置、只读段碰到的路径（通配符按现在匹配到的文件）都要在 own 里、不敏感。不成立返回 null；成立时 tests 是有没有跑测试，
+ * sure 是目录说不说得准。执行器没说现在在哪（cwd 为空）时：Claude 的 Shell 只会停在项目里（出去了会自己退回来），
+ * 所以项目根下就有的相对路径算说得准；找不到的说不准，由调用方交代批。
  */
 interface SafeSteps {
   tests: boolean;
@@ -198,16 +200,26 @@ function safeSteps(command: string, own: string, cwd: string | undefined, shell:
       dir = resolve(dir, step.dir);
       if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory() || !isInsideReal(own, dir)) return null;
     } else if (step.kind === 'text') {
-      if (step.files.length > 0 && !known) sure = false;
-      if (!step.files.every((f) => statSync(resolve(dir, f), { throwIfNoEntry: false })?.isFile() && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return null;
+      if (!known && step.files.some((f) => !existsSync(resolve(dir, f)))) {
+        if (step.files.some((f) => isAbsolute(f) || PARENT_DIR.test(f) || sensitive(resolve(dir, f)))) return null;
+        sure = false;
+      } else if (!step.files.every((f) => statSync(resolve(dir, f), { throwIfNoEntry: false })?.isFile() && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return null;
+    } else if (step.kind === 'search') {
+      if (step.paths.some((p) => !isInsideReal(own, resolve(dir, p)) || sensitive(resolve(dir, p)) || (!known && PARENT_DIR.test(p)))) return null;
+      if (!known && step.paths.some((p) => !existsSync(resolve(dir, p)))) sure = false;
     } else if (step.kind === 'readonly' && !NO_OPERANDS.test(step.text)) {
-      sure &&= known;
+      sure &&= known || /^git\s/.test(step.text) || operandsExist(step.text, dir);
       const text = expandGlobs(step.text, dir);
       if (text === null || !coordinatorReadOnly(text, { cwd: dir, roots: [own], shell, sensitive })) return null;
     }
   }
   return { tests: steps.some((s) => s.kind === 'test'), sure };
 }
+
+const PARENT_DIR = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+/** 一段里不是选项、数字、通配符的词，都是 dir 下现在就有的东西（通配符另外按现在匹配到的展开）。 */
+const operandsExist = (text: string, dir: string): boolean =>
+  (text.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).slice(1).every((w) => /^-|^\d+$|[*?]/.test(w) || existsSync(resolve(dir, w.replace(/["']/g, ''))));
 
 /**
  * 决定 83 的形状（delegableShape）在自己的目录 own 里成立：从 base 起按顺序走，cd 的目录要真实存在、在 own 之内（之后从它算），
@@ -390,7 +402,9 @@ interface LiveRun {
   worktree: string | undefined;
   handle: RuntimeRun | undefined;
   /** 拿到 handle 之前就要回复的审批（事件可能先于 start() 的返回值送达），拿到后补发。 */
-  pendingReplies: [string, RuntimeApprovalDecision][];
+  pendingReplies: [string, RuntimeApprovalDecision, string?][];
+  /** 这一轮因为会读到凭据挡回去的次数（按命令或文件记），第二次就问你，不来回挡。 */
+  credentialHints: Map<string, number>;
   /** approvalId → 执行器请求 ID；回复时原样带回。 */
   approvals: Map<string, string>;
   output: string;
@@ -1059,15 +1073,15 @@ export class RunSupervisor {
     this.reply(live, nativeId, decision);
   }
 
-  private reply(live: LiveRun, nativeId: string, decision: RuntimeApprovalDecision): void {
+  private reply(live: LiveRun, nativeId: string, decision: RuntimeApprovalDecision, note?: string): void {
     // 批准的写文件请求：内容记成写入证据
     const writes = live.writeRequests.get(nativeId);
     live.writeRequests.delete(nativeId);
     if (writes && decision === 'allow_once') this.recordWrites(live, writes);
     // 没批的命令不会跑：Claude 先报工具调用开始、再来要权限，拒绝后不一定报结束，不能一直算「有命令在跑」（4.7 第 2 条）
     if (decision !== 'allow_once') live.command = undefined;
-    if (live.handle) live.handle.respondApproval(nativeId, decision);
-    else live.pendingReplies.push([nativeId, decision]);
+    if (live.handle) live.handle.respondApproval(nativeId, decision, ...(note ? [note] : []));
+    else live.pendingReplies.push(note ? [nativeId, decision, note] : [nativeId, decision]);
   }
 
   /** 助手的写入证据（路径统一成相对项目目录、`/` 分隔；项目目录外的不记）。 */
@@ -1254,7 +1268,7 @@ export class RunSupervisor {
       if (resumed) this.publish([store.runs.addNotice(live.run.id, 'resume_failed', reason)]);
       return this.finishFailed(live, reason, error instanceof ReasonError ? 'not_ready' : `${resumed ? 'resume' : 'start'}_${errorKindOf(error)}`);
     }
-    for (const [nativeId, decision] of live.pendingReplies.splice(0)) live.handle.respondApproval(nativeId, decision);
+    for (const reply of live.pendingReplies.splice(0)) live.handle.respondApproval(...reply);
     if (this.stopping) return live.handle.dispose();
     // 启动期间这次 Run 已经收尾（例如叫停后启动失败之外的收尾路径）：起来的执行器直接结束，不留孤儿进程
     if (this.live.get(live.subtask.id) !== live) return live.handle.dispose();
@@ -1463,6 +1477,7 @@ export class RunSupervisor {
       worktree: subtask.worktreePath ?? undefined,
       handle: undefined,
       pendingReplies: [],
+      credentialHints: new Map(),
       approvals: new Map(),
       delegated: new Map(),
       seat: !!run.sessionId && this.deps.store.coordinator.getMainSession(run.sessionId)?.lane === 'delegate',
@@ -1844,7 +1859,7 @@ export class RunSupervisor {
   private onApprovalRequest(live: LiveRun, original: RuntimeApprovalRequest): void {
     // 审批说明、命令原文、执行器自述先脱敏再用（2026-11-30：远端地址里可能带令牌，不进审批卡片和审计）；
     // 脱敏只换掉凭据本身，路径和命令结构不变，不影响下面的分类
-    const request = redactRequest(original);
+    let request = redactRequest(original);
     // 宿主直接放行（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：worktree 内的文件改动，
     // 以及 Claude 在 worktree 内跑的普通命令。Codex 的 workspace-write 沙箱本来就不会为这些来要审批，它来审批的命令
     // 都是要越过沙箱的，照旧审批；不认识的执行器同样按越过沙箱对待。规则见 domain 的 classifyCommand / isAutoApproved。
@@ -1905,13 +1920,22 @@ export class RunSupervisor {
       }
       if (this.asksRemoteChange(live, request)) return;
       // 读 git 凭据（.git/config、.git-credentials，2026-11-30 Willem 定）：远端地址可能带令牌，一律问你，不当成盘点或项目内命令放行
-      if (request.kind === 'command' && SENSITIVE_GIT.test(request.command ?? '')) return this.askApproval(live, request, 'sensitive');
-      if (this.asksGit(live, request)) return;
+      // 点名看远端地址的（git remote -v）宿主先跑一遍：没有凭据的按只列名字往下判，有凭据的把去掉凭据的结果给它（2026-12-31）
+      if (request.kind === 'command' && SENSITIVE_GIT.test(request.command ?? '')) {
+        const look = remoteLook(request.command!, own);
+        if (!look || ('command' in look && SENSITIVE_GIT.test(look.command))) return this.askApproval(live, request, 'sensitive');
+        if ('redacted' in look) return this.refuseWithNote(live, request, 'deny:git_remote_redacted', `远端地址里带着凭据，这条命令没有执行。去掉凭据后的结果：\n${look.redacted}\n去掉看远端地址的那一段，再运行其余部分。`);
+        request = { ...request, command: look.command };
+      }
       // 叫醒看长任务结果的那一轮：只读这个子任务长任务的日志文件（在数据目录里，整个数据目录算敏感），只放行这几个文件本身（AU-14）
       if (this.readsOnlyJobLogs(live, request)) {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:read_job_log');
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
+      if (this.guardsCredentials(live, request)) return;
+      // 搜索里排除掉的名字（--exclude=.env）不是要读的东西，后面的规则按去掉它们判；审批里给人看的仍是原文
+      if (request.kind === 'command' && request.command) request = { ...request, command: withoutExcludes(request.command) };
+      if (this.asksGit(live, request)) return;
       // 只读工具要读允许范围之外的路径：按分层处理（2026-11-26 已定），不走下面的通用放行规则
       if (request.readPaths?.length) {
         // 读本仓库已登记的工作树（任务授权的读范围）：和只读盘点一样由宿主放行（P4-18 实测：清理旧工作树前要先看里面的文件）
@@ -2001,6 +2025,39 @@ export class RunSupervisor {
     if (!git) return false;
     this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), `ask:git:${git.kind}`);
     this.askApproval(live, request, undefined);
+    return true;
+  }
+
+  /** 拒绝，并告诉执行器为什么、可以怎么换。 */
+  private refuseWithNote(live: LiveRun, request: RuntimeApprovalRequest, result: string, note: string): void {
+    this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), result);
+    this.reply(live, request.nativeRequestId, 'deny', note);
+  }
+
+  /**
+   * 会把真实凭据读进模型上下文的（2026-12-31 Willem 决定 3，不看角色、运行方式和授权，不交代批）：
+   * - 读 .env：第一次先把变量名给它（不带值），这一轮里还要读的问你；别的凭据文件直接问你；
+   * - 递归搜索会扫到的：第一次告诉它怎么排除，原样再来的问你。
+   */
+  private guardsCredentials(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    const root = live.worktree!;
+    const ctx = { cwd: request.cwd, root, shell: request.shell, sensitive: (p: string) => this.sensitive(p) };
+    const found = request.kind === 'command' ? credentialRead(request.command ?? '', ctx) : request.readPaths?.length ? toolRead(request, ctx) : null;
+    if (!found) return false;
+    const key = found.kind === 'sweep' ? `sweep:${request.command ?? request.detail}` : found.files.map((f) => resolve(f)).sort().join('\n');
+    const times = (live.credentialHints.get(key) ?? 0) + 1;
+    live.credentialHints.set(key, times);
+    const name = (file: string) => (isInsideReal(root, file) ? relative(root, file).replace(/\\/g, '/') : basename(file));
+    if (times === 1 && found.kind === 'sweep') {
+      this.refuseWithNote(live, request, 'deny:credential_sweep', `这次搜索会扫到凭据文件${found.files.length > 0 ? `（${found.files.slice(0, 5).map(name).join('、')}）` : ''}，没有执行。${found.hint}，再搜一次。`);
+      return true;
+    }
+    if (times === 1 && found.kind === 'read' && found.files.every((f) => isEnvFile(f) && isInsideReal(root, f))) {
+      const names = found.files.map((f) => `${name(f)} 里的变量名：${envNames(f).join('、') || '没有认出来'}`).join('\n');
+      this.refuseWithNote(live, request, 'deny:env_names', `真实的 .env 不直接读，没有执行。\n${names}\n只需要变量名就按这个继续；确实需要值，把读取单独再发一次，会转给用户批准。`);
+      return true;
+    }
+    this.askApproval(live, request, 'sensitive');
     return true;
   }
 

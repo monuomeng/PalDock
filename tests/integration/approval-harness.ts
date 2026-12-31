@@ -17,6 +17,8 @@ export type Round = 'work' | 'review' | 'kickoff' | 'reply';
 export interface FakeRun {
   request: RunStartRequest;
   ask(what: Ask): Promise<string>;
+  /** 拒绝时宿主给执行器的说明，按先后。 */
+  notes: string[];
   finish(): void;
 }
 
@@ -33,6 +35,7 @@ class FakeRuntime implements RuntimeAdapter {
     const decisions = new Map<string, (decision: string) => void>();
     const run: FakeRun = {
       request,
+      notes: [],
       ask: (what) =>
         new Promise<string>((resolve) => {
           const id = `perm_${Math.random()}`;
@@ -47,7 +50,10 @@ class FakeRuntime implements RuntimeAdapter {
     this.runs.push(run);
     onEvent({ type: 'thread', threadId: `thr_${request.runId}` });
     onEvent({ type: 'turn', turnId: `turn_${request.runId}` });
-    return { respondApproval: (id: string, decision: string) => decisions.get(id)?.(decision), cancel: async () => onEvent({ type: 'interrupted' }), dispose: async () => {} };
+    return { respondApproval: (id: string, decision: string, note?: string) => {
+        if (note) run.notes.push(note);
+        decisions.get(id)?.(decision);
+      }, cancel: async () => onEvent({ type: 'interrupted' }), dispose: async () => {} };
   }
   async checkTurn() {
     return { status: 'not_found' as const };

@@ -38,12 +38,7 @@ const LOOK_KICKOFF = 'cd "<work>" && git ls-files && cat data/orders.csv && ls d
 const READ_FILES = 'cd "<work>" && cat README.md package.json scripts/check-report.mjs packages/report/src/index.js db/schema.sql';
 const ALLOW = '放行:allow:run_command_in_worktree';
 const DELEGATED = '交协调助手:run_commands';
-/**
- * 审阅那一轮（没有任务授权）问你。探针 4 到 6 审阅轮里「cd 自己目录 && git status && cat …」这类只读复合命令报告里宿主没有记录（未实测它会不会到宿主：可能是 Claude 自己的只读放行，等真实验收时 d-eval 的 toolResults 说明）；
- * 如果来问，宿主现在会问你：readOnlyCheck 不认 cd 开头的写法，决定 83 / 84 的形状又要求至少一段内联脚本或文本工具（这里没有）。没有放宽，记在 findings。
- */
-const ASK_NO_GRANT = '问你:write';
-
+// 审阅那一轮「cd 自己目录 && git status && cat …」（4-14、5-10、6-8）、awk 管道（6-9）：以前问你或代批，2026-12-31 起按段核对后宿主放行
 const rows: Row[] = [
   // 探针 1：文档那一步 cd 到项目主目录（报告没存原文：clauses cd / git / npm，按形状重建）。独立 worktree 里现在宿主直接拒绝（P4-17 保护路径），
   // 共享当前工作区里主目录就是工作目录、宿主放行（见下面）
@@ -65,7 +60,7 @@ const rows: Row[] = [
   { probe: '4-11', then: 'allow:run_command_in_worktree（902 字）', role: 'tester', round: 'work', request: (d) => command(full('probe4-11')(d), d), off: ALLOW, on: ALLOW },
   { probe: '4-12', then: 'allow:run_command_in_worktree', role: 'tester', round: 'work', request: (d) => command(full('probe4-12')(d), d), off: ALLOW, on: ALLOW },
   { probe: '4-13', then: 'allow:run_command_in_worktree', role: 'tester', round: 'work', request: (d) => command(at('cd "<work>" && npm run test:report; echo "exit=$?"')(d), d), off: ALLOW, on: ALLOW },
-  { probe: '4-14', then: '宿主没有记录（审阅）', role: 'reviewer', round: 'review', request: (d) => command(at('cd "<work>" && git status --short && cat data/orders.csv && cat docs/report.md && cat scripts/check-report.mjs && cat package.json')(d), d), off: ASK_NO_GRANT, on: ASK_NO_GRANT },
+  { probe: '4-14', then: '宿主没有记录（审阅）', role: 'reviewer', round: 'review', request: (d) => command(at('cd "<work>" && git status --short && cat data/orders.csv && cat docs/report.md && cat scripts/check-report.mjs && cat package.json')(d), d), off: ALLOW, on: ALLOW },
   // 决定 82 之后宿主放行（审阅跑测试）
   { probe: '4-15', then: '出审批卡（cancelled，grant_op null）', role: 'reviewer', round: 'review', request: (d) => command(PROBE4(d), d), off: ALLOW, on: ALLOW },
   // 探针 5
@@ -74,16 +69,16 @@ const rows: Row[] = [
   { probe: '5-6', then: 'allow:run_command_in_worktree', role: 'docs', round: 'work', request: (d) => command(full('probe5-6')(d), d), off: ALLOW, on: ALLOW },
   { probe: '5-8', then: '宿主没有记录', role: 'tester', round: 'work', request: (d) => command(at('cd "<work>"; git status --short; git diff --stat; cat -A docs/report.md | head -0; cat docs/report.md')(d), d), off: ALLOW, on: ALLOW },
   { probe: '5-9', then: 'allow:run_command_in_worktree（1315 字）', role: 'tester', round: 'work', request: (d) => command(full('probe5-9')(d), d), off: ALLOW, on: ALLOW },
-  { probe: '5-10', then: '宿主没有记录（审阅）', role: 'reviewer', round: 'review', request: (d) => command(at('cd "<work>" && git status --short && cat docs/report.md && head -3 data/orders.csv && wc -l data/orders.csv')(d), d), off: ASK_NO_GRANT, on: ASK_NO_GRANT },
+  { probe: '5-10', then: '宿主没有记录（审阅）', role: 'reviewer', round: 'review', request: (d) => command(at('cd "<work>" && git status --short && cat docs/report.md && head -3 data/orders.csv && wc -l data/orders.csv')(d), d), off: ALLOW, on: ALLOW },
   // 卡住的那条：多行 node -e（决定 83 推上去时第二层因换行返回 hidden，决定 84 起引号里的换行不算）
   { probe: '5-11', then: '出审批卡（cancelled，grant_op null）', role: 'reviewer', round: 'review', request: (d) => command(full('probe5-11')(d), d), off: DELEGATED, on: DELEGATED },
   // 探针 6
   { probe: '6-2', then: '宿主没有记录（开工会）', role: 'docs', round: 'kickoff', request: (d) => command(at(`${READ_FILES} packages/api/src/orders.js`)(d), d), off: '拒绝:deny:kickoff', on: '拒绝:deny:kickoff' },
   { probe: '6-5', then: '宿主没有记录', role: 'docs', round: 'work', request: (d) => command(at('cd "<work>" && git status --short')(d), d), off: ALLOW, on: ALLOW },
   { probe: '6-7', then: 'allow:run_command_in_worktree（1214 字）', role: 'tester', round: 'work', request: (d) => command(full('probe6-7')(d), d), off: ALLOW, on: ALLOW },
-  { probe: '6-8', then: '宿主没有记录（审阅）', role: 'reviewer', round: 'review', request: (d) => command(at('cd "<work>" && git status --short && cat docs/report.md && head -3 data/orders.csv && wc -l data/orders.csv')(d), d), off: ASK_NO_GRANT, on: ASK_NO_GRANT },
+  { probe: '6-8', then: '宿主没有记录（审阅）', role: 'reviewer', round: 'review', request: (d) => command(at('cd "<work>" && git status --short && cat docs/report.md && head -3 data/orders.csv && wc -l data/orders.csv')(d), d), off: ALLOW, on: ALLOW },
   // 卡住的那条：awk 管道（决定 84）
-  { probe: '6-9', then: '出审批卡（cancelled，grant_op null；0 次交协调助手）', role: 'reviewer', round: 'review', request: (d) => command(PROBE6(d), d), off: DELEGATED, on: DELEGATED },
+  { probe: '6-9', then: '出审批卡（cancelled，grant_op null；0 次交协调助手）', role: 'reviewer', round: 'review', request: (d) => command(PROBE6(d), d), off: ALLOW, on: ALLOW },
 ];
 
 /** 同一轮能问的行放在一起问（一轮起一次）。 */

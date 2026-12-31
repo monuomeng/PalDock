@@ -49,7 +49,8 @@ const SENSITIVE_UNDER_HOME = [
 const SENSITIVE_ANYWHERE =
   /(?:^|\/)\.git\/(?:.*\/)?(?:config|config\.worktree|credentials|fetch_head)$|(?:^|\/)(?:\.git-credentials|[._]netrc)$|(?:^|\/)\.(?:aws|ssh|gnupg|kube|azure)\/|(?:^|\/)\.docker\/config\.json$/;
 
-const SENSITIVE_NAME = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain))$/;
+/** .env.example 这类样例里没有真值，不算（按真实路径另判一次，链到 .env 的照旧算）。 */
+const SENSITIVE_NAME = /^(\.env(?!\.(?:example|sample|template|dist)$)(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain))$/;
 /**
  * 第四轮探测：包管理器、数据库、容器的凭据文件，Java 密钥库，名字是 credentials、secrets、secret 的数据文件
  * （没有扩展名，或是 json、yml、toml、ini、env 这类配置格式；源码 credentials.ts 不算）。不分大小写。
@@ -78,7 +79,7 @@ export function isSensitivePath(path: string, home: string, extraRoots: readonly
 export type ReadRoute = 'inside' | 'own_output' | 'sensitive' | 'coordinator' | 'user';
 
 /**
- * 分层：都在项目里 → inside；有敏感路径 → sensitive（只能你批）；都是这一轮生成的 → own_output（自动放行）；
+ * 分层：有敏感路径（项目里的也算）→ sensitive（只能你批）；都在项目里 → inside；都是这一轮生成的 → own_output（自动放行）；
  * 协调助手能判断（发起读取的不是协调助手自己、项目有主会话）→ coordinator；其余 → user。
  */
 export function routeRead(input: {
@@ -88,10 +89,11 @@ export function routeRead(input: {
   createdThisRun: (path: string) => boolean;
   coordinatorAvailable: boolean;
 }): ReadRoute {
+  // 项目里的凭据也只能你批（2026-12-31 Willem 决定 3）
+  if (input.paths.some(input.sensitive)) return 'sensitive';
   const outside = input.paths.filter((p) => !input.inside(p));
   if (input.paths.length > 0 && outside.length === 0) return 'inside';
   if (input.paths.length === 0) return 'user';
-  if (outside.some(input.sensitive)) return 'sensitive';
   if (outside.every(input.createdThisRun)) return 'own_output';
   return input.coordinatorAvailable ? 'coordinator' : 'user';
 }
