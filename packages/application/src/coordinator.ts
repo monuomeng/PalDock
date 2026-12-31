@@ -210,11 +210,15 @@ export class CoordinatorService {
     this.schedule(sessionId);
   }
 
-  /** 正常退出时留下、还压着没处理的他说的话在哪些对话里。 */
-  heldMessages(): string[] {
-    const { coordinator } = this.store;
+  /** 正常退出时留下、还压着没处理的他要的事在哪些对话里：说的话，点的「交给助手看看」（handOver）。 */
+  heldAsks(): { sessionId: string; handOver: boolean }[] {
+    const { coordinator, inspection } = this.store;
     if (!this.held) return [];
-    return coordinator.sessionsWithPendingWakes().filter((id) => this.heldBack(id) && coordinator.pendingWakes(id).some((w) => w.trigger === 'user_message'));
+    return coordinator.sessionsWithPendingWakes().filter((id) => this.heldBack(id)).flatMap((sessionId) => {
+      const wakes = coordinator.pendingWakes(sessionId);
+      const said = wakes.some((w) => w.trigger === 'user_message');
+      return [...(said ? [{ sessionId, handOver: false }] : []), ...(wakes.some((w) => inspection.isHandOverWake(w.id)) ? [{ sessionId, handOver: true }] : [])];
+    });
   }
 
   private lastPending(): number {

@@ -866,7 +866,7 @@ export class LocalService {
 
   /** 正常退出后重开，提醒一次还停着哪几件：相关的对话里各写一条，他在电脑前时弹一句；都只在电脑上，不往手机发。 */
   private tellStopped(since: Date, plans: readonly string[]): void {
-    const items = stoppedAtQuit(this.store, since, { sessionOfTask: (id) => this.coordinator.sessionOfTask(id), heldMessages: this.coordinator.heldMessages(), plans });
+    const items = stoppedAtQuit(this.store, since, { sessionOfTask: (id) => this.coordinator.sessionOfTask(id), heldAsks: this.coordinator.heldAsks(), plans });
     if (items.length === 0) return;
     for (const sessionId of new Set(items.map((i) => i.sessionId))) {
       if (!sessionId || !this.store.coordinator.getMainSession(sessionId)) continue;

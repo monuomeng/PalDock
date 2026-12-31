@@ -32,7 +32,7 @@ export interface StoppedItem {
  * 重开后还停着的：退出那时打断的步骤和单个任务、没审完的审阅、没回完的话、改回等他确认的计划。
  * since：退出开始的时候，更早就停着的不算。
  */
-export function stoppedAtQuit(store: StorePort, since: Date, deps: { sessionOfTask(taskId: string): string | undefined; heldMessages: readonly string[]; plans: readonly string[] }): StoppedItem[] {
+export function stoppedAtQuit(store: StorePort, since: Date, deps: { sessionOfTask(taskId: string): string | undefined; heldAsks: readonly { sessionId: string; handOver: boolean }[]; plans: readonly string[] }): StoppedItem[] {
   const steps = store.attention.list({ judging: false }).flatMap((item: AttentionItem): StoppedItem[] => {
     const subtask = item.subtaskId ? store.tasks.getSubtask(item.subtaskId) : undefined;
     if (!subtask || Date.parse(subtask.updatedAt) < since.getTime()) return [];
@@ -46,8 +46,10 @@ export function stoppedAtQuit(store: StorePort, since: Date, deps: { sessionOfTa
     const task = store.tasks.getTask(store.plans.getPlan(id)?.taskId ?? '');
     return task ? [{ sessionId: deps.sessionOfTask(task.id) ?? null, name: `计划「${task.title}」`, how: '本来会自动开始，现在等你确认' }] : [];
   });
-  const messages = deps.heldMessages.map((sessionId): StoppedItem => ({ sessionId, name: '你最后说的那句话', how: '还没回完，在这里说一声就一起处理' }));
-  return [...steps, ...plans, ...messages];
+  const asks = deps.heldAsks.map(({ sessionId, handOver }): StoppedItem =>
+    handOver ? { sessionId, name: '你点的「交给助手看看」', how: '还没看完，在这里说一声就接着看' } : { sessionId, name: '你最后说的那句话', how: '还没回完，在这里说一声就一起处理' },
+  );
+  return [...steps, ...plans, ...asks];
 }
 
 const SHOWN = 3;
