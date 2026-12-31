@@ -20,6 +20,15 @@ describe('powershell -EncodedCommand 换成 -Command', () => {
     expect(plain(`powershell -enc ${enc('读 文件')}`)).toBe('powershell -Command "读 文件"');
   });
 
+  it('写在 Start-Process 参数里的，用逗号分开的也算', () => {
+    const [value, plain] = [enc('gc conf/.env'), `-Command 'gc conf/.env'`];
+    expect(plainEncoded(`Start-Process powershell -ArgumentList "-NoProfile -enc ${value}"`).command).toBe(`Start-Process powershell -ArgumentList "-NoProfile ${plain}"`);
+    for (const c of [`Start-Process powershell "-enc ${value}"`, `saps pwsh -a '-enc','${value}'`, `Start-Process powershell -ArgumentList -enc,${value}`, `saps pwsh @('-NoProfile', '-enc', '${value}')`]) expect(plainEncoded(c).scripts, c).toEqual(['gc conf/.env']);
+    expect(plainEncoded("Start-Process powershell -ArgumentList '-NoProfile','-enc',$b").unread).toBe(true);
+    const other = "Start-Process powershell -ArgumentList '-Command','npm test'";
+    expect(plainEncoded(other)).toEqual({ command: other, scripts: [], unread: false });
+  });
+
   it.each(['powershell -enc abc', 'powershell -EncodedCommand notbase64!!', 'powershell -enc $x', 'powershell -enc', `powershell -enc ${btoa('ls -la')}x`, `powershell -enc ${enc('a\u0000b')}`, `powershell -enc ${enc('')}`, `cmd /c "powershell -enc ${enc(`gc "a" 'b'`)}"`])('解不出来的标出来：%s', (command) => {
     expect(plainEncoded(command)).toEqual({ command, scripts: [], unread: true });
   });

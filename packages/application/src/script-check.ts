@@ -294,10 +294,10 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   const lookIn = (written: string): void => {
     // 套了一层外壳的（bash -c '…'、cmd /c "…"）先看里面那一段（eval、iex 里的 cd 出得来，按不知道在哪个目录算），再看外面剩下的
     let text = written;
-    for (const { script } of wrappedScripts(written)) {
+    for (const { script, started } of wrappedScripts(written)) {
       if (inside(script, dir, false) && EVALUATES.test(written)) lost = true;
       // 分不出段的，里面那一段看不全，外面连它一起再看一遍
-      if (segments(script) !== null) text = text.replace(script, '');
+      if (!started && segments(script) !== null) text = text.replace(script, '');
     }
     const cd = isComputed(text) && CD_WORD.test(text) ? null : cdTarget(text);
     // cd $(npm run x)：替换里的命令在换目录之前跑

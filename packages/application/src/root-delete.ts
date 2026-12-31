@@ -14,12 +14,12 @@ export function deletesRoot(command: string, own: string, from: readonly string[
     let source: string | null = null;
     for (const { text: written, piped } of parts) {
       let text = written;
-      for (const { script } of wrappedScripts(written)) {
+      for (const { script, started } of wrappedScripts(written)) {
         const before = dirs;
         const hit = walk(script);
         dirs = before;
         if (hit) return true;
-        if (segments(script) !== null) text = text.replace(script, '');
+        if (!started && segments(script) !== null) text = text.replace(script, '');
       }
       const cd = cdTarget(text);
       if (cd !== null) {

@@ -1,5 +1,6 @@
 import { commandLiterals, inlineCode } from './inline-code.js';
 import { typographicReadings } from './shell-words.js';
+import { startedCommands } from './start-options.js';
 import { wrappedScripts } from './user-only.js';
 import type { ApprovalContentFields } from '@paldock/contracts';
 import {
@@ -407,35 +408,15 @@ const pythonModule: Special = (words, i, walk) => {
   return undefined;
 };
 
-/** Start-Process 的选项（可以缩写到不混淆为止）：不带值的开关、程序、参数；别的都带一个值。 */
-const SP_SWITCH = /^-(?:wa|n|pa|l|u|wh|con|verbo|d)/i;
-const SP_FILE = /^-(?:f|ps)/i;
-const SP_ARGS = /^-a/i;
-/** Start-Process -FilePath x -ArgumentList "a b"（选项名可以不写）：程序和参数拼起来再认。 */
-const startProcess: Special = (words, i, walk) => {
-  const args = words.slice(i + 1);
-  const found = startReadings(args)
-    .filter(([file]) => file)
-    .map((call) => scan(call.join(' ').replace(/,/g, ' '), deeper(walk)))
-    .find(Boolean);
-  return { found: found ?? null };
+/** Start-Process -FilePath x -ArgumentList "a b"：程序和参数拼起来再认。 */
+const startProcess: Special = (words, i, walk) => ({
+  found: startedCommands(words.slice(i + 1)).map((command) => scan(command, deeper(walk))).find(Boolean) ?? null,
+});
+/** start 在 PowerShell 里就是 Start-Process，在 cmd 里是另一条命令：没认出来的接着按 cmd 的规矩认。 */
+const startEither: Special = (words, i, walk) => {
+  const step = startProcess(words, i, walk) as { found: RemoteChange | null };
+  return step.found ? step : undefined;
 };
-
-/** 三种读法：按选项的规矩认；万一认错了，再把每个选项都当开关、都当带一个值，各读一遍。 */
-function startReadings(args: readonly string[]): string[][] {
-  const [file, list, bare] = [[], [], []] as [string[], string[], string[]];
-  for (let i = 0; i < args.length; i++) {
-    const [, name = '', inline] = /^(-[^:]*):?(.*)$/s.exec(args[i]!) ?? [];
-    const into = !name ? bare : SP_FILE.test(name) ? file : SP_ARGS.test(name) ? list : null;
-    if (into === null && SP_SWITCH.test(name)) continue;
-    // 用逗号写的几个值算一个
-    const value = name ? [inline || (args[++i] ?? '')] : [args[i]!];
-    while (value.at(-1)!.endsWith(',') && i + 1 < args.length) value.push(args[++i]!);
-    into?.push(value.join(' '));
-  }
-  const loose = [args.filter((a) => !a.startsWith('-')), args.filter((a, k) => !a.startsWith('-') && !args[k - 1]?.startsWith('-'))];
-  return [[file[0] ?? bare.shift() ?? '', list[0] ?? bare.shift() ?? ''], ...loose.map((words) => words.slice(0, 2))];
-}
 
 /** find -exec / -execdir / -ok / -okdir 后面到 ; 或 + 为止是一条命令；find 自己也算一个。 */
 const findExec: Special = (words, i, walk) => {
@@ -474,6 +455,7 @@ const SPECIAL: Record<string, Special> = {
   command: (words, i) => (/^-[vV]$/.test(words[i + 1] ?? '') ? { found: null } : undefined), // command -v x 是查找，不运行
   'start-process': startProcess,
   saps: startProcess,
+  start: startEither,
   find: findExec,
   concurrently,
   deno: denoRun,

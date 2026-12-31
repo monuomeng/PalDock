@@ -76,6 +76,9 @@ const BYPASS: readonly string[] = [
   '& "C:\\tools\\scp.exe" a host:b', 'Start-Process npm -ArgumentList publish', 'Start-Process -FilePath npm -ArgumentList "publish","--access","public"',
   "Start-Process npm 'publish'", 'Start-Process npm publish -Wait', "Start-Process -Wait -WindowStyle Hidden npm 'publish','--access','public'", 'Start-Process -FilePath npm publish',
   'Start-Process -NoN npm -ArgumentList publish', 'Start-Process -Wa npm publish', 'Start-Process -Pass npm -Args publish', 'Start-Process -Wait:$false npm -ArgumentList publish', 'Start-Process -WindowSt Hidden npm publish',
+  'start -ea Stop npm publish', 'start -wa SilentlyContinue npm -ArgumentList publish', 'Start-Process -ea Stop -Wa npm publish', 'Start-Process -Verb open npm publish', "Start-Process npm -ArgumentList @('publish')", "Start-Process npm @('publish','--tag','x') -Wait",
+  'Start-Process powershell "-Command npm publish"', 'powershell Start-Process -ea Stop npm publish',
+  'start -WindowStyle Hidden npm publish', "start npm 'publish','--tag','x'", "start -Wait npm publish,'--tag','x'",
   'start "" npm publish', 'xargs -n1 npm publish', 'wsl npm publish', 'wsl -e npm publish', 'nice -n 5 ssh host',
 ];
 

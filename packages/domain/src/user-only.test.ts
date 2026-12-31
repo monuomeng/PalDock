@@ -23,7 +23,7 @@ describe('只能由用户批的几类', () => {
   });
   it('外壳里面、加了引号的程序名也看；写在字符串里的不算', () => {
     for (const c of ["bash -c 'pbpaste'", 'sh -c "pbpaste | head -1"', 'powershell -Command "Get-Clipboard"', 'powershell.exe -NoProfile -Command Get-Clipboard', "pwsh -c 'Get-Clipboard'", 'cmd /c "powershell Get-Clipboard"', 'powershell -ExecutionPolicy Bypass -c "gcb"', "/bin/bash -lc 'a && pbpaste'"]) expect(userOnly(c)?.kind, c).toBe('clipboard');
-    for (const c of ["bash -c 'sudo ls'", '"sudo" ls', 'cmd /c ""gsudo" ls"', 'cmd /c "g"sudo" ls"', 'powershell -Command "g""sudo"" ls"', 'powershell -Command "g`"sudo`" ls"', 'powershell -Command """gsudo"" ls"', 'su\\do ls', 'a && s\\udo ls', 'bash -c "su\\do ls"', 'bin\\"runas" /user:x cmd', '.\\bin\\"gsudo" ls', 'cmd /c \'bin\\"runas" /user:x cmd\'', 's""udo ls', 'su -c ls', 'su root -c "ls"', 'pkexec ls', 'gsudo ls', 'Start-Process a -Verb RunAs', 'powershell -Command "Start-Process a -Verb RunAs"', '& "sudo" ls', 'a | "sudo" b', 'bash -euo pipefail -c "sudo ls"', 'eval "sudo ls"', 'iex "runas /user:x cmd"', '"C:\\Program Files\\Git\\bin\\bash.exe" -c "sudo ls"']) expect(userOnly(c)?.kind, c).toBe('elevated');
+    for (const c of ["bash -c 'sudo ls'", '"sudo" ls', 'cmd /c ""gsudo" ls"', 'cmd /c "g"sudo" ls"', 'powershell -Command "g""sudo"" ls"', 'powershell -Command "g`"sudo`" ls"', 'powershell -Command """gsudo"" ls"', 'su\\do ls', 'a && s\\udo ls', 'bash -c "su\\do ls"', 'bin\\"runas" /user:x cmd', '.\\bin\\"gsudo" ls', 'cmd /c \'bin\\"runas" /user:x cmd\'', 's""udo ls', 'su -c ls', 'su root -c "ls"', 'pkexec ls', 'gsudo ls', 'Start-Process a -Verb RunAs', "(New-Object -ComObject Shell.Application).ShellExecute('git', 'status', '', 'runas')", 'powershell -Command "Start-Process a -Verb RunAs"', '& "sudo" ls', 'a | "sudo" b', 'bash -euo pipefail -c "sudo ls"', 'eval "sudo ls"', 'iex "runas /user:x cmd"', '"C:\\Program Files\\Git\\bin\\bash.exe" -c "sudo ls"']) expect(userOnly(c)?.kind, c).toBe('elevated');
     for (const c of ['git commit -m "bash -c \'sudo x\'"', "bash -c 'echo sudo'", "bash -c 'grep -rn pbpaste a'", 'cat su', 'grep "sudo" a', 'echo "sudo"', 'bash scripts/su.sh', 'powershell -File a.ps1', 'npm run su']) expect(userOnly(c), c).toBeNull();
     expect(userOnly('bash -c "cat //nas/a/b"', 'posix', true)?.kind).toBe('network_path');
     expect(userOnly(`bash -c "npm test; node -e \\"require('child_process').execSync('pbpaste')\\""`)?.kind).toBe('clipboard');
@@ -40,6 +40,12 @@ describe('只能由用户批的几类', () => {
     for (const c of [...plain, "Start-Process git -ArgumentList '-C','a' -Wait", 'Start-Process git "-credential x"', 'Start-Process node "-v"', 'Start-Process node "-c" a.js', 'Start-Process git status "-Verb" open', "Start-Process git 'a-verb' x", 'echo "Start-Process git status -Verb Print"', 'git log --grep Start-Process -Verb']) expect(userOnly(c, 'powershell'), c).toBeNull();
     // cmd 的 start、macOS 上叫 start 的程序，选项是另一套
     for (const c of ['start npm run dev -p 3000', 'start "" -x a.txt']) expect(userOnly(c, 'posix'), c).toBeNull();
+  });
+  it('Start-Process 起的那条命令也看', () => {
+    for (const c of ['Start-Process powershell -ArgumentList "-Command Get-Clipboard"', `Start-Process powershell -ArgumentList '-Command','Get-Clipboard'`, 'start powershell "-c Get-Clipboard"'])
+      expect(userOnly(c, 'powershell')?.kind, c).toBe('clipboard');
+    for (const c of ['Start-Process gsudo ls', 'Start-Process powershell "-Command sudo ls"', 'saps -Wait cmd -a "/c gsudo ls"']) expect(userOnly(c, 'powershell')?.kind, c).toBe('elevated');
+    for (const c of ['Start-Process npm test', 'Start-Process powershell -ArgumentList "-Command npm test"', 'start "" notes-about-sudo.md']) expect(userOnly(c, 'powershell'), c).toBeNull();
   });
 
   it('剪贴板、提权只看命令的位置', () => {

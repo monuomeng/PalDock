@@ -3,8 +3,10 @@
  * 参数名按 PowerShell 的规矩认缩写（-e、-ec、-enc）；写在 -Command、-File 或脚本文件后面的是那个脚本自己的参数，不算。
  */
 const PROGRAM = String.raw`(?<![\w-])(?:powershell|pwsh)(?:\.exe)?["']?`;
-const OPTIONS = String.raw`(?:\s+[-/–—](?!e(?:c|n\w*)?(?=[\s:"']|$)|c(?:o\w*)?(?=[\s:]|$)|f(?:i\w*)?(?=[\s:]|$))\w+(?:(?::|\s+)(?![-/–—])[\w.]+)?)*`;
-const ENCODED = new RegExp(String.raw`(${PROGRAM}${OPTIONS})\s+[-/–—]e(?:c|n\w*)?(?:(?=["']?\s*(?:$|[;|&)}]))|(?:\s*:\s*|\s+)(["']?)([^\s;|&<>()"']*)\2)`, 'gi');
+/** Start-Process powershell -ArgumentList "-enc …"：参数名和开头的引号隔在中间。 */
+const LISTED = String.raw`(?:\s+-a\w*(?=\s))?(?:\s+(?:@?\(\s*)?["'](?=[-/–—]))?`;
+const OPTIONS = String.raw`(?:(?:\s+|(?<=["']))[-/–—](?!e(?:c|n\w*)?(?=[\s:"']|$)|c(?:o\w*)?(?=[\s:]|$)|f(?:i\w*)?(?=[\s:]|$))\w+(?:(?::|\s+)(?![-/–—])[\w.]+)?)*`;
+const ENCODED = new RegExp(String.raw`(${PROGRAM}${LISTED}${OPTIONS})(?:\s+|(?<=["']))[-/–—]e(?:c|n\w*)?(?:(?=["']?\s*(?:$|[;|&)}]))|(?:\s*:\s*|\s+)(["']?)([^\s;|&<>()"']*)\2)`, 'gi');
 
 export interface PlainEncoded {
   command: string;
@@ -14,7 +16,12 @@ export interface PlainEncoded {
   unread: boolean;
 }
 
-export function plainEncoded(command: string): PlainEncoded {
+/** Start-Process 的参数用逗号分开写的（'-enc','…'）：接成一串。 */
+const STARTED = /(?<![\w-])(?:saps|start|Start-Process)\s[^;|&\n]*(?:powershell|pwsh)[^;|&\n]*/gi;
+const joined = (command: string) => command.replace(STARTED, (all) => all.replace(/["']?\s*,\s*["']?/g, ' '));
+
+export function plainEncoded(written: string): PlainEncoded {
+  const command = joined(written);
   const scripts: string[] = [];
   let unread = false;
   const plain = command.replace(ENCODED, (all, head: string, _quote: string, value: string | undefined, at: number) => {
@@ -28,7 +35,7 @@ export function plainEncoded(command: string): PlainEncoded {
     scripts.push(script);
     return quote ? `${head} -Command ${quote}${script}${quote}` : `& { ${script} }`;
   });
-  return { command: plain, scripts, unread };
+  return { command: scripts.length > 0 ? plain : written, scripts, unread };
 }
 
 /** 停在哪种引号里面；不在引号里返回空串。 */

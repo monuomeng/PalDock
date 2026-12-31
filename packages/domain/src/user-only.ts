@@ -1,6 +1,6 @@
 import type { CommandShell } from './filter-patterns.js';
 import { maskFilterPatterns } from './filter-patterns.js';
-import { startsAsOther } from './start-options.js';
+import { startArguments, startedCommands, startsAsOther } from './start-options.js';
 
 /** 不管哪一轮、哪种写法都只能由用户批的几类命令（2026-12-31）：连网络路径、读剪贴板、换成管理员身份、编码过又解不出来的、删整个项目的（这一条要看目录，在 application 里认）。只看文字，不碰文件系统。 */
 export type UserOnly = { kind: 'network_path' | 'clipboard' | 'elevated' | 'encoded' | 'delete_root'; note: string };
@@ -48,10 +48,20 @@ const WRAPPED = new RegExp(
 /** 引号里带空格的外壳路径（"C:\\Program Files\\Git\\bin\\bash.exe" -c …）只留文件名。 */
 const SHELL_PATH = /(?<=^|[\s;&|({])(["'])[^"']*[\\/]((?:(?:ba|z|da)?sh|powershell|pwsh|cmd)(?:\.exe)?)\1(?=\s)/gi;
 
-/** 外壳带着的每一段脚本，和解释它的 shell（看不出是 bash 还是别的时不给）。 */
-export function wrappedScripts(command: string): { script: string; shell: CommandShell | undefined }[] {
-  const found = plainQuotes(command.replace(SHELL_PATH, '$2')).flatMap(scriptsIn);
-  return found.filter((one, i) => found.findIndex((o) => o.script === one.script && o.shell === one.shell) === i);
+/** Start-Process 起的那条命令：Start-Process powershell -ArgumentList "-Command …"。 */
+const startedIn = (text: string): string[] => [...masked(text).matchAll(STARTS)].flatMap((m) => startedCommands(startArguments(text.slice(m.index + m[0].length))));
+
+/** started：Start-Process 起的，是照选项拼出来的，不一定拼得全，原文还要照旧看。 */
+export interface WrappedScript {
+  script: string;
+  shell: CommandShell | undefined;
+  started?: true;
+}
+
+/** 外壳带着的每一段脚本（Start-Process 起的那条命令也算），和解释它的 shell（看不出是 bash 还是别的时不给）。 */
+export function wrappedScripts(command: string): WrappedScript[] {
+  const found: WrappedScript[] = [...plainQuotes(command.replace(SHELL_PATH, '$2')).flatMap(scriptsIn), ...startedIn(command).map((script) => ({ script, shell: undefined, started: true as const }))];
+  return found.filter((one, i) => found.findIndex((o) => o.script === one.script && o.shell === one.shell && o.started === one.started) === i);
 }
 
 function scriptsIn(text: string): { script: string; shell: CommandShell | undefined }[] {
@@ -92,7 +102,7 @@ export function userOnly(command: string, shell?: CommandShell, windows = false,
   if (found) return networkNote(found);
   const readings = plainQuotes(command).map(code);
   if (readings.some((bare) => CLIPBOARD.test(bare))) return { kind: 'clipboard', note: '要读你的剪贴板，里面可能是刚复制的口令。' };
-  if (readings.some((bare) => ELEVATED.test(bare)) || /(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b/i.test(command)) return { kind: 'elevated', note: '要换成管理员身份运行。' };
+  if (readings.some((bare) => ELEVATED.test(bare)) || /(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b|\bShellExecute\([^)]*["']runas/i.test(command)) return { kind: 'elevated', note: '要换成管理员身份运行。' };
   if (startedAsOther(command, shell)) return { kind: 'elevated', note: '要换一个身份去跑，或者带了认不出的启动选项。' };
   if (depth >= 2) return null;
   for (const inner of wrappedScripts(command)) {
