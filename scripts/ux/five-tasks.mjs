@@ -774,7 +774,7 @@ function planned() {
 /** 中转前后两次读数的差：这一格花了多少（美元按价目表算，以 Console 的账单为准）。 */
 function apiSpent(a, b) {
   const minus = (k) => b[k] - a[k];
-  return { usd: Math.round(minus('usd') * 1e6) / 1e6, requests: minus('requests'), refused: minus('refused'), failed: minus('failed'), cut: minus('cut'), parts: Object.fromEntries(Object.keys(b.parts).map((k) => [k, b.parts[k] - a.parts[k]])) };
+  return { usd: Math.round(minus('usd') * 1e6) / 1e6, cutUsd: Math.round(minus('cutUsd') * 1e6) / 1e6, requests: minus('requests'), refused: minus('refused'), failed: minus('failed'), cut: minus('cut'), parts: Object.fromEntries(Object.keys(b.parts).map((k) => [k, b.parts[k] - a.parts[k]])) };
 }
 
 const app = h.launch();
@@ -889,7 +889,7 @@ try {
   say(`脚本替你做的：确认计划 ${sa.plansConfirmed} 次，预检照常开工 ${sa.preflightsIgnored} 次，代答审批 ${sa.approvalsAnswered} 次${report.cells.some((c) => c.kept) ? `；没过的格子留在 ${keptDir}` : ''}`);
   if (relay) {
     const a = report.api;
-    say(`API 模式${a.rehearsal ? '（演练，没有真实调用）' : ''}：${a.usd} / ${a.capUsd} 美元（按价目表算，以 Console 为准），请求 ${a.requests}，拒绝 ${a.refused}，中断 ${a.cut}；查了 ${a.keyScan.files} 个文件，含 Key 的 ${a.keyScan.hits} 个，读不了的 ${a.keyScan.unread} 个`);
+    say(`API 模式${a.rehearsal ? '（演练，没有真实调用）' : ''}：${a.usd} / ${a.capUsd} 美元（按价目表算，以 Console 为准），请求 ${a.requests}，拒绝 ${a.refused}，中断 ${a.cut}（其中 ${a.cutUsd} 美元是按字节估的，往多里估）；查了 ${a.keyScan.files} 个文件，含 Key 的 ${a.keyScan.hits} 个，读不了的 ${a.keyScan.unread} 个`);
     if (report.keyLeaked) tell('结果：Key 或口令出现在文件里，这一轮作废；马上去 Console 停用这个 Key');
   }
   tell(report.result);

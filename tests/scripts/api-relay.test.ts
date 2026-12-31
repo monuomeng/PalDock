@@ -120,6 +120,7 @@ describe('中转：用量和上限', () => {
     await expect(fetch(`${relay.url}/v1/messages`, { method: 'POST', headers: { 'x-api-key': relay.token }, body: JSON.stringify({ model: OPUS, pad: 'x'.repeat(4000) }), signal: AbortSignal.timeout(300) })).rejects.toThrow();
     await expect.poll(() => relay.state().cut).toBe(1);
     expect(relay.state().parts.write1h).toBeGreaterThan(1000);
+    expect(relay.state().cutUsd).toBe(relay.state().usd);
   });
 });
 

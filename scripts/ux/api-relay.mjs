@@ -61,7 +61,7 @@ const PASS_BACK = /^(content-type|retry-after|request-id|anthropic-ratelimit-.*|
 export async function startRelay({ key, capUsd, hard = false, upstream = ANTHROPIC }) {
   if (!key || !(capUsd > 0)) throw new Error('中转要有 Key 和大于 0 的美元上限');
   const token = `run-${randomBytes(24).toString('hex')}`;
-  const total = { usd: 0, requests: 0, refused: 0, failed: 0, cut: 0, parts: partsOf(), models: {}, errors: {} };
+  const total = { usd: 0, requests: 0, refused: 0, failed: 0, cut: 0, cutUsd: 0, parts: partsOf(), models: {}, errors: {} };
   let reserved = 0;
   const refuse = (res, message) => {
     total.refused += 1;
@@ -143,6 +143,7 @@ export async function startRelay({ key, capUsd, hard = false, upstream = ANTHROP
     }
     total.requests += 1;
     total.usd += usdOf(parts, price);
+    if (cut) total.cutUsd += usdOf(parts, price);
     for (const [k, n] of Object.entries(parts)) total.parts[k] += n;
     total.models[asked.model] = (total.models[asked.model] ?? 0) + 1;
   }
@@ -152,7 +153,7 @@ export async function startRelay({ key, capUsd, hard = false, upstream = ANTHROP
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     token,
-    state: () => structuredClone({ ...total, usd: Math.round(total.usd * 1e6) / 1e6, capUsd }),
+    state: () => structuredClone({ ...total, usd: Math.round(total.usd * 1e6) / 1e6, cutUsd: Math.round(total.cutUsd * 1e6) / 1e6, capUsd }),
     close: () => new Promise((r) => (server.close(r), server.closeAllConnections())),
   };
 }
