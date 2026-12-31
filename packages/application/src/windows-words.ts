@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { isNetworkPath, type CommandShell } from '@paldock/domain';
+import { isNetworkPath, ownWords, type CommandShell } from '@paldock/domain';
 import { longPath } from '@paldock/platform';
 
 const TOKEN = /'[^']*'|"[^"]*"|[^\s;|&<>(),='"]+/g;
@@ -19,10 +19,14 @@ function tidy(text: string, found: (path: string) => boolean): string {
   return joined !== kept && found(joined) ? joined : kept;
 }
 
-/** pnpm 选包的选项。值末尾的 ... 是「连同它依赖的包」，不是文件名的一部分，去掉就只看那一个包了。 */
-const SELECTS = /(?<![\w.-])pnpm(?:\.(?:cmd|exe|ps1))?["']?\s(?:.*\s)?["']?(?:-F|--filter(?:-prod)?)["']?(?:=|\s+)$/i;
-/** 后面跑的是别的程序：-F 是那个程序自己的选项。 */
-const RUNS_OTHER = /\s(?:exec|dlx|[ef]?grep|rg|cat|head|tail|less|more|sed|awk|base64|type|findstr|node)\s/i;
+/**
+ * before 正好停在 pnpm 选包的选项后面：值末尾的 ... 是「连同它依赖的包」，不是文件名的一部分，去掉就只看那一个包了。
+ * 前面已经有子命令、脚本名或别的程序名的不算：那个选项归它们。
+ */
+function selectsPackages(before: string): boolean {
+  const words = /(?<![\w.-])pnpm(?:\.(?:cmd|exe|ps1))?["']?\s+(.*(?:=|\s))$/i.exec(before)?.[1]!.replace(/["']/g, '').trim().split(/\s+/);
+  return !!words && /^(?:-F|--filter(?:-prod)?)=?$/.test(words.at(-1)!) && ownWords(words.slice(0, -1)) === words.length - 1;
+}
 
 /**
  * Windows 上同一个文件的几种写法换成一种，后面按名字、按路径的规则都看这一份：短文件名（RUNNER~1、ENV~1）换成真名，
@@ -34,7 +38,7 @@ export function windowsWords(command: string, shell: CommandShell | undefined, d
     let text = word.slice(quote.length, word.length - quote.length).replace(/::\$DATA$/i, '');
     // 「--filter=pa...」整个写在引号里的，选项也算在前面
     const before = command.slice(0, at).split(/[;|&\n]/).pop()! + (/^--filter(?:-prod)?=/.exec(text)?.[0] ?? '');
-    const selects = text.endsWith('...') && SELECTS.test(before) && !RUNS_OTHER.test(before);
+    const selects = text.endsWith('...') && selectsPackages(before);
     if (!selects && !isNetworkPath(text)) text = tidy(text, (path) => dirs.some((dir) => exists(resolve(dir, path))));
     if (shell !== 'powershell') text = text.replace(MSYS_DRIVE, (same, drive: string, rest: string) => (exists(`${drive}:/${rest.split('/')[1]}`) ? `${drive.toUpperCase()}:${rest}` : same));
     if (/~\d/.test(text) && !isNetworkPath(text)) text = dirs.map((dir) => long(text, dir)).find((t) => t !== text) ?? text;

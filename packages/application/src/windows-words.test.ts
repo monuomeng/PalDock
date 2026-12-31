@@ -49,7 +49,7 @@ describe('Windows 上同一个文件的几种写法', () => {
     expect(at('Get-Content "docs /.env"')).toBe('Get-Content "docs /.env"');
   });
 
-  it.each([['grep -e KEY -F .env...', 'grep -e KEY -F .env'], ['pnpm exec grep -e KEY -F conf/.env.', 'pnpm exec grep -e KEY -F conf/.env'], ['cat --filter pa... .env...', 'cat --filter pa .env'], ['pnpm --filter pa... rel; cat -F .env...', 'pnpm --filter pa... rel; cat -F .env']])('写在后面的凭据文件照样去掉：%s', (command, plain) => {
+  it.each([['grep -e KEY -F .env...', 'grep -e KEY -F .env'], ['pnpm exec grep -e KEY -F conf/.env.', 'pnpm exec grep -e KEY -F conf/.env'], ['cat --filter pa... .env...', 'cat --filter pa .env'], ['pnpm shx -F .env...', 'pnpm shx -F .env'], ['pnpm -r bat -F conf/.env...', 'pnpm -r bat -F conf/.env'], ['pnpm run m --filter .env...', 'pnpm run m --filter .env'], ['pnpm --filter pa... rel; cat -F .env...', 'pnpm --filter pa... rel; cat -F .env']])('写在后面的凭据文件照样去掉：%s', (command, plain) => {
     expect(posix(command)).toBe(plain);
   });
 

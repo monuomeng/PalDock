@@ -67,6 +67,25 @@ export interface PackageSwitch {
   rest: string;
 }
 
+/** pnpm、yarn 自己的、值另写一个词的选项。 */
+const OWN_VALUES = /^(?:-C|--(?:dir|prefix|cwd)|-F|--filter(?:-prod)?|--reporter|--loglevel|--workspace-concurrency|--resume-from|--test-pattern|--changed-files-ignore-pattern|--store-dir|--registry)$/;
+
+/**
+ * pnpm、yarn 后面的词里，从头起只是它自己的选项（连同选项的值）和 run、recursive 的有几个；再往后是子命令、脚本名或程序名，
+ * 它后面的选项归那个脚本或程序。最后一个选项缺值时比总数大。
+ */
+export function ownWords(words: readonly string[]): number {
+  let run = false;
+  let i = 0;
+  for (; i < words.length; i++) {
+    const word = words[i]!;
+    if (word.startsWith('-')) i += OWN_VALUES.test(word) ? 1 : 0;
+    else if (run || !(word === 'run' || word === 'run-script' || PNPM_RECURSIVE.test(word))) return i;
+    else run ||= word.startsWith('run');
+  }
+  return i;
+}
+
 const DIR_OPTION: Readonly<Record<string, RegExp>> = { npm: /^(?:--prefix|-C)(?:=(.+))?$/, pnpm: /^(?:-C|--dir|--prefix)(?:=(.+))?$/, yarn: /^--cwd(?:=(.+))?$/ };
 const NAME_OPTION: Readonly<Record<string, RegExp>> = { npm: /^(?:-w|--workspace)(?:=(.+))?$/, pnpm: /^(?:-F|--filter)(?:=(.+))?$/ };
 const EVERYWHERE = /^(?:--workspaces|-ws|-r|--recursive|-w|--workspace-root|--parallel|--stream)$/;
