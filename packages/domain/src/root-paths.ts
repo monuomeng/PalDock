@@ -1,4 +1,5 @@
 import { programsOf, type ProgramCall } from './remote-change.js';
+import { patternOption } from './search-patterns.js';
 import { shellWords } from './shell-words.js';
 
 /**
@@ -87,6 +88,7 @@ function isExempt(call: ProgramCall, i: number, fed: boolean): boolean {
 /** 搜索程序的模式参数：写了 -e、-Pattern 就只有它们的值，没写就是第一个不是选项的词。 */
 function isPattern(args: readonly string[], i: number, program: string): boolean {
   if (PATTERN_OPTION.test(valueOf(args[i]!).name ?? '')) return true;
+  if (args.some((a) => patternOption(a, program) !== null)) return patternOption(args[i - 1] ?? '', program) === 'next';
   if (args.some((a) => PATTERN_OPTION.test(valueOf(a).name ?? a))) return PATTERN_OPTION.test(args[i - 1] ?? '');
   return i === args.findIndex((a, j) => !a.startsWith('-') && !SEARCH_VALUE.test(args[j - 1] ?? '') && !(program === 'findstr' && isLongSwitch(a) && j < args.length - 2));
 }

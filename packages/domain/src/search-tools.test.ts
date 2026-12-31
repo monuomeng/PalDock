@@ -44,3 +44,9 @@ describe('在项目里搜索的命令', () => {
     for (const c of ['sed -n 1,20w a.ts', 'sed -i 1,20p a.ts', 'sed 1e a.ts']) expect(lookSteps(c), c).toBeNull();
   });
 });
+
+it.each([
+  ['grep a.txt -e x', ['a.txt']], ['grep a.txt b.txt -ne x', ['a.txt', 'b.txt']], ['grep a.txt --regexp=x', ['a.txt']], ['rg src -e x', ['src']], ['git grep a.txt -e x', ['a.txt']], ['grep x a.txt', ['a.txt']], ['rg x', []], ['grep "" a.txt', ['a.txt']],
+])('要找的内容写在文件后面，文件照样算：%s', (text, paths) => {
+  expect(searchStepOf(text)).toEqual(paths);
+});

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, parse, relative, resolve } from 'node:path';
 import type { RuntimeApprovalRequest } from '@paldock/contracts';
-import { commandWords, segments, type CommandShell } from '@paldock/domain';
+import { commandWords, patternOption, segments, type CommandShell } from '@paldock/domain';
 import { statOf } from './script-check.js';
 
 /**
@@ -145,9 +145,10 @@ function readable(text: string): string {
   const words = wordsOf(rest.slice(search?.length ?? 0));
   if (!search) return words.slice(0, -1).join(' ');
   // -e / -Pattern 点明了内容时去掉它的值，否则去掉第一个操作数；-f 的值是文件，留着
-  const named = words.findIndex((w) => /^(?:-e|--regexp|-Pattern)$/i.test(w));
-  const at = named >= 0 ? named + 1 : words.some((w) => /^(?:--regexp=|\/c:)/i.test(w)) ? -1 : words.findIndex((w) => !/^(?:-|\/[a-z]+$)/i.test(w));
-  return words.filter((w, i) => i !== at && !/^["']?:(?:[!^]|\(exclude\))/.test(w) && !/^(?:--(?:include|exclude|exclude-dir|glob|regexp)=|\/c:)/i.test(w) && !/^(?:-g|--glob|--include|--exclude|--exclude-dir|-Include|-Exclude|-Filter)$/i.test(words[i - 1] ?? '')).join(' ');
+  const program = search.trim().replace(/^git\s+/i, '');
+  const given = words.map((w) => patternOption(unquote(w), program));
+  const first = given.some((g) => g !== null) ? -1 : words.findIndex((w) => !/^(?:-|\/[a-z]+$)/i.test(w));
+  return words.filter((w, i) => i !== first && given[i - 1] !== 'next' && given[i] !== 'here' && !/^["']?:(?:[!^]|\(exclude\))/.test(w) && !/^(?:--(?:include|exclude|exclude-dir|glob|regexp)=|\/c:)/i.test(w) && !/^(?:-g|--glob|--include|--exclude|--exclude-dir|-Include|-Exclude|-Filter)$/i.test(words[i - 1] ?? '')).join(' ');
 }
 
 /** path 的结尾是不是 tail 这几段；不区分大小写的系统上大小写不同也算。 */

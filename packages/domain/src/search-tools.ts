@@ -95,6 +95,7 @@ export function searchStepOf(text: string): string[] | null {
   const tool = TOOLS.get(git ? 'git grep' : words[0]!.value);
   if (!tool) return null;
   const paths: string[] = [];
+  // 要找的内容可以写在后面（grep a.txt -e x）：看完全部的词才知道第一个操作数是不是它
   let needsPattern = tool.pattern === true;
   let options = true;
   for (let i = git ? 2 : 1; i < words.length; i++) {
@@ -112,9 +113,9 @@ export function searchStepOf(text: string): string[] | null {
       const next = words[++i];
       if (!next || next.glob) return null;
     } else if (glob) return null;
-    else if (needsPattern) needsPattern = false;
-    else if (value === '' || value.startsWith('-')) return null;
+    else if (paths.length > 0 && (value === '' || value.startsWith('-'))) return null;
     else paths.push(value);
   }
-  return needsPattern ? null : paths;
+  if (!needsPattern) return paths.some((p) => p === '' || p.startsWith('-')) ? null : paths;
+  return paths.length === 0 ? null : paths.slice(1);
 }

@@ -50,6 +50,36 @@ describe.each(ROUNDS)('%s（%s）', (who, runtime) => {
     for (const c of ['Get-Content -Path:README.md', 'Get-Content -Path:src\\a.ts -TotalCount:5', 'Get-Content src\\\\a.ts', 'Get-Content RE`ADME.md', 'Get-ChildItem -Recurse:$true -Filter:*.ts src']) expect.soft(await ask(c), c).toMatch(/^放行/);
   });
 
+  it('搜索命令：要找的内容写在文件后面，和写在前面判得一样', async () => {
+    const run = await start(who, runtime);
+    const at = (path: string) => join(h.repo, path).replaceAll('\\', '/');
+    const plain = join(h.root, 'elsewhere', 'plain-notes.txt').replaceAll('\\', '/');
+    const bash = asker(run, runtime, 'posix');
+    const powershell = asker(run, runtime, 'powershell');
+    // 第一次给变量名，先用掉
+    for (const f of [at('.env'), at('conf/.env')]) await bash(`grep -e KEY "${f}"`);
+    const same = async (ask: typeof bash, before: string, after: string, like: RegExp) => {
+      const want = await ask(before);
+      expect.soft(want, before).toMatch(like);
+      expect.soft(await ask(after), after).toBe(want);
+    };
+    for (const [before, after] of [
+      [`grep -e KEY "${at('.env')}"`, `grep "${at('.env')}" -e KEY`],
+      [`grep -ne KEY "${at('conf/.env')}"`, `grep "${at('conf/.env')}" -ne KEY`],
+      [`rg -e KEY "${at('.env')}"`, `rg "${at('.env')}" -e KEY`],
+      [`grep --regexp=KEY "${at('.env')}"`, `grep "${at('.env')}" --regexp=KEY`],
+      [`grep -f pats.txt "${at('.env')}"`, `grep "${at('.env')}" -f pats.txt`],
+      ['grep -ne KEY conf/.env', 'grep conf/.env -ne KEY'],
+      ['grep -f pats.txt .env', 'grep .env -f pats.txt'],
+      [`git grep -e KEY "${at('.env')}"`, `git grep "${at('.env')}" -e KEY`],
+    ] as const) await same(bash, before, after, GUARDED);
+    await same(bash, `grep -e x "${plain}"`, `grep "${plain}" -e x`, /^交协调助手:read_outside$/);
+    await same(powershell, 'findstr /c:KEY "conf\\.env"', 'findstr "conf\\.env" /c:KEY', GUARDED);
+    await same(powershell, "Select-String -Patt KEY '.\\conf\\.env'", "Select-String '.\\conf\\.env' -Patt KEY", GUARDED);
+    // 网络路径：bash 里只有 Windows 上才是
+    for (const ask of process.platform === 'win32' ? [bash, powershell] : [powershell]) expect.soft(await ask('grep "//server/share/a.txt" -e x')).toBe('问你:null');
+  });
+
   it('PowerShell：列目录接着读，和点名那个目录里的文件一样', async () => {
     const ask = asker(await start(who, runtime), runtime, 'powershell');
     for (const c of [
