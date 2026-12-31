@@ -22,8 +22,8 @@ const code = (command: string) => command.replace(/'[^']*'/g, "''").replace(/"(?
 
 /** 引号里的字换成等长的占位，位置和原文对得上。 */
 const masked = (command: string) => command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => q[0] + '_'.repeat(q.length - 2) + q[0]);
-/** 整个词都是普通的字、只是加了引号（"sudo"、s""udo）：和不加一样。 */
-const plainQuotes = (command: string) => command.replace(/(?<=^|[\s;&|({])(?:[\w./\\-]|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g, (word) => word.replace(/["']/g, ''));
+/** 整个词都是普通的字、只是加了引号（"sudo"、s""udo）：和不加一样。转义过的引号（\"）不算。 */
+const plainQuotes = (command: string) => command.replace(/(?<=^|[\s;&|({])(?:[\w./-]|\\(?!["'])|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g, (word) => word.replace(/["']/g, ''));
 
 /** 外壳带着一段脚本：bash -c '…'、bash -euo pipefail -c '…'、eval '…'、powershell -Command …、iex '…'、cmd /c "…"。 */
 const WRAPPED = new RegExp(

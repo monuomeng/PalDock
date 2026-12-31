@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
+import { cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 
 /**
@@ -29,8 +29,6 @@ const PRINTS = /^(?:cat|type|head|tail|less|more|printenv|env|set|grep|sed|awk|b
 
 /** 在当前 shell 里跑那段文字的，里面的 cd 留得下来。 */
 const EVALUATES = /^(?:eval|iex|Invoke-Expression)\s/i;
-/** 外面这一层自己不跑脚本（npm run a $(bash -c '…') 的外面还要看）。 */
-const onlyWraps = (text: string): boolean => scriptCallOf(text) === null && !runnerTasks(text);
 
 /** 认出来的一个程序写成包管理器的写法，去掉重定向；bun run x、node --run x 按 npm run x 看。 */
 const asManager = (program: string, args: readonly string[]): string => {
@@ -180,7 +178,8 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   const prints: ScriptLook['prints'] = [];
   let unclear: string | undefined;
   const visited = new Set<string>();
-  const seen = new Set<string>();
+  /** 写在括号、循环里的 cd 可能换到的目录。 */
+  let reach: string[] = [];
   const run = (found: { path: string; scripts: Record<string, string> }, name: string) => {
     const key = JSON.stringify([found.path, name]);
     if (visited.has(key)) return;
@@ -193,10 +192,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     for (const one of read) if (!bodies.some((b) => b.name === one.name && b.body === one.body)) bodies.push(one);
     for (const { body } of read) for (const s of segments(body) ?? []) if (PRINTS.test(s.text) || INLINE.test(s.text)) prints.push({ text: s.text, dir: at });
     // 正文里又去跑别的脚本：换了包的、交给 turbo 这类去跑的，接着看
-    for (const { body } of read) {
-      follow(body, at);
-      others(body, at);
-    }
+    for (const { body } of read) inside(body, at);
   };
   let packages: ReturnType<typeof packagesIn> | undefined;
   /** 项目里每一份有这个脚本的；正文一样的只看一份。 */
@@ -216,89 +212,83 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     const here = tasks.local && !elsewhere ? packageOf(at, own) : null;
     if (here) runNamed(here, tasks.names);
     else runEverywhere(tasks.names);
-    for (const inner of tasks.commands) follow(inner, at);
+    for (const inner of tasks.commands) inside(inner, at);
     return true;
   };
-  /** 正文里的一条命令：里面再跑的脚本。at 是它从哪个目录起跑。 */
-  const follow = (body: string, at: string) => {
-    for (const { text } of segments(body) ?? []) {
-      const inner = wrappedScripts(text);
-      if (inner.length > 0) {
-        for (const { script } of inner) follow(script, at);
-        if (onlyWraps(text)) continue;
-      }
-      const to = cdTarget(text);
-      if (to !== null) at = resolve(at, to);
-      if (to !== null || runTasks(text, at, false)) continue;
-      const call = scriptCallOf(text);
-      if (call === null || (call === 'unknown' && listsDependencies(text))) continue;
-      if (call === 'unknown') {
-        const words = wordsIn(text);
-        runEverywhere(words, packageNamed(text), at);
+  /**
+   * 段开头的认完以后，补看这一段里写在循环、括号、替换里的，和由 time、xargs、npx 这类去跑的（按远程变更那套规则找）。
+   * 写在这些地方的 cd 说不准管到哪：从那以后，能换到的目录都看。first 是段开头那一句，已经看过。
+   */
+  const others = (text: string, first?: string) => {
+    for (const { program, args } of programsOf(text)) {
+      if (CD_WORD.test(program)) {
+        const to = args.find((a) => !/^(?:-|\/d$)/i.test(a));
+        if (to === undefined || /[$`%*?]/.test(to) || reach.length > 16) lost = true;
+        else reach = [...new Set([...reach, ...[dir, ...reach].map((d) => resolve(d, to))])];
         continue;
       }
+      const call = asManager(program, args);
+      if (call !== first && !runTasks(call, dir, lost)) runCall(call);
+    }
+  };
+  /** 一句 npm、pnpm、yarn：这时候可能在的每个目录都看。 */
+  const runCall = (text: string) => {
+    const call = scriptCallOf(text);
+    if (call === null || (call === 'unknown' && listsDependencies(text))) return;
+    if (call === 'unknown') runEverywhere(wordsIn(text), packageNamed(text));
+    else if (lost) runEverywhere([call.name]);
+    else for (const at of [dir, ...reach]) {
       const found = packageOf(at, own);
       if (found) runNamed(found, [call.name]);
     }
   };
-  /**
-   * 上面按段认、只认写在段开头的。写在循环、括号、替换里的，由 time、xargs、npx 这类去跑的，按远程变更那套规则找出来补看：
-   * 从哪个目录跑说不准，起点和写明 cd 去的都看。前面已经看过的写法不再看。
-   */
-  const others = (part: string, from: string) => {
-    let dirs = [from];
-    for (const { program, args } of programsOf(part)) {
-      if (CD_WORD.test(program)) {
-        const to = args.find((a) => !/^(?:-|\/d$)/i.test(a));
-        if (to !== undefined && dirs.length <= 16) dirs = [...new Set([...dirs, ...dirs.map((d) => resolve(d, to))])];
-        continue;
-      }
-      const text = asManager(program, args);
-      if (seen.has(text)) continue;
-      seen.add(text);
-      if (runTasks(text, from, lost)) continue;
-      const call = scriptCallOf(text);
-      if (call === null || (call === 'unknown' && listsDependencies(text))) continue;
-      if (call === 'unknown') runEverywhere(wordsIn(text), packageNamed(text), from);
-      else if (lost) runEverywhere([call.name]);
-      else for (const found of dirs.map((d) => packageOf(d, own))) if (found) runNamed(found, [call.name]);
-    }
-  };
-  const start = dir;
   if (cwd !== undefined) lost = false;
   // 分不出段的（引号外换行、单个 &）按行、按 & 拆开看，只求多看不求准
   const textsOf = (part: string) => segments(part)?.map((s) => s.text) ?? part.split(/[\r\n;|&]+/).map((t) => t.trim());
-  const look = (text: string): void => {
-    // 套了一层外壳的（bash -c '…'、cmd /c "…"）看里面那一段；里面的 cd 出不来（eval、iex 的出得来，按不知道在哪个目录算）
-    const inner = wrappedScripts(text);
-    if (inner.length > 0) {
-      const before = { dir, known, lost };
-      for (const { script } of inner) for (const part of textsOf(script)) look(part);
-      const moved = dir !== before.dir || lost !== before.lost;
-      ({ dir, known, lost } = before);
-      if (moved && EVALUATES.test(text)) lost = true;
-      if (onlyWraps(text) && !CD_WORD.test(text)) return;
+  /** 从 at 起跑的一段命令：里面的 cd 出不来。返回里面换过目录没有。 */
+  const inside = (part: string, at: string, body = true): boolean => {
+    const before = { dir, known, lost, reach, unclear };
+    // 脚本正文从自己的包那里起跑，目录是准的
+    if (body) [known, lost, reach] = [true, false, []];
+    dir = at;
+    for (const text of textsOf(part)) look(text);
+    const moved = dir !== at || lost !== before.lost || reach.length > before.reach.length;
+    ({ dir, known, lost, reach } = before);
+    if (body) unclear = before.unclear;
+    return moved;
+  };
+  const look = (written: string): void => {
+    // 套了一层外壳的（bash -c '…'、cmd /c "…"）先看里面那一段（eval、iex 里的 cd 出得来，按不知道在哪个目录算），再看外面剩下的
+    let text = written;
+    for (const { script } of wrappedScripts(written)) {
+      if (inside(script, dir, false) && EVALUATES.test(written)) lost = true;
+      // 分不出段的，里面那一段看不全，外面连它一起再看一遍
+      if (segments(script) !== null) text = text.replace(script, '');
     }
     const cd = cdTarget(text);
     if (cd !== null) {
       if (isAbsolute(cd)) [known, lost] = [true, false];
       dir = resolve(dir, cd);
+      reach = [...new Set(reach.map((d) => resolve(d, cd)))];
       return;
     }
     if (CD_WORD.test(text)) {
       lost = true;
       return;
     }
-    if (runTasks(text, dir, lost)) return;
     const call = scriptCallOf(text);
-    const first = call !== null && programsOf(text)[0];
-    if (first) seen.add(asManager(first.program, first.args));
-    if (call === null || (call === 'unknown' && listsDependencies(text))) return;
+    if (!runTasks(text, dir, lost) && call !== null) runDirect(text, call);
+    // 认准了脚本名的那一句不用再看；认不准的（后面粘着括号）照样补看
+    const direct = call !== null && call !== 'unknown' ? programsOf(text)[0] : undefined;
+    others(text, direct && asManager(direct.program, direct.args));
+  };
+  /** 段开头就是包管理器的。 */
+  const runDirect = (text: string, call: ScriptCall | 'unknown'): void => {
+    if (call === 'unknown' && listsDependencies(text)) return;
     if (call === 'unknown') {
       unclear = '看不出跑的是哪个包的脚本';
       // 脚本名混在选项和它们的值里认不准：每个词都当脚本名找一遍
-      const words = wordsIn(text);
-      runEverywhere(words, packageNamed(text));
+      runEverywhere(wordsIn(text), packageNamed(text));
       return;
     }
     if (lost) {
@@ -306,6 +296,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       if (!(packages ?? []).some((p) => Object.hasOwn(p.scripts, call.name)) && !call.bare) unclear = '不知道在哪个目录跑，项目里没有这个脚本';
       return;
     }
+    if (reach.length > 0) runCall(text);
     const found = packageOf(dir, own);
     if (call.bare && !(found && Object.hasOwn(found.scripts, call.name))) return;
     // 没有这个脚本：npm 自己会报错，什么都不跑（start 例外，默认跑 server.js）。不知道执行器在哪个目录时，可能是别的包里的
@@ -316,7 +307,6 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     run(found, call.name);
   };
   for (const text of textsOf(command)) look(text);
-  others(command, start);
   if (bodies.length === 0 && unclear === undefined) return null;
   const pick = <T>(find: (body: string) => T | null): T | null => bodies.reduce<T | null>((hit, { body }) => hit ?? find(body), null);
   return {

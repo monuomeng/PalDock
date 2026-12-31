@@ -213,6 +213,10 @@ describe('换一份 package.json 跑脚本', () => {
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { rel: 'npm publish' } }));
     put('package.json', JSON.stringify({ scripts: { rel: 'node --test' } }));
     for (const c of ["cd $(bash -c 'echo packages/pb') && npm run rel", "cd `sh -c 'echo packages/pb'` && npm run rel", "pushd $(bash -c 'echo packages/pb') && npm run rel", 'cd $(eval echo packages/pb) && npm run rel']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    const again = ['npm run rel && cd packages/pb && (npm run rel)', 'npm run rel; cd packages/pb; time npm run rel', '(npm run rel) && cd packages/pb && (npm run rel)', 'npm run rel && cd packages/pb && A=1 npm run rel', 'bash -c "npm run rel && cd packages/pb && (npm run rel)"', '(cd packages/pb && npm run rel)', '(cd packages/pb && (npm run rel))', 'if ($true) { cd packages/pb; npm run rel }', 'for p in packages/*; do (cd $p && npm run rel); done', 'npm run rel $(cd packages/pb && npm run rel)', 'cd packages/pb && bash -c "bash -c \\"npm run rel\\""', 'cd packages/pb && eval "npx -c \\"npm run rel\\""'];
+    for (const c of again) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    if (who === '审阅') return;
+    for (const c of ['npm run rel && cd packages/pa && (npm run rel)', '(cd packages/pa && npm run rel)', 'bash -c "cd packages/pa && (npm run rel)"', 'cd packages/pb && npm test; cd ../pa && npm run rel']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
   it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
