@@ -51,8 +51,8 @@ export const realPath = (base: string, path: string): string | null => {
 };
 
 /** 命令里跑了哪些脚本；一个都没有返回 null。 */
-export function lookAtScripts(command: string, own: string, cwd: string | undefined, shell: CommandContext['shell']): ScriptLook | null {
-  let dir = cwd ?? own;
+export function lookAtScripts(command: string, own: string, cwd: string | undefined, shell: CommandContext['shell'], hint: string = own): ScriptLook | null {
+  let dir = cwd ?? hint;
   let known = cwd !== undefined;
   const bodies: ScriptBody[] = [];
   const verdicts: ScriptsVerdict[] = [];

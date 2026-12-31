@@ -112,7 +112,7 @@ export interface Harness {
 }
 
 /** 起一个演示项目：mode 是工作区方式；solo 为 true 时是单人模式（主对话里的那个助手自己干活）。 */
-export async function harness(mode: 'worktree' | 'current', options: { solo?: boolean } = {}): Promise<Harness> {
+export async function harness(mode: 'worktree' | 'current', options: { solo?: boolean; scripts?: Record<string, string> } = {}): Promise<Harness> {
   const root = mkdtempSync(join(tmpdir(), 'paldock-approvals-'));
   const repo = join(root, 'repo');
   const dataRoot = join(root, 'data');
@@ -122,6 +122,7 @@ export async function harness(mode: 'worktree' | 'current', options: { solo?: bo
     mkdirSync(join(repo, path, '..'), { recursive: true });
     writeFileSync(join(repo, path), content);
   }
+  if (options.scripts) writeFileSync(join(repo, 'package.json'), `${JSON.stringify({ scripts: options.scripts })}\n`);
   git(repo, 'add', '-A');
   git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
   const store = await openStore(':memory:');

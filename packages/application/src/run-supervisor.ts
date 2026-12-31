@@ -64,8 +64,10 @@ import {
   DELEGATE_SHOWN_MAX,
   READONLY_DELEGATE_MAX,
   REASON_MARK,
+  cdTarget,
   checksAsTests,
   lookSteps,
+  segments,
   visibleLine,
   tightenScope,
   scopeFingerprint,
@@ -190,10 +192,10 @@ interface SafeSteps {
   tests: boolean;
   sure: boolean;
 }
-function safeSteps(command: string, own: string, cwd: string | undefined, shell: RuntimeApprovalRequest['shell'], sensitive: (path: string) => boolean): SafeSteps | null {
+function safeSteps(command: string, own: string, cwd: string | undefined, shell: RuntimeApprovalRequest['shell'], sensitive: (path: string) => boolean, hint: string = own): SafeSteps | null {
   const steps = lookSteps(command);
   if (!steps) return null;
-  let dir = cwd ?? own;
+  let dir = cwd ?? hint;
   let known = cwd !== undefined;
   let sure = true;
   for (const step of steps) {
@@ -219,6 +221,23 @@ function safeSteps(command: string, own: string, cwd: string | undefined, shell:
 }
 
 const PARENT_DIR = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+/**
+ * 一条放行的命令跑完，Claude 的 Shell 大概停在哪：写明的 cd 按顺序走；认不出的写法（cd -、变量、子 shell、后台）、走到项目外或不存在的，
+ * 退回项目根目录（Claude Code 自己也会退回去）。只当线索用，找不到文件时照旧交代批。
+ */
+function nextShellDir(command: string, dir: string, own: string): string {
+  if (!/(?<![\w-])(?:cd|chdir|pushd|popd|sl|Set-Location)(?![\w-])/i.test(command)) return dir;
+  const parts = segments(command);
+  if (!parts) return own;
+  let at = dir;
+  for (const { text } of parts) {
+    const to = cdTarget(text);
+    if (to !== null) at = resolve(at, to);
+    else if (/^(?:cd|chdir|pushd|popd|sl|Set-Location)(?![\w-])/i.test(text)) return own;
+  }
+  return statSync(at, { throwIfNoEntry: false })?.isDirectory() && isInsideReal(own, at) ? at : own;
+}
+
 /** 一段里不是选项、数字、通配符的词，都是 dir 下现在就有的东西（通配符另外按现在匹配到的展开）。 */
 const operandsExist = (text: string, dir: string): boolean =>
   (text.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).slice(1).every((w) => /^-|^\d+$|[*?]/.test(w) || existsSync(resolve(dir, w.replace(/["']/g, ''))));
@@ -405,6 +424,10 @@ interface LiveRun {
   handle: RuntimeRun | undefined;
   /** 拿到 handle 之前就要回复的审批（事件可能先于 start() 的返回值送达），拿到后补发。 */
   pendingReplies: [string, RuntimeApprovalDecision, string?][];
+  /** Claude 的 Shell 现在大概停在哪（按放行过的 cd 记）；只用来找文件，不当成确定的目录。 */
+  shellDir: string | undefined;
+  /** 来问过、还没答复的 Shell 命令（请求号 → 命令）：放行后据此记目录。 */
+  shellAsks: Map<string, string>;
   /** 这一轮因为会读到凭据挡回去的次数（按命令或文件记），第二次就问你，不来回挡。 */
   credentialHints: Map<string, number>;
   /** approvalId → 执行器请求 ID；回复时原样带回。 */
@@ -1087,6 +1110,9 @@ export class RunSupervisor {
     // 批准的写文件请求：内容记成写入证据
     const writes = live.writeRequests.get(nativeId);
     live.writeRequests.delete(nativeId);
+    const command = live.shellAsks.get(nativeId);
+    live.shellAsks.delete(nativeId);
+    if (command && decision === 'allow_once' && live.worktree) live.shellDir = nextShellDir(command, live.shellDir ?? live.worktree, live.worktree);
     if (writes && decision === 'allow_once') this.recordWrites(live, writes);
     // 没批的命令不会跑：Claude 先报工具调用开始、再来要权限，拒绝后不一定报结束，不能一直算「有命令在跑」（4.7 第 2 条）
     if (decision !== 'allow_once') live.command = undefined;
@@ -1488,6 +1514,8 @@ export class RunSupervisor {
       handle: undefined,
       pendingReplies: [],
       credentialHints: new Map(),
+      shellDir: undefined,
+      shellAsks: new Map(),
       approvals: new Map(),
       delegated: new Map(),
       seat: !!run.sessionId && this.deps.store.coordinator.getMainSession(run.sessionId)?.lane === 'delegate',
@@ -1870,6 +1898,7 @@ export class RunSupervisor {
     // 审批说明、命令原文、执行器自述先脱敏再用（2026-11-30：远端地址里可能带令牌，不进审批卡片和审计）；
     // 脱敏只换掉凭据本身，路径和命令结构不变，不影响下面的分类
     let request = redactRequest(original);
+    if (live.run.runtime === 'claude' && request.kind === 'command' && request.command && request.cwd === undefined) live.shellAsks.set(request.nativeRequestId, request.command);
     // 宿主直接放行（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：worktree 内的文件改动，
     // 以及 Claude 在 worktree 内跑的普通命令。Codex 的 workspace-write 沙箱本来就不会为这些来要审批，它来审批的命令
     // 都是要越过沙箱的，照旧审批；不认识的执行器同样按越过沙箱对待。规则见 domain 的 classifyCommand / isAutoApproved。
@@ -1881,19 +1910,21 @@ export class RunSupervisor {
       this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:cancelled');
       return this.reply(live, request.nativeRequestId, 'cancel');
     }
-    // 开工会那一轮只读、只交问题：执行器要的权限一律拒绝，不转给你
+    // Shell 命令都来问宿主以后（claude-adapter 的 --settings），以前 Claude 自己就放行的只读查看也会到这里：只看项目里不敏感的，任何一轮都放行
+    if (live.kickoff && this.justLooks(live, request)) return this.allowLook(live, request);
+    // 开工会那一轮只读、只交问题：执行器要的别的权限一律拒绝，不转给你
     if (live.kickoff) {
       this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:kickoff');
       return this.reply(live, request.nativeRequestId, 'deny');
     }
     // 代批席位自己不能再申请批准（不递归、不自批）：项目里不敏感的只读查看放行，别的一律拒绝，不转给任何人
     if (live.seat) {
-      const reads = this.seatReads(live, request);
+      const reads = this.justLooks(live, request);
       this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), reads ? 'allow:delegate_readonly' : 'deny:delegate_seat');
       return this.reply(live, request.nativeRequestId, reads ? 'allow_once' : 'deny');
     }
     // 个人空间（AU-16）只读由宿主保证：改文件、不是纯只读的命令、扩展权限一律拒绝，不转给你；读文件照现有规则往下走
-    if (isPersonalSpace(this.deps.store, live.task.workspaceId) && !readsOnly(request)) {
+    if (isPersonalSpace(this.deps.store, live.task.workspaceId) && !readsOnly(request) && !this.justLooks(live, request)) {
       this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'deny:personal_readonly');
       return this.reply(live, request.nativeRequestId, 'deny');
     }
@@ -1949,7 +1980,7 @@ export class RunSupervisor {
       // 按词看像碰了项目外（grep "/api/users" src、awk 的 /正则/），但每一段都认得、位置都核对过在自己目录里：不算
       if (operation === 'write_outside_worktree' && live.run.runtime === 'claude' && this.looks(live, request)?.sure) operation = 'run_command_in_worktree';
       // npm test、npm run build 这类：按 package.json 里现在写的正文判，不只看命令名
-      const scripts = request.kind === 'command' ? lookAtScripts(request.command ?? '', own, request.cwd, request.shell) : null;
+      const scripts = request.kind === 'command' ? lookAtScripts(request.command ?? '', own, request.cwd, request.shell, live.shellDir) : null;
       if (scripts && this.asksScripts(live, request, scripts)) return;
       if (scripts && live.run.runtime === 'claude' && operation === 'run_command_in_worktree') operation = scripts.verdict.operation;
       const plainRun = operation === 'run_command_in_worktree';
@@ -1975,7 +2006,7 @@ export class RunSupervisor {
       // 只读命令按协调助手那条判断放行（只碰这一轮的工作目录和项目目录里不敏感的路径），跑测试的放行；
       // 别的命令、读别处的、说不准的和其他种类的权限请求一律问你（改文件上面已拒）
       if (live.reply) {
-        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own, request.shell) || (plainRun && runsTestsIn(request.command ?? '', own, request.cwd ?? own)))) {
+        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own, request.shell) || this.justLooks(live, request) || (plainRun && runsTestsIn(request.command ?? '', own, request.cwd ?? own)))) {
           this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:reply_readonly');
           return this.reply(live, request.nativeRequestId, 'allow_once');
         }
@@ -1989,7 +2020,7 @@ export class RunSupervisor {
       const readonlyWrites = readonly && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !this.runsTests(live, request) && !this.looks(live, request)?.sure;
       // 只读的轮次跑测试：脚本展开不全、或和任务开始时不一样的，交代批看一眼
       if (readonly && plainRun && scripts && !readonlyWrites && live.run.runtime === 'claude') {
-        const why = scripts.unclear ?? (scriptsChanged(own, request.cwd, live.subtask.baseCommit) ? 'package.json 里的脚本和任务开始时不一样' : undefined);
+        const why = scripts.unclear ?? (scriptsChanged(own, request.cwd ?? live.shellDir, live.subtask.baseCommit) ? 'package.json 里的脚本和任务开始时不一样' : undefined);
         if (why) return this.askApproval(live, request, undefined, { op: 'run_commands', fingerprint: null, purpose: `${READONLY_COMMAND_PURPOSE(this.whoOf(live))}（${why}）${scriptText(scripts)}`, toCoordinator: !locked && this.coordinatorAvailable(live) && this.deps.store.grants.project(live.task.workspaceId).approver !== 'me' && readableWhole(request) });
       }
       const auto =
@@ -2001,6 +2032,7 @@ export class RunSupervisor {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:${operation}`);
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
+      if (this.justLooks(live, request) && !this.readsOnlyRound(live)) return this.allowLook(live, request);
       if (readonlyWrites && READONLY_ROLE_OTHER_COMMANDS === 'ask_user') return this.askApproval(live, request, undefined);
       // 决定 83（评估开关后面）：这类命令里宿主排除不了的，交协调助手判；调研（有授权）和审阅（没有授权）一样走这里
       // 决定 84：awk 的 ~ 和 /正则/ 让整条命令按词看像碰项目外（write_outside_worktree），这种也进来，由 readonlyCommandAsk 的第二层去掉认出的字面量再判项目外
@@ -2073,7 +2105,7 @@ export class RunSupervisor {
    */
   private guardsCredentials(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     const root = live.worktree!;
-    const ctx = { cwd: request.cwd, root, shell: request.shell, sensitive: (p: string) => this.sensitive(p) };
+    const ctx = { cwd: request.cwd, hint: live.shellDir, root, shell: request.shell, sensitive: (p: string) => this.sensitive(p) };
     const found = request.kind === 'command' ? credentialRead(request.command ?? '', ctx) : request.readPaths?.length ? toolRead(request, ctx) : null;
     if (!found) return false;
     const key = found.kind === 'sweep' ? `sweep:${request.command ?? request.detail}` : found.files.map((f) => resolve(f)).sort().join('\n');
@@ -2093,14 +2125,28 @@ export class RunSupervisor {
     return true;
   }
 
-  /** 代批席位的请求是不是只看项目里不敏感的东西。 */
-  private seatReads(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+  /**
+   * 只看这一轮工作目录里不敏感的东西（读文件、搜索、看状态），不写、不跑测试、不联网、不读凭据。每一段都要认得、位置都核对过。
+   * 代批席位、开工会这些什么都不能批的轮次也放行它。
+   */
+  private justLooks(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     const root = live.worktree;
-    if (!root || !readsOnly(request)) return false;
+    // Codex 来问的是要越过沙箱，不是普通查看：照旧按原来的规则（席位除外）
+    if (!root || (live.run.runtime !== 'claude' && !live.seat)) return false;
     const sensitive = (p: string) => this.sensitive(p);
-    if (request.kind === 'command') return coordinatorReadOnly(request.command ?? '', { cwd: request.cwd ?? root, roots: [root], shell: request.shell, sensitive });
-    return request.readPaths!.every((p) => isInsideReal(root, p) && !sensitive(p));
+    const ctx = { cwd: request.cwd, hint: live.shellDir, root, shell: request.shell, sensitive };
+    if (request.kind !== 'command') return !!request.readPaths?.length && readsOnly(request) && request.readPaths.every((p) => isInsideReal(root, p) && !sensitive(p)) && !toolRead(request, ctx);
+    if (!request.command || SENSITIVE_GIT.test(request.command) || remoteChangeOf(request.command) || gitAskOf(request.command) || credentialRead(request.command, ctx)) return false;
+    const command = withoutExcludes(request.command);
+    const looks = this.looks(live, { ...request, command });
+    return (!!looks && !looks.tests && looks.sure) || coordinatorReadOnly(command, { cwd: request.cwd ?? root, roots: [root], shell: request.shell, sensitive });
   }
+
+  private allowLook(live: LiveRun, request: RuntimeApprovalRequest): void {
+    this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'allow:look');
+    this.reply(live, request.nativeRequestId, 'allow_once');
+  }
+
 
   /**
    * 席位的决定要靠这些没变：项目授权、任务目标、要运行的文件的内容。哪样变了，按旧情况作的决定就不算数。
@@ -2283,7 +2329,10 @@ export class RunSupervisor {
   }
 
   private looks(live: LiveRun, request: RuntimeApprovalRequest): SafeSteps | null {
-    return safeSteps(request.command ?? '', live.worktree!, request.cwd, request.shell, (p) => this.sensitive(p));
+    const from = (hint?: string) => safeSteps(request.command ?? '', live.worktree!, request.cwd, request.shell, (p) => this.sensitive(p), hint);
+    // 记的目录可能不准（子助手有自己的 Shell）：从那里说不准就再按项目根目录看一遍
+    const here = from(live.shellDir);
+    return here?.sure || !live.shellDir || live.shellDir === live.worktree ? here : ((root) => (root?.sure ? root : (here ?? root)))(from());
   }
 
   private runsTests(live: LiveRun, request: RuntimeApprovalRequest): boolean {

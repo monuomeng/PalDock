@@ -57,6 +57,12 @@ const CAPABILITIES = {
   attachments: false,
 } as const;
 
+/** 读之前要先来问宿主的文件名（裸文件名在任意一层目录都算）；是不是真的敏感由宿主按 isSensitivePath 判，样例会放行。 */
+const CREDENTIAL_FILES = [
+  '.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', '*.kdbx', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*', '.npmrc', '.yarnrc*', '.pypirc', '.netrc', '_netrc', '.pgpass', '.htpasswd', '.dockercfg',
+  '.git-credentials', 'credentials', 'credentials.*', 'secret', 'secret.*', 'secrets', 'secrets.*',
+];
+
 /**
  * 固定参数：stream-json 双向流、权限请求经 stdio 交给宿主、默认权限模式；
  * 不加载用户的 MCP 与设置（用户设置里的放行规则会绕过宿主审批）。
@@ -73,6 +79,9 @@ const CLI_ARGS = [
   '--permission-mode', 'default',
   '--strict-mcp-config',
   '--setting-sources', '',
+  // Claude Code 自己认为只读的（cat .env、grep -r、git diff）默认不来问宿主，宿主的规则就管不到。这里让 Shell 命令、搜索内容、
+  // 读凭据文件都先来问（2026-12-31 离线实测 2.1.358：只写 Read 规则时 Bash 的 cat .env 照样不来问）；普通的由宿主马上放行
+  '--settings', JSON.stringify({ permissions: { ask: ['Bash', 'PowerShell', 'Grep', ...CREDENTIAL_FILES.map((name) => `Read(${name})`)] } }),
 ];
 
 /** 第一个 result 之后等处理插话的下一个 result 的上限（监督线程 2026-12-04：从第一个 result 到达时起算）。 */

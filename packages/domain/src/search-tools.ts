@@ -43,6 +43,9 @@ const TOOLS = new Map<string, Tool>([
 ]);
 const VERSION = /^(?:node|npm|pnpm|yarn|git|tsc|python3?|go|cargo|rustc|java|dotnet)\s+(?:-v|-V|--version)$/;
 
+/** 只说一句现状的命令，不碰文件。 */
+const PLAIN = /^(?:date|whoami|hostname|true|uname(?:\s+-[a-z]+)?|(?:which|command -v|type)\s+[\w.-]+|sleep\s+\d+)$/;
+
 /** 引号外允许的字符；双引号里不许替换（反引号、$ 只许在正则的结尾）。 */
 const BARE = /[\w.,:=/@+^{}*?!%-]/;
 
@@ -84,7 +87,7 @@ function closing(text: string, start: number): number {
 }
 
 export function searchStepOf(text: string): string[] | null {
-  if (VERSION.test(text)) return [];
+  if (VERSION.test(text) || PLAIN.test(text)) return [];
   const words = wordsOf(text);
   if (!words || words.length === 0) return null;
   const git = words[0]!.value === 'git' && words[1]?.value === 'grep';

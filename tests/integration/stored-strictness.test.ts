@@ -44,6 +44,8 @@ async function noGrant(round: 'review' | 'solo', executor: Executor, approval: S
 
 const ASK = '问你:null';
 const everyAsk = Object.fromEntries(COMMANDS.map((c) => [c, ASK]));
+/** 只看东西的：以前 Claude 自己放行、根本不来问；2026-12-31 起都先来问宿主，由宿主放行，结果和以前一样。 */
+const LOOKS = { ls: '放行:allow:look', 'cat package.json': '放行:allow:look' };
 
 /** Codex 来问的都是要越过沙箱的；装依赖按审阅算。 */
 const CODEX = { ...Object.fromEntries(COMMANDS.map((c) => [c, '问你:launch_outside_sandbox'])), 'npm install': '问你:install_dependencies' };
@@ -55,7 +57,7 @@ describe('库里留着的审批严格度 all', () => {
         const all = await work(role, executor, 'all');
         const byDefault = await work(role, executor, 'worktree_auto');
         const relabelled = Object.fromEntries(Object.entries(byDefault).map(([c, r]) => [c, r.replace('allow:run_command_in_worktree', 'allow:grant:run_commands')]));
-        expect(all, `${role} ${executor}`).toEqual(relabelled);
+        expect(all, `${role} ${executor}`).toEqual(executor === 'claude' ? { ...relabelled, ...LOOKS } : relabelled);
       }
     }
     // 差别只在审计代码：开发用 Claude 时默认按工作目录内放行，all 按授权放行
@@ -63,8 +65,8 @@ describe('库里留着的审批严格度 all', () => {
     expect((await work('developer', 'claude', 'all'))['rm a.txt']).toBe('放行:allow:grant:run_commands');
   });
 
-  it('审阅那一轮（没有任务授权）：Claude 时 all 每条都问你，默认只读命令和跑测试直接放行；Codex 两边都问你', async () => {
-    expect(await noGrant('review', 'claude', 'all')).toEqual(everyAsk);
+  it('审阅那一轮（没有任务授权）：Claude 时 all 除了只看东西的每条都问你，默认只读命令和跑测试直接放行；Codex 两边都问你', async () => {
+    expect(await noGrant('review', 'claude', 'all')).toEqual({ ...everyAsk, ...LOOKS });
     expect(await noGrant('review', 'claude', 'worktree_auto')).toEqual({
       'rm a.txt': '问你:write', 'echo a > f': '问你:write', 'npm install': '问你:install_dependencies', 'mkdir -p x': '问你:write',
       ls: '放行:allow:run_command_in_worktree',
@@ -75,8 +77,8 @@ describe('库里留着的审批严格度 all', () => {
     expect(await noGrant('review', 'codex', 'worktree_auto')).toEqual(CODEX);
   });
 
-  it('单人模式下协调助手那一轮（没有任务授权）：Claude 时 all 每条都问你，默认工作目录内的命令直接放行、装依赖交代批；Codex 除了装依赖都问你', async () => {
-    expect(await noGrant('solo', 'claude', 'all')).toEqual(everyAsk);
+  it('单人模式下协调助手那一轮（没有任务授权）：Claude 时 all 除了只看东西的每条都问你，默认工作目录内的命令直接放行、装依赖交代批；Codex 除了装依赖都问你', async () => {
+    expect(await noGrant('solo', 'claude', 'all')).toEqual({ ...everyAsk, ...LOOKS });
     expect(await noGrant('solo', 'claude', 'worktree_auto')).toEqual({ ...Object.fromEntries(COMMANDS.map((c) => [c, '放行:allow:run_command_in_worktree'])), 'npm install': '交协调助手:install_dependencies' });
     expect(await noGrant('solo', 'codex', 'all')).toEqual(everyAsk);
     expect(await noGrant('solo', 'codex', 'worktree_auto')).toEqual({ ...CODEX, 'npm install': '交协调助手:install_dependencies' });

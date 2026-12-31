@@ -18,6 +18,8 @@ export type CredentialRead =
 export interface CredentialContext {
   /** 执行器报的目录；不知道时留空（Claude 的 Shell 会在两次调用之间保留 cd 后的目录）。 */
   cwd: string | undefined;
+  /** 不知道时先从这里找（按放行过的 cd 记的）。 */
+  hint?: string | undefined;
   /** 项目目录（或这一轮的工作树）。 */
   root: string;
   shell?: CommandShell | undefined;
@@ -49,10 +51,16 @@ const unquote = (word: string) => word.replace(/["']/g, '');
 const wordsOf = (text: string): string[] => text.match(WORD) ?? [];
 
 export function credentialRead(command: string, ctx: CredentialContext): CredentialRead | null {
+  const found = readFrom(command, ctx);
+  // 目录只是记的、不一定准：从那里看没碰到，再从项目根目录看一遍，漏掉比多拦一次严重
+  return found || ctx.cwd !== undefined || !ctx.hint || ctx.hint === ctx.root ? found : readFrom(command, { ...ctx, hint: undefined });
+}
+
+function readFrom(command: string, ctx: CredentialContext): CredentialRead | null {
   // 分不出段的（有换行、单个 &）整条当一段看，不按只看名字算
   const parts = segments(command);
   const texts = parts?.map((p) => p.text) ?? [command];
-  let dir = ctx.cwd ?? ctx.root;
+  let dir = ctx.cwd ?? ctx.hint ?? ctx.root;
   let known = ctx.cwd !== undefined;
   const read = new Set<string>();
   let sweep: CredentialRead | null = null;

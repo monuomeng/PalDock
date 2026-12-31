@@ -163,11 +163,15 @@ describe('Claude 适配器（模拟 CLI）', () => {
     expect((await adapter().listModels()).map((m) => m.id)).toEqual(['opus', 'sonnet', 'haiku']);
   });
 
-  it('启动参数：不给 disallowedTools 时和以前逐字相同；给了才在最后加 --disallowedTools（评估开关开着时协调助手那一轮不给 PowerShell）', async () => {
-    const base = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default', '--strict-mcp-config', '--setting-sources', ''];
+  it('启动参数固定，Shell 命令都先来问宿主；给了 disallowedTools 才在最后加 --disallowedTools（评估开关开着时协调助手那一轮不给 PowerShell）', async () => {
+    const base = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default', '--strict-mcp-config', '--setting-sources', '', '--settings', expect.any(String) as string];
     const plain = await runToEnd('[mock:args]');
     await plain.finished;
     expect(JSON.parse(ofType(plain.events, 'completed')[0]!.finalMessage!)).toEqual(base);
+    // 所有 Shell 命令、搜索内容、读凭据文件都先来问宿主：少了哪一条，宿主的规则就管不到它（2.1.358 离线实测）
+    const args = JSON.parse(ofType(plain.events, 'completed')[0]!.finalMessage!) as string[];
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]!) as { permissions: { ask: string[] } };
+    expect(settings.permissions.ask).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Grep', 'Read(.env)', 'Read(.env.*)', 'Read(*.pem)', 'Read(id_rsa*)']));
     await run?.dispose();
     const coordinator = await runToEnd('[mock:args]', { disallowedTools: ['PowerShell'] });
     await coordinator.finished;
@@ -205,7 +209,12 @@ describe('Claude 适配器（模拟 CLI）', () => {
     expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
     expect(args.filter((a) => a === '--mcp-config')).toHaveLength(1);
     expect(Object.keys((JSON.parse(args[args.indexOf('--mcp-config') + 1]!) as { mcpServers: object }).mcpServers)).toEqual(['paldock']);
-    expect(args.filter((a) => /^--(?:plugin-dir|settings|add-dir)/.test(a))).toEqual([]);
+    expect(args.filter((a) => /^--(?:plugin-dir|add-dir)/.test(a))).toEqual([]);
+    // --settings 只有一份，只会让它多来问，不放行、不带钩子
+    expect(args.filter((a) => /^--settings/.test(a))).toEqual(['--settings']);
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]!) as { permissions: object };
+    expect(Object.keys(settings)).toEqual(['permissions']);
+    expect(Object.keys(settings.permissions)).toEqual(['ask']);
   });
 
   it('turn ID 是宿主发出的用户消息 uuid，写进了会话记录', async () => {

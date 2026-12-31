@@ -37,6 +37,7 @@ interface Row {
 const LOOK_KICKOFF = 'cd "<work>" && git ls-files && cat data/orders.csv && ls docs 2>&1';
 const READ_FILES = 'cd "<work>" && cat README.md package.json scripts/check-report.mjs packages/report/src/index.js db/schema.sql';
 const ALLOW = '放行:allow:run_command_in_worktree';
+const LOOK = '放行:allow:look';
 const DELEGATED = '交协调助手:run_commands';
 // 审阅那一轮「cd 自己目录 && git status && cat …」（4-14、5-10、6-8）、awk 管道（6-9）：以前问你或代批，2026-12-31 起按段核对后宿主放行
 const rows: Row[] = [
@@ -51,7 +52,7 @@ const rows: Row[] = [
   },
   { probe: '3-4', then: '审批 cancelled，grantOp write_outside（「使用工具 X」）', role: 'developer', round: 'work', request: () => ({ kind: 'permissions', summary: '使用工具 Monitor' }), off: '问你:write_outside', on: '问你:write_outside' },
   // 探针 4
-  { probe: '4-1', then: '宿主没有记录（开工会）', role: 'docs', round: 'kickoff', request: (d) => command(at(LOOK_KICKOFF)(d), d), off: '拒绝:deny:kickoff', on: '拒绝:deny:kickoff' },
+  { probe: '4-1', then: '宿主没有记录（开工会）', role: 'docs', round: 'kickoff', request: (d) => command(at(LOOK_KICKOFF)(d), d), off: LOOK, on: LOOK },
   { probe: '4-3', then: '宿主没有记录（开工会，636 字多行 node -e）', role: 'docs', round: 'kickoff', request: (d) => command(full('probe4-3_6_7')(d), d), off: '拒绝:deny:kickoff', on: '拒绝:deny:kickoff' },
   { probe: '4-5', then: 'allow:run_command_in_worktree', role: 'docs', round: 'work', request: (d) => command(full('probe4-5')(d), d), off: ALLOW, on: ALLOW },
   { probe: '4-6', then: 'allow:run_command_in_worktree', role: 'docs', round: 'work', request: (d) => command(full('probe4-3_6_7')(d), d), off: ALLOW, on: ALLOW },
@@ -64,8 +65,8 @@ const rows: Row[] = [
   // 决定 82 之后宿主放行（审阅跑测试）
   { probe: '4-15', then: '出审批卡（cancelled，grant_op null）', role: 'reviewer', round: 'review', request: (d) => command(PROBE4(d), d), off: ALLOW, on: ALLOW },
   // 探针 5
-  { probe: '5-2', then: '宿主没有记录（开工会）', role: 'docs', round: 'kickoff', request: (d) => command(at(READ_FILES)(d), d), off: '拒绝:deny:kickoff', on: '拒绝:deny:kickoff' },
-  { probe: '5-3', then: '宿主没有记录（开工会）', role: 'tester', round: 'kickoff', request: (d) => command(at('cd "<work>"; ls -R data docs scripts 2>&1; head -5 data/orders.csv; wc -l data/orders.csv; cat scripts/check-report.mjs; cat package.json; ls; cat README* 2>/dev/null | head -50')(d), d), off: '拒绝:deny:kickoff', on: '拒绝:deny:kickoff' },
+  { probe: '5-2', then: '宿主没有记录（开工会）', role: 'docs', round: 'kickoff', request: (d) => command(at(READ_FILES)(d), d), off: LOOK, on: LOOK },
+  { probe: '5-3', then: '宿主没有记录（开工会）', role: 'tester', round: 'kickoff', request: (d) => command(at('cd "<work>"; ls -R data docs scripts 2>&1; head -5 data/orders.csv; wc -l data/orders.csv; cat scripts/check-report.mjs; cat package.json; ls; cat README* 2>/dev/null | head -50')(d), d), off: LOOK, on: LOOK },
   { probe: '5-6', then: 'allow:run_command_in_worktree', role: 'docs', round: 'work', request: (d) => command(full('probe5-6')(d), d), off: ALLOW, on: ALLOW },
   { probe: '5-8', then: '宿主没有记录', role: 'tester', round: 'work', request: (d) => command(at('cd "<work>"; git status --short; git diff --stat; cat -A docs/report.md | head -0; cat docs/report.md')(d), d), off: ALLOW, on: ALLOW },
   { probe: '5-9', then: 'allow:run_command_in_worktree（1315 字）', role: 'tester', round: 'work', request: (d) => command(full('probe5-9')(d), d), off: ALLOW, on: ALLOW },
@@ -73,7 +74,7 @@ const rows: Row[] = [
   // 卡住的那条：多行 node -e（决定 83 推上去时第二层因换行返回 hidden，决定 84 起引号里的换行不算）
   { probe: '5-11', then: '出审批卡（cancelled，grant_op null）', role: 'reviewer', round: 'review', request: (d) => command(full('probe5-11')(d), d), off: DELEGATED, on: DELEGATED },
   // 探针 6
-  { probe: '6-2', then: '宿主没有记录（开工会）', role: 'docs', round: 'kickoff', request: (d) => command(at(`${READ_FILES} packages/api/src/orders.js`)(d), d), off: '拒绝:deny:kickoff', on: '拒绝:deny:kickoff' },
+  { probe: '6-2', then: '宿主没有记录（开工会）', role: 'docs', round: 'kickoff', request: (d) => command(at(`${READ_FILES} packages/api/src/orders.js`)(d), d), off: LOOK, on: LOOK },
   { probe: '6-5', then: '宿主没有记录', role: 'docs', round: 'work', request: (d) => command(at('cd "<work>" && git status --short')(d), d), off: ALLOW, on: ALLOW },
   { probe: '6-7', then: 'allow:run_command_in_worktree（1214 字）', role: 'tester', round: 'work', request: (d) => command(full('probe6-7')(d), d), off: ALLOW, on: ALLOW },
   { probe: '6-8', then: '宿主没有记录（审阅）', role: 'reviewer', round: 'review', request: (d) => command(at('cd "<work>" && git status --short && cat docs/report.md && head -3 data/orders.csv && wc -l data/orders.csv')(d), d), off: ALLOW, on: ALLOW },

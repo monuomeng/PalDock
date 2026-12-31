@@ -315,14 +315,15 @@ describe('协调助手的命令审批（RunSupervisor）', () => {
     expect(audits()).toEqual(['allow:coordinator_readonly']);
   });
 
-  it('个人空间不自动放行', async () => {
+  it('个人空间只放行只看东西的命令（Claude 的 Shell 命令都来问宿主，以前这些它自己就放行）；跑脚本照旧拒绝', async () => {
     await setup();
     setCoordinatorEval(true);
     const space = ensurePersonalSpace(store, dataRoot);
     writeFileSync(join(space.rootPath, 'notes.md'), 'x');
     const run = await turnIn(space.id);
     expect(run.request).not.toHaveProperty('disallowedTools');
-    expect(await decide(run, 'cat notes.md', space.rootPath)).toBe('ask');
-    expect(audits()).toEqual([]);
+    expect(await decide(run, 'cat notes.md', space.rootPath)).toBe('allow_once');
+    expect(await decide(run, 'node x.mjs', space.rootPath)).toBe('deny');
+    expect(audits()).toEqual(['allow:look', 'deny:personal_readonly']);
   });
 });

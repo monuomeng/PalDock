@@ -133,7 +133,7 @@ describe('git 认不得的一律问你（独立审查第 4 条）', () => {
     const allowed = commands.filter((_, i) => seen[i]!.startsWith('放行'));
     const drive = (c: string): boolean => /(?<![A-Za-z])[A-Za-z]:[\\/]/.test(c);
     expect(commands.filter(drive).length).toBe(8);
-    expect(allowed.filter((c) => !drive(c)).length).toBe(44);
+    expect(allowed.filter((c) => !drive(c)).length).toBe(46);
     expect(allowed.filter(drive).length).toBe(process.platform === 'win32' ? 0 : 6);
   });
 });

@@ -32,6 +32,7 @@ export function scriptCallOf(segment: string): ScriptCall | 'unknown' | null {
   const manager = MANAGER.exec(text)?.[1]?.toLowerCase();
   if (!manager) return null;
   const words = text.split(/\s+/).slice(1);
+  if (words.length === 1 && /^(?:-v|--version)$/.test(words[0]!)) return null;
   let explicit = false;
   let i = 0;
   for (; i < words.length; i++) {

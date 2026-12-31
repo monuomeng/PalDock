@@ -46,7 +46,8 @@ export function toApprovalRequest(toolName: string, input: Record<string, unknow
     };
   }
   const readKey = READ_TOOLS[toolName];
-  const readRaw = readKey ? str(input[readKey]) : undefined;
+  // Grep 不写 path 就是搜整个工作目录
+  const readRaw = readKey ? (str(input[readKey]) ?? (toolName === 'Grep' ? cwd : undefined)) : undefined;
   if (readKey && readRaw) {
     const path = isAbsolute(readRaw) ? readRaw : resolve(cwd, readRaw);
     return {
