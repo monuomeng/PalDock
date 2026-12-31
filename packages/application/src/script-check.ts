@@ -244,13 +244,13 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   const isDir = (path: string): boolean => statOf(path)?.isDirectory() ?? false;
   /**
    * 段开头的认完以后，补看这一段里写在循环、括号、替换里的，和由 time、xargs、npx 这类去跑的（按远程变更那套规则找）。
-   * 写在这些地方的 cd 说不准管到哪：从那以后，能换到的目录都看。first 是段开头那一句，已经看过；moves 为 false 时段开头的 cd 另外算，这里不管。
+   * 写在这些地方的 cd 说不准管到哪：从那以后，能换到的目录都看。first 是段开头那一句，已经看过；ownCd 是段开头那个 cd 后面的字，它另外算，替换里面的 cd 照看。
    */
-  const others = (text: string, first?: string, moves = true) => {
+  const others = (text: string, first?: string, ownCd?: string) => {
     for (const { program, args } of programsOf(text, true)) {
       if (CD_WORD.test(program)) {
-        if (!moves) continue;
         const to = args.find((a) => !/^(?:-|\/d$)/i.test(a));
+        if (ownCd !== undefined && (to === undefined || ownCd.startsWith(to))) continue;
         if (to === undefined || /[$`%*?]/.test(to) || isComputed(to) || reach.length > 16 || ![dir, ...reach, own].some((d) => isDir(resolve(d, to)))) lost = true;
         else reach = [...new Set([...reach, ...[dir, ...reach].map((d) => resolve(d, to))])];
         continue;
@@ -301,7 +301,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     }
     const cd = isComputed(text) && CD_WORD.test(text) ? null : cdTarget(text);
     // cd $(npm run x)：替换里的命令在换目录之前跑
-    if (CD_WORD.test(text)) others(text, undefined, false);
+    if (CD_WORD.test(text)) others(text, undefined, text.replace(/^\S+\s*(?:(?:-\S+|\/d)\s+)*["']?/i, ''));
     if (cd !== null) {
       if (isAbsolute(cd)) [known, lost] = [true, false];
       // 记下的目录不一定准：从那里换不过去，就从项目根目录算
