@@ -21,7 +21,8 @@ import { RuntimeError, runtimeErrorKind, type RuntimeErrorKind } from '@paldock/
 import { aboveTested, type FrameError, MAX_RUNTIME_FRAME_BYTES, killProcessTree, readFrames, runtimeFrameTooLarge, writeFrame } from '@paldock/platform';
 import { questionResponse, questionsOf } from './ask-user.js';
 import { claudeLoggedIn, claudeVersion, commandEnv, meetsMinimum, MIN_CLAUDE_VERSION, resolveClaudeCommand, TESTED_CLAUDE_VERSION, type ClaudeCommand } from './discover.js';
-import { isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, usageOf, type ClaudeMessage, type QuotaNews } from './event-mapping.js';
+import { isReasoning, noteQuota, permissionResponse, resultEvent, retryEvent, textOfUser, toApprovalRequest, toolResults, toolStarts, turnCheckFromTranscript, type ClaudeMessage, type QuotaNews } from './event-mapping.js';
+import { addUsage, ClaudeUsageMeter } from './usage-meter.js';
 
 const CLAUDE_MODEL_ALIASES = [
   ['opus', 'Opus（最新版）'],
@@ -192,6 +193,8 @@ class ClaudeRun implements RuntimeRun {
   private readonly steers = new Map<string, { text: string; status: 'written' | 'read' | 'handled' }>();
   /** 这一轮里执行器说过的额度情况（失败时据此写明是额度、什么时候恢复）。 */
   private readonly quota: QuotaNews = {};
+  /** 执行器报的是累计值：换算成每一段自己的。 */
+  private meter = new ClaudeUsageMeter();
   /** 有没处理到的插话时先压下的 result，等下一个 result 或到时。 */
   private held: { event: RuntimeEvent; usage: RuntimeUsage | undefined; timer: NodeJS.Timeout } | undefined;
 
@@ -206,6 +209,7 @@ class ClaudeRun implements RuntimeRun {
     this.beforeExit = request.beforeExit;
     this.cwd = request.cwd;
     this.resumeThreadId = request.resumeThreadId;
+    this.meter = new ClaudeUsageMeter(request.resumeThreadId ? request.sessionUsage : undefined);
     const args = [
       ...this.cmd.prefixArgs,
       ...CLI_ARGS,
@@ -303,6 +307,7 @@ class ClaudeRun implements RuntimeRun {
   private onMessage(message: ClaudeMessage): void {
     if (this.finished) return; // 已上报终态（例如强制结束）后，进程退出前的残余输出一律丢弃
     noteQuota(this.quota, message);
+    this.meter.note(message);
     switch (message.type) {
       case 'system':
         if (message.subtype === 'init') {
@@ -360,19 +365,17 @@ class ClaudeRun implements RuntimeRun {
   /**
    * 一轮的 result：还有交出去、没处理到的插话时不结束（AU-09 第 1 条）。执行器读进来以后会再出一个 result，
    * 等它（最多 steerGraceMs）。
-   * 用量（AU-11，设备上核对过）：每个 result 的 token 只算自己那一段，费用是从头累计的，所以 token 相加、费用取最后一个；
-   * 两个 result 都有用量时另记一条说明，写下两次各是多少。
+   * 用量：执行器报的是累计值，每个 result 先换算成自己那一段（usage-meter.ts），这一轮的是各段相加；
+   * 两个 result 都有用量时另记一条说明，写下两段各是多少。
    */
   private onResult(result: ClaudeMessage): void {
-    let event = resultEvent(result, this.interruptRequested, this.quota);
-    let usage = usageOf(result);
-    if (this.held) {
-      clearTimeout(this.held.timer);
-      const first = this.held.usage;
-      if (first && usage) this.emit({ type: 'notice', code: 'usage_two_results', detail: twoResultsNote(first, usage) });
-      usage = combineUsage(first, usage);
-      if (usage) event = { ...event, usage } as RuntimeEvent;
-    }
+    const { own, total } = this.meter.result(result);
+    if (total) this.emit({ type: 'session_usage', total });
+    const first = this.held?.usage;
+    clearTimeout(this.held?.timer);
+    if (first && own) this.emit({ type: 'notice', code: 'usage_two_results', detail: twoResultsNote(first, own) });
+    const usage = addUsage(first, own);
+    const event = resultEvent(result, this.interruptRequested, this.quota, usage);
     this.held = undefined;
     if (event.type === 'completed' && [...this.steers.values()].some((s) => s.status !== 'handled')) {
       const held = event;
@@ -517,23 +520,8 @@ interface ControlRequest {
   input?: Record<string, unknown>;
 }
 
-/** 前后两个 result 的用量合起来：token 相加（每次只算自己那一段），费用取后一个（从头累计）；只有一边有时取那一边。 */
-function combineUsage(first: RuntimeUsage | undefined, second: RuntimeUsage | undefined): RuntimeUsage | undefined {
-  if (!first || !second) return second ?? first;
-  const tokens = {
-    inputTokens: first.inputTokens + second.inputTokens,
-    outputTokens: first.outputTokens + second.outputTokens,
-    cacheReadTokens: first.cacheReadTokens + second.cacheReadTokens,
-    cacheWriteTokens: first.cacheWriteTokens + second.cacheWriteTokens,
-  };
-  const costUsd = second.costUsd ?? first.costUsd;
-  return costUsd === undefined ? tokens : { ...tokens, costUsd };
-}
-
 /** 一次 Run 两个 result 的用量说明（运行记录里给用户看，不出现内部词）。 */
 function twoResultsNote(first: RuntimeUsage, second: RuntimeUsage): string {
-  const tokens = (u: RuntimeUsage) => `输入 ${u.inputTokens}、输出 ${u.outputTokens}、缓存读 ${u.cacheReadTokens}、缓存写 ${u.cacheWriteTokens}`;
-  const cost = second.costUsd ?? first.costUsd;
-  const costText = cost === undefined ? '' : `；费用执行器报的是从头累计的，按第二次的 $${cost} 算`;
-  return `你中途插了话，这次运行里执行器报了两次用量：第一次 ${tokens(first)}；第二次 ${tokens(second)}。执行器每次只报那一段的数，用量页把两次相加${costText}`;
+  const text = (u: RuntimeUsage) => `输入 ${u.inputTokens}、输出 ${u.outputTokens}、缓存读 ${u.cacheReadTokens}、缓存写 ${u.cacheWriteTokens}${u.costUsd === undefined ? '' : `、费用 $${u.costUsd}`}`;
+  return `你中途插了话，这次运行里执行器报了两次用量。它报的是从头累计的数，这里换算成每段自己的：第一段 ${text(first)}；第二段 ${text(second)}。用量页记的是两段合计`;
 }

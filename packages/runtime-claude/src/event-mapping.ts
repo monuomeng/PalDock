@@ -86,29 +86,23 @@ interface ModelUsage {
   cacheCreationInputTokens?: number;
 }
 
-/** `result` 里的用量：优先按模型合计 `modelUsage`（含子代理），没有时退回主会话的 `usage`。 */
-export function usageOf(result: ClaudeMessage): RuntimeUsage | undefined {
-  const byModel = result.modelUsage as Record<string, ModelUsage> | undefined;
-  const usage = result.usage as Record<string, unknown> | undefined;
-  const models = byModel ? Object.values(byModel) : [];
-  if (models.length === 0 && !usage) return undefined;
-  const totals =
-    models.length > 0
-      ? models.reduce<Omit<RuntimeUsage, 'costUsd'>>(
-          (sum, m) => ({
-            inputTokens: sum.inputTokens + num(m.inputTokens),
-            outputTokens: sum.outputTokens + num(m.outputTokens),
-            cacheReadTokens: sum.cacheReadTokens + num(m.cacheReadInputTokens),
-            cacheWriteTokens: sum.cacheWriteTokens + num(m.cacheCreationInputTokens),
-          }),
-          { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        )
-      : {
-          inputTokens: num(usage?.input_tokens),
-          outputTokens: num(usage?.output_tokens),
-          cacheReadTokens: num(usage?.cache_read_input_tokens),
-          cacheWriteTokens: num(usage?.cache_creation_input_tokens),
-        };
+/** 这条 result 带没带用量。 */
+export const hasUsage = (result: ClaudeMessage): boolean => result.usage != null || Object.keys((result.modelUsage as object | undefined) ?? {}).length > 0;
+
+/** 主会话的一份 usage（一轮的合计，或者一次回复的）：不含子代理。 */
+export const turnUsage = (usage: Record<string, unknown>): RuntimeUsage => ({
+  inputTokens: num(usage.input_tokens),
+  outputTokens: num(usage.output_tokens),
+  cacheReadTokens: num(usage.cache_read_input_tokens),
+  cacheWriteTokens: num(usage.cache_creation_input_tokens),
+});
+
+/** `result` 里按模型合计的 `modelUsage`（含子代理）和 `total_cost_usd`：都是累计值，换算成每一段见 usage-meter.ts。没有 modelUsage 时为空。 */
+export function sessionTotals(result: ClaudeMessage): RuntimeUsage | undefined {
+  const models = Object.values((result.modelUsage as Record<string, ModelUsage> | undefined) ?? {});
+  if (models.length === 0) return undefined;
+  const sum = (field: keyof ModelUsage) => models.reduce((n, m) => n + num(m[field]), 0);
+  const totals = { inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'), cacheReadTokens: sum('cacheReadInputTokens'), cacheWriteTokens: sum('cacheCreationInputTokens') };
   return typeof result.total_cost_usd === 'number' ? { ...totals, costUsd: result.total_cost_usd } : totals;
 }
 
@@ -154,8 +148,7 @@ function quotaOf(result: ClaudeMessage, message: string, news: QuotaNews): { kin
  * `result` → 终态事件。中断后 CLI 以 `error_during_execution` 结束（P0-02 实测），只有宿主确实发过中断时才算「已中断」；
  * `is_error` 为真时即使 subtype 是 success（例如 API 报错）也按失败处理。
  */
-export function resultEvent(result: ClaudeMessage, interruptRequested: boolean, news: QuotaNews = {}): RuntimeEvent {
-  const usage = usageOf(result);
+export function resultEvent(result: ClaudeMessage, interruptRequested: boolean, news: QuotaNews = {}, usage?: RuntimeUsage): RuntimeEvent {
   const withUsage = usage ? { usage } : {};
   // 停在额度报错上的，有的版本不标 is_error：那句报错不能当成助手的回复交上去
   if (result.subtype === 'success' && result.is_error !== true && !QUOTA_ERRORS.has(news.lastError ?? '')) {

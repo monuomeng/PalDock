@@ -136,16 +136,26 @@ const toolResult = (tool_use_id, content, is_error) =>
   send({ type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id, content, is_error }] } });
 
 const state = { interrupted: false, initialized: false, busy: false, steered: [], steerMode: null, heldEchoes: [] };
-const usage = { input_tokens: 12, output_tokens: 34, cache_read_input_tokens: 5, cache_creation_input_tokens: 6 };
-const modelUsage = {
+// 用量照官方说明（agent-sdk/cost-tracking）：usage 只算这一轮主会话的；modelUsage、total_cost_usd 是累计的，含子代理，
+// 续用会话时还含这个会话以前的（2.1.277 起）。每一轮花的是固定的几个数；插话后另起的那一轮少一些
+const TURN = {
   'claude-mock-main': { inputTokens: 10, outputTokens: 30, cacheReadInputTokens: 5, cacheCreationInputTokens: 6, costUSD: 0.01 },
   'claude-mock-sub': { inputTokens: 2, outputTokens: 4, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 },
 };
-// 和设备上核对的一样（AU-11）：插话后的第二个 result，token 只算这一段（缓存读比第一个少），费用是从头累计的
-const SECOND_MODEL_USAGE = { 'claude-mock-main': { inputTokens: 3, outputTokens: 8, cacheReadInputTokens: 2, cacheCreationInputTokens: 1, costUSD: 0.005 } };
+const FOLLOW_UP = { 'claude-mock-main': { inputTokens: 3, outputTokens: 8, cacheReadInputTokens: 2, cacheCreationInputTokens: 1, costUSD: 0.005 } };
+const totalsFile = join(projectDir, `${sessionId}.totals.json`);
+const modelUsage = resumeId && existsSync(totalsFile) ? JSON.parse(readFileSync(totalsFile, 'utf8')) : {};
 
-function result(fields) {
-  send({ type: 'result', session_id: sessionId, duration_ms: 1, num_turns: 1, usage, modelUsage, total_cost_usd: 0.011, ...fields });
+function result(fields, spent = TURN) {
+  for (const [model, own] of Object.entries(spent)) {
+    const sum = (modelUsage[model] ??= {});
+    for (const [field, n] of Object.entries(own)) sum[field] = (sum[field] ?? 0) + n;
+  }
+  writeFileSync(totalsFile, JSON.stringify(modelUsage));
+  const main = spent['claude-mock-main'];
+  const usage = { input_tokens: main.inputTokens, output_tokens: main.outputTokens, cache_read_input_tokens: main.cacheReadInputTokens, cache_creation_input_tokens: main.cacheCreationInputTokens };
+  const total_cost_usd = Object.values(modelUsage).reduce((sum, m) => sum + m.costUSD, 0);
+  send({ type: 'result', session_id: sessionId, duration_ms: 1, num_turns: 1, usage, modelUsage, total_cost_usd, ...fields });
 }
 
 const delta = (text) =>
@@ -186,7 +196,7 @@ async function followUp(pending) {
   messageStart();
   const final = `收到插话：${pending.join(' / ')}`;
   reply(final);
-  result({ subtype: 'success', is_error: false, result: final, modelUsage: SECOND_MODEL_USAGE, total_cost_usd: 0.016 });
+  result({ subtype: 'success', is_error: false, result: final }, FOLLOW_UP);
 }
 
 async function runTurn(text, cwd) {

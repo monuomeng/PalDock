@@ -45,6 +45,8 @@ export interface RunStartRequest {
    * （上下文和审批边界会因此改变）。是否改为新建由用户决定，新建时开新的 Run。
    */
   resumeThreadId?: string;
+  /** 续用会话时：宿主记过的这个会话的累计用量（session_usage 事件报的），从新到旧。执行器报累计值的靠它算出这一轮自己的。 */
+  sessionUsage?: readonly RuntimeUsage[];
   /** 只属于这次 Run 的 MCP 服务器（PalDock 的 MCP 桥）；执行器按会话注入，不改用户的全局配置。 */
   mcpServer?: McpServerSpec;
   /**
@@ -138,7 +140,7 @@ export type RuntimeEvent =
   | { type: 'approval_withdrawn'; nativeRequestId: string }
   /**
    * 只需记录的说明：unknown_request 执行器发来未识别的请求，适配器已回复错误（等同拒绝）；
-   * usage_two_results 一次 Run 有两个 result（插话后），两次的用量都写下来（AU-11：token 相加、费用取最后一个，设备上核对过）。
+   * usage_two_results 一次 Run 有两个 result（插话后），两段的用量都写下来（AU-11）。
    * feature_not_disabled 要关的执行器功能它不认、起不来，去掉这一项重起了（这一轮那个功能照常开着）。
    */
   | { type: 'notice'; code: 'unknown_request' | 'usage_two_results' | 'feature_not_disabled'; detail: string }
@@ -149,6 +151,9 @@ export type RuntimeEvent =
    * 执行器没给结果（例如退出码为空）就不发，宿主照旧在 Run 结束时记「没有回报」。detail 是给人看的一句（例如「退出码 1」）。
    */
   | { type: 'approval_result'; nativeRequestId: string; ok: boolean; detail: string }
+  /** 执行器报的整个会话到现在的累计用量（Claude Code）：宿主记下，下次续用时交回来（RunStartRequest.sessionUsage）。不报的不发。 */
+  | { type: 'session_usage'; total: RuntimeUsage }
+  /** usage：只算这一轮自己的，不含同一会话以前各轮。下同。 */
   | { type: 'completed'; finalMessage: string | null; usage?: RuntimeUsage }
   /** kind：报错类别，适配器给（不给时应用层按原文猜）。resetsAt：执行器说了额度什么时候恢复（ISO）。 */
   | { type: 'failed'; message: string; kind?: RuntimeErrorKind; resetsAt?: string; usage?: RuntimeUsage }

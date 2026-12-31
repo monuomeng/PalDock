@@ -1217,7 +1217,7 @@ export class RunSupervisor {
           runId: live.run.id,
           cwd: live.worktree!,
           prompt: request.prompt,
-          ...(request.resumeThreadId ? { resumeThreadId: request.resumeThreadId } : {}),
+          ...(request.resumeThreadId ? { resumeThreadId: request.resumeThreadId, sessionUsage: store.runs.sessionUsage(request.resumeThreadId) } : {}),
           ...(mcpServer ? { mcpServer } : {}),
           ...(live.run.model ? { model: live.run.model } : {}),
           ...(request.instructions ? { instructions: request.instructions } : {}),
@@ -1754,6 +1754,11 @@ export class RunSupervisor {
         return this.onApprovalWithdrawn(live, event.nativeRequestId);
       case 'notice':
         return this.publish([store.runs.addNotice(live.run.id, event.code, event.detail)]);
+      case 'session_usage': {
+        const thread = store.runs.getRun(live.run.id)?.nativeThreadId;
+        if (thread) store.runs.noteSessionUsage(thread, event.total);
+        return;
+      }
       case 'completed':
         if (event.usage) store.runs.recordUsage(live.run.id, { ...event.usage, costUsd: event.usage.costUsd ?? null });
         return this.background(this.finishSucceeded(live, event.finalMessage));

@@ -22,6 +22,7 @@ import type {
   RunDetail,
   RunEndCode,
   RunLaunchFacts,
+  RuntimeUsage,
   StoredOldRunLock,
   RunExitTree,
   LeftoverProcess,
@@ -150,6 +151,11 @@ const SQL = {
   setUsage: `
     UPDATE runs SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, cost_usd = ?
      WHERE id = ? AND input_tokens IS NULL`,
+  // 会话累计用量：没有单独的表，记在审计里（actor = session:<原生会话>），走 audit_by_actor
+  noteSessionUsage: `INSERT INTO audit_log (at, actor, action, target, result) VALUES (?, 'session:' || ?, 'usage.total', NULL, ?)`,
+  sessionUsage: `SELECT result FROM audit_log WHERE actor = 'session:' || ? AND action = 'usage.total' ORDER BY id DESC LIMIT 50`,
+  // 走 runs_by_thread
+  usageOfThread: `SELECT ${COLUMNS.usage()} FROM runs WHERE native_thread_id = ? AND input_tokens IS NOT NULL ORDER BY started_at DESC LIMIT 50`,
   selectUsage: `SELECT ${COLUMNS.usage()} FROM runs WHERE id = ? AND input_tokens IS NOT NULL`,
   remoteChangesOfTask: `
     SELECT ${COLUMNS.approval('a.')} FROM subtasks s JOIN runs r ON r.subtask_id = s.id JOIN approvals a ON a.run_id = r.id
@@ -505,6 +511,18 @@ export class RunRepository implements RunStorePort {
 
   recordUsage(runId: string, u: RunUsageRecord): void {
     this.db.run(SQL.setUsage, u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheWriteTokens, u.costUsd, runId);
+  }
+
+  // 记在审计表里，这张表现在从不清理。以后要是加清理：每个会话最新的 usage.total、最后一条 app.quit 和 app.opened 要留着，
+  // 少了前一个，续用的会话会把以前几轮再算一遍；少了后两个，正常退出会被当成崩溃，停着的活自己接着跑
+  noteSessionUsage(threadId: string, total: RuntimeUsage): void {
+    this.db.run(SQL.noteSessionUsage, this.clock.iso(), threadId, JSON.stringify(total));
+  }
+
+  sessionUsage(threadId: string): RuntimeUsage[] {
+    const noted = this.db.all<{ result: string }>(SQL.sessionUsage, threadId).map((r) => JSON.parse(r.result) as RuntimeUsage);
+    if (noted.length > 0) return noted;
+    return this.db.all<RunUsageRecord>(SQL.usageOfThread, threadId).map(({ costUsd, ...tokens }) => (costUsd === null ? tokens : { ...tokens, costUsd }));
   }
 
   getUsage(runId: string): RunUsageRecord | undefined {

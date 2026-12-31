@@ -13,6 +13,7 @@ import type {
   ReceiptStorePort,
 } from './channels.js';
 import type { RunEndCode } from './run-end.js';
+import type { RuntimeUsage } from './runtime.js';
 import type { DecidedBy } from './states.js';
 import type { PersistentEvent, RunNoticeCode } from './events.js';
 import type { MainSessionRecord, NoticeKind, NoticeRecord, SummaryRecord, WakeRecord, WakeStatus, WakeTrigger } from './conversations.js';
@@ -491,6 +492,9 @@ export interface RunStorePort {
   /** Run 结束时记下用量（只写一次）；执行器不报告时不调用。 */
   recordUsage(runId: string, usage: RunUsageRecord): void;
   getUsage(runId: string): RunUsageRecord | undefined;
+  /** 执行器报的原生会话累计用量：记一次；读出来从新到旧，最多几十次。以前的版本没记过的，用当时记在 Run 上的数（那时记的就是累计值）。 */
+  noteSessionUsage(threadId: string, total: RuntimeUsage): void;
+  sessionUsage(threadId: string): RuntimeUsage[];
   /** 这个任务里批准过的远程变更（决定 85），按先后：续做、再来问时看上一次有没有做成。 */
   remoteChangesOfTask(taskId: string): ApprovalRecord[];
   /** 交接记录每次 Run 只收一份；已有时抛 conflict。 */

@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun } from '@paldock/contracts';
+import type { RuntimeApprovalDecision, RuntimeEvent, RuntimeRun, RuntimeUsage } from '@paldock/contracts';
 import { MAPPING_COMMANDS, mappingPrompt } from '@paldock/platform';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude-adapter.js';
@@ -28,13 +28,13 @@ const adapter = (extraEnv: Record<string, string> = {}, options: ClaudeAdapterOp
   new ClaudeAdapter({ configuredPath: MOCK_CLAUDE_PATH, configDir: home, extraEnv, interruptWaitMs: 2_000, requestTimeoutMs: 10_000, ...options });
 
 /** 启动一次 Run，收集事件直到出现终态事件；approve 给出时自动回复每个审批。 */
-async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; model?: string; disallowedTools?: string[]; approve?: RuntimeApprovalDecision; beforeExit?: (handle: Promise<RuntimeRun>) => Promise<void> } = {}) {
+async function runToEnd(prompt: string, options: { claude?: ClaudeAdapter; resumeThreadId?: string; sessionUsage?: RuntimeUsage[]; model?: string; disallowedTools?: string[]; approve?: RuntimeApprovalDecision; beforeExit?: (handle: Promise<RuntimeRun>) => Promise<void> } = {}) {
   const events: RuntimeEvent[] = [];
   let done!: () => void;
   const finished = new Promise<void>((resolve) => (done = resolve));
   const terminal = new Set(['completed', 'failed', 'interrupted', 'disconnected']);
   const started = (options.claude ?? adapter()).start(
-    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.model ? { model: options.model } : {}), ...(options.disallowedTools ? { disallowedTools: options.disallowedTools } : {}), ...(options.beforeExit ? { beforeExit: () => options.beforeExit!(started) } : {}) },
+    { runId: 'run_1', cwd, prompt, ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}), ...(options.sessionUsage ? { sessionUsage: options.sessionUsage } : {}), ...(options.model ? { model: options.model } : {}), ...(options.disallowedTools ? { disallowedTools: options.disallowedTools } : {}), ...(options.beforeExit ? { beforeExit: () => options.beforeExit!(started) } : {}) },
     (event) => {
       events.push(event);
       // 事件可能先于 start() 的返回值送达，所以经 started 回复
@@ -296,6 +296,23 @@ describe('Claude 适配器（模拟 CLI）', () => {
     expect(events.at(-1)).toMatchObject({ type: 'failed', message: 'API Error: mock failure' });
   });
 
+  it('续用会话（0.6.0-p6.2）：执行器报的是整个会话的累计，每一轮只记自己那份；累计的数交给宿主记，下次带回来', async () => {
+    const own = { inputTokens: 12, outputTokens: 34, cacheReadTokens: 5, cacheWriteTokens: 6, costUsd: 0.011 };
+    const sessionUsage: RuntimeUsage[] = [];
+    let resumeThreadId: string | undefined;
+    for (const round of [1, 2, 3]) {
+      const { events, finished } = await runToEnd(`第 ${round} 轮`, resumeThreadId ? { resumeThreadId, sessionUsage } : {});
+      await finished;
+      expect(ofType(events, 'completed')[0]!.usage).toEqual(own);
+      const [total, ...more] = ofType(events, 'session_usage').map((e) => e.total);
+      expect(more).toEqual([]);
+      expect(total).toMatchObject({ inputTokens: 12 * round, outputTokens: 34 * round, cacheReadTokens: 5 * round, cacheWriteTokens: 6 * round });
+      sessionUsage.unshift(total!);
+      resumeThreadId = ids(events).threadId;
+      await run?.dispose();
+    }
+  });
+
   it('恢复：沿用原会话；会话不存在时启动失败、不发事件', async () => {
     const first = await runToEnd('第一轮');
     await first.finished;
@@ -357,7 +374,7 @@ describe('Claude 中途插话（AU-09 第 1 条：有没处理到的插话时不
   it('读到了但第一个 result 没处理（L1）：压下第一个 result，等第二个 result 才结束，最后的回复是处理插话的那段', async () => {
     const { results, statuses, events } = await steerDuring('[mock:steer-next]');
     expect(statuses).toEqual(['steer_1:read', 'steer_1:handled']);
-    // 用量（AU-11，形状照设备上 S1 / S2 核对的：第二个 result 的 token 只算那一段、缓存读比第一个少，费用从头累计）：token 相加，费用取第二个
+    // 用量：执行器两次报的都是从头累计的，换算成每段自己的再相加，正好是最后一次报的数
     expect(results).toEqual([
       expect.objectContaining({
         type: 'completed',
@@ -368,7 +385,7 @@ describe('Claude 中途插话（AU-09 第 1 条：有没处理到的插话时不
     const notes = ofType(events, 'notice');
     expect(notes).toEqual([expect.objectContaining({ code: 'usage_two_results' })]);
     expect(notes[0]!.detail).toBe(
-      '你中途插了话，这次运行里执行器报了两次用量：第一次 输入 12、输出 34、缓存读 5、缓存写 6；第二次 输入 3、输出 8、缓存读 2、缓存写 1。执行器每次只报那一段的数，用量页把两次相加；费用执行器报的是从头累计的，按第二次的 $0.016 算',
+'你中途插了话，这次运行里执行器报了两次用量。它报的是从头累计的数，这里换算成每段自己的：第一段 输入 12、输出 34、缓存读 5、缓存写 6、费用 $0.011；第二段 输入 3、输出 8、缓存读 2、缓存写 1、费用 $0.005。用量页记的是两段合计',
     );
     expect(notes[0]!.detail).not.toMatch(/result|Run/);
   });
@@ -459,7 +476,8 @@ describe('Claude 事件映射', () => {
     expect(resultEvent(result, true)).toEqual({ type: 'interrupted' });
     expect(resultEvent(result, false)).toMatchObject({ type: 'failed' });
     // 被叫停的 Run 也算用量（2026-12-04 真实评估：叫停的几轮输入记成 0）
-    expect(resultEvent({ ...result, usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 100 } }, true)).toEqual({ type: 'interrupted', usage: expect.objectContaining({ inputTokens: 5, outputTokens: 2, cacheReadTokens: 100 }) });
+    const usage = { inputTokens: 5, outputTokens: 2, cacheReadTokens: 100, cacheWriteTokens: 0 };
+    expect(resultEvent(result, true, {}, usage)).toEqual({ type: 'interrupted', usage });
   });
 
   it('核对：还在调工具算进行中；有中断标记算已中断；下一句用户消息之后的回复不算', () => {

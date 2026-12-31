@@ -141,6 +141,7 @@ function summary(report: UsageReport): HTMLElement {
     h('p', { 'data-e2e': 'usage-cost' }, costSummary(total), total.runs > 0 ? ` token 来自其中 ${total.usageRuns} 次回报了用量的运行。` : ''),
     kickoff ? h('p', { class: 'hint', 'data-e2e': 'usage-kickoff' }, `其中开工会 ${kickoff.runs} 次：输入 ${tokens(kickoff.inputTokens)}、输出 ${tokens(kickoff.outputTokens)}，${costSummary(kickoff)}`) : null,
     reply ? h('p', { class: 'hint', 'data-e2e': 'usage-reply' }, `其中答复轮 ${reply.runs} 次：输入 ${tokens(reply.inputTokens)}、输出 ${tokens(reply.outputTokens)}，${costSummary(reply)}`) : null,
+    h('p', { class: 'hint', 'data-e2e': 'usage-older' }, '0.6.0-p6.2 以前，Claude Code 续着同一个会话干活时，每次运行记的是整个会话到那时的累计，加起来偏高；从那一版起每次只记自己的。以前记下的数没有改。'),
   );
 }
 
