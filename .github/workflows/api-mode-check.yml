@@ -1,0 +1,41 @@
+name: 验收 API 模式核对（假 Key）
+
+# 只在推到 claude/acceptance-api-key、且提交说明里带 [api-check] 时运行：在 GitHub 的 Windows 机器上用真正的 Claude Code、编的 Key 和本机假服务器
+# 核对密钥隔离、不改用套餐、美元上限（scripts/ux/api-mode-check.mjs）。不用任何密钥，不花额度。
+on:
+  push:
+    branches: [claude/acceptance-api-key]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: contains(github.event.head_commit.message, '[api-check]')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: git config --global core.longpaths true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # pnpm 默认不跑 electron 的安装脚本，这里补下载它的二进制
+      - run: node node_modules/electron/install.js
+        working-directory: apps/desktop
+      # 和 Willem 电脑上同一个版本；装在仓库以外
+      - run: npm install --no-save --prefix "${{ runner.temp }}/cc" @anthropic-ai/claude-code@2.1.358
+      - run: node scripts/ux/api-mode-check.mjs --claude "${{ runner.temp }}/cc/node_modules/@anthropic-ai/claude-code/bin/claude.exe" --out "${{ runner.temp }}/api-out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-mode-check-${{ github.sha }}
+          path: ${{ runner.temp }}/api-out/
+          if-no-files-found: warn
+          retention-days: 30

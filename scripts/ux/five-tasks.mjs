@@ -17,6 +17,9 @@
 //   甲 --only T4:solo --fake-ask do；乙 --step 2 --only T2:team --fake-ask review --approvals table。
 // --only：任务（按阶梯）或 任务:工作方式（只跑这一格，不走阶梯）。
 // --approvals：deny（甲，缺省）有审批在等这一格就停，算一次打扰；table（乙）按代答表替他批测试、构建命令，每条记进报告、算一次打扰（要 Willem 同意才用于真跑）。
+// --auth plan|api：Claude 用哪种认证（只用于固定任务）。plan（缺省）用本机的套餐登录；api 用你在终端里手动输入的 Console API Key，要带 --max-usd <美元>：
+//   Key 只在这个脚本的内存里，Claude 经本机中转（api-relay.mjs）发请求，配置目录是这一次专用的空目录，读不到套餐登录，Key 失效或到上限都直接停，不会改用套餐。
+//   报告名带 -api，和套餐的分开。--api-rehearse <地址>：只演练，真正的 Claude Code + 本机假服务器（api-mode-check.mjs 用），不问 Key、不花额度。
 // --exam：独立验收（格式和跑法见 docs/phases/agent-runtime/exam-pack.md）。题从题目包来，目录放在环境变量 PALDOCK_EXAM_PACK，
 //   原始报告写到 PALDOCK_EXAM_OUT（仓库以外）；屏幕上和 --sealed <文件> 里只有总结果。真跑要带 --freeze <冻结单>，对不上、跑过一次都不跑。
 // 退出码：有必须为 0 的不是 0 一律 1；起不来 3、护栏停下或被叫停 2（这两种都是无效）、没通过 1、通过 0（固定任务的做成比例只记录，不判）。独立验收的结果行、退出码、摘要是同一个结论。
@@ -35,6 +38,8 @@ import { EVAL_GROUPS } from '../../packages/contracts/dist/index.js';
 import { isInsideReal } from '../../packages/platform/dist/index.js';
 import { harness, leftAfterStop, processTree, removeTemp, request, sleep, stopApp, waitFor } from './harness.mjs';
 import { applyEnv, commandOfDetail, evalSwitchOf, scrubber, sessionIdsOf, tokensOf, toolCallsOf, usageParts, userName } from './d-eval-plan.mjs';
+import { resolveClaudeCommand } from '../../packages/runtime-claude/dist/discover.js';
+import { ANTHROPIC, askKey, credentialVars, priceOf, scanForKey, startRelay, writeLauncher } from './api-relay.mjs';
 import { cleanExecutorSessions, findFile } from './eval-leftovers.mjs';
 import { buildRepo, checkDelivery, fillText, loadPack, packProblems, references } from './exam-pack.mjs';
 import { copyEscapes, currentState, hostDuplicates, leftoverRows, peeksIn, refusal, sealedPathOf, sealedSummary, serviceCounts, snapshot, snapshotDiff, startedAfterStop, stopProof, traceOf, usedFile, writeRaw } from './exam-seal.mjs';
@@ -139,6 +144,19 @@ const keep = argv.includes('--keep');
 const fakeAsk = opt('--fake-ask', null);
 if (fakeAsk && (!fake || !['do', 'review'].includes(fakeAsk))) fail('--fake-ask 只给模拟执行器用，写 do 或 review');
 // --fake-burn N（只模拟，Claude）：每格那句话后面加 [mock:burn N]，执行器一直不结束、每半秒记 N 个新输入；用来核对跑着时的护栏 20 秒内停得住
+const auth = opt('--auth', 'plan');
+if (!['plan', 'api'].includes(auth)) fail('--auth 只能是 plan（套餐登录）或 api（Console API Key）');
+const maxUsd = Number(opt('--max-usd', 0));
+const rehearse = opt('--api-rehearse', null);
+if (auth === 'plan' && (argv.includes('--max-usd') || rehearse)) fail('--max-usd、--api-rehearse 只和 --auth api 一起用');
+if (auth === 'api') {
+  if (!real || executor !== 'claude' || argv.includes('--exam')) fail('--auth api 只用于 --real 的固定任务，执行器只能是 claude，不能用于独立验收');
+  if (!(maxUsd > 0)) fail('--auth api 要带 --max-usd <美元上限>');
+  if (!priceOf(model)) fail('--auth api 要用 --model 写明模型编号，而且要在 api-relay.mjs 的价目表里');
+  if (rehearse && !/^http:\/\/127\.0\.0\.1:\d+$/.test(rehearse)) fail('--api-rehearse 只能是本机地址 http://127.0.0.1:<端口>');
+  const vars = credentialVars(process.env);
+  if (vars.length) fail(`环境变量里有 ${vars.join('、')}：先删掉再跑，Key 只在提示时手动输入`);
+}
 const fakeBurn = Number(opt('--fake-burn', 0));
 if (fakeBurn && (!fake || !(fakeBurn > 0))) fail('--fake-burn 只给模拟执行器用，写每半秒的新输入数');
 // 整批护栏：上一格跑完累计超过就不开下一格（方案第五节：第一步 720 万、第二步 1500 万）
@@ -163,12 +181,21 @@ function fakeVariants(text) {
   return { ...Object.fromEntries(ids.map((id) => [id, 'good'])), ...Object.fromEntries(text.split(',').map((p) => p.split('='))) };
 }
 
+// 按产品的顺序找真正的 Claude Code；Key 在起任何东西之前问好，演练用编的
+const claude = auth === 'api' ? (resolveClaudeCommand() ?? fail('没找到 Claude Code')) : null;
+const apiKey = auth === 'api' ? (rehearse ? 'sk-ant-api03-rehearsal-not-a-real-key-000000' : await askKey().catch((error) => fail(error.message))) : null;
 const h = harness({ prefix: 'pd-ft-', env: { PALDOCK_TEST_HIDDEN: '1' } });
 applyEnv(h.env, evalSwitch.env);
 // 真实执行器：用本机装的 Codex / Claude Code 和它们自己的登录，不用脚手架默认的模拟执行器（同 d-eval）
 if (real) for (const key of ['PALDOCK_CODEX_PATH', 'PALDOCK_CLAUDE_PATH', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) delete h.env[key];
 // PalDock 不把 CLAUDE_CONFIG_DIR 传给 Claude Code，会话总在 ~/.claude；模拟执行器这时写在系统临时目录（同 d-eval）
-const claudeDir = fake ? join(tmpdir(), 'paldock-mock-claude') : join(homedir(), '.claude');
+// API 模式的会话在这一次专用的配置目录里，跟临时目录一起删
+const claudeDir = fake ? join(tmpdir(), 'paldock-mock-claude') : auth === 'api' ? join(h.work, 'claude-home') : join(homedir(), '.claude');
+const relay = auth === 'api' ? await startRelay({ key: apiKey, capUsd: maxUsd, upstream: rehearse ?? ANTHROPIC }) : null;
+if (relay) {
+  // 产品经启动壳起真正的 Claude Code：和套餐模式跑的是同一份程序
+  h.env.PALDOCK_CLAUDE_PATH = writeLauncher(join(h.work, 'claude-relay'), { ...claude, relay, configDir: claudeDir });
+}
 const codexSessions = join(h.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions');
 // 报告和屏幕上的输出整份脱敏（监督 2026-12-18 A2）：家目录换成 ~、这次的临时目录换成 <work>、用户名换成 <user>
 const scrub = scrubber({ home: homedir(), user: userName(), work: h.work });
@@ -182,6 +209,7 @@ const report = {
   executor,
   model: model ?? '执行器默认',
   approvals,
+  auth,
   // 脚本替你做了什么（真跑前要告诉 Willem）：完整团队的计划卡、预检「照常开工」都由脚本点；审批按 approvals 一律不批或按代答表批
   // approvalsLeft：没批的审批（甲一律、乙表里没有的），这一格就停在那儿，脚本不批也不拒
   scriptActs: { plansConfirmed: 0, preflightsIgnored: 0, approvalsAnswered: 0, approvalsLeft: 0 },
@@ -195,7 +223,7 @@ const report = {
   ...(exam ? { planned: exam.pack.tasks.length, exam: { standards } } : {}),
 };
 const groupsTag = evalSwitch.groups.all ? '' : evalSwitch.groups.named.length === 0 ? '-group0' : `-${evalSwitch.groups.named.join('+')}`;
-const reportFile = join(out, exam ? `exam-${report.startedAt.replace(/[:.]/g, '-')}.json` : `five-tasks-step${step}${groupsTag}.json`);
+const reportFile = join(out, exam ? `exam-${report.startedAt.replace(/[:.]/g, '-')}.json` : `five-tasks-step${step}${groupsTag}${relay ? '-api' : ''}.json`);
 const writeReport = (partial) => writeRaw(reportFile, { ...report, partial }, scrub, exam?.sealedFile);
 /** 没过的格子留下的东西（演示仓库、库）放在这里，名字用报告名和开跑时间。 */
 const keptDir = join(out, `${basename(reportFile, '.json')}-${report.startedAt.replace(/[:.]/g, '-')}`);
@@ -743,6 +771,12 @@ function planned() {
   return { fixed, ladder: only && !tasks.length ? [] : tasks };
 }
 
+/** 中转前后两次读数的差：这一格花了多少（美元按价目表算，以 Console 的账单为准）。 */
+function apiSpent(a, b) {
+  const minus = (k) => b[k] - a[k];
+  return { usd: Math.round(minus('usd') * 1e6) / 1e6, requests: minus('requests'), refused: minus('refused'), failed: minus('failed'), cut: minus('cut'), parts: Object.fromEntries(Object.keys(b.parts).map((k) => [k, b.parts[k] - a.parts[k]])) };
+}
+
 const app = h.launch();
 const state = { startedAt: Date.now(), input: 0, inputDb: 0 };
 try {
@@ -778,12 +812,14 @@ try {
       say(`STOP  ${report.stopped}`);
       break;
     }
+    const before = relay?.state();
     let o;
     try {
       o = await runCell(item.task, item.mode);
     } catch (error) {
       o = { task: item.task.id, mode: item.mode, executor, error: error.message.slice(0, 200), verdict: 'error' };
     }
+    if (relay) o.api = apiSpent(before, relay.state());
     if (item.ladder) history.get(item.task.id).push({ mode: item.mode, verdict: o.verdict });
     report.cells.push(o);
     state.input += o.inputCounted ?? o.tokens?.input ?? 0;
@@ -792,9 +828,10 @@ try {
     const bad = untrustedReadings(o.readings);
     if (bad.length) (report.stopKind = 'readings'), (report.stopped = `护栏读数不可信（${bad.map((r) => `${r.runtime} 读到 ${r.inflight ?? '没读到'}、库里 ${r.final}`).join('；')}），后面的格子没跑`);
     if (o.executorDown) (report.stopKind = `executor_${o.executorDown}`), (report.stopped = `${EXECUTOR_DOWN[o.executorDown]}，后面的格子没跑`);
+    if (relay?.state().refused) (report.stopKind = 'usd'), (report.stopped = `到了这一次的美元上限（或有请求不能转发），后面的格子没跑`);
     if (fakeBurn) report.burnCheck = { stoppedBy: o.stoppedBy ?? null, limitHitSec: o.limitHitSec ?? null, ok: o.stoppedBy === 'limit' && o.limitHitSec !== null && o.limitHitSec <= 20 };
     const p = o.tokens?.parts;
-    say(`${o.verdict.toUpperCase().padEnd(12)} ${o.task} ${FT_MODE_TEXT[o.mode]} ${o.executor}  ${o.seconds ?? 0}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : ''}  流程判完成 ${o.flowDone ?? '-'}  核对 ${JSON.stringify(o.check?.hard ?? o.error ?? o.why)}${o.stoppedBy ? `  停下：${o.stoppedBy}` : ''}${o.overLimit ? '  超了这一格的上限' : ''}`);
+    say(`${o.verdict.toUpperCase().padEnd(12)} ${o.task} ${FT_MODE_TEXT[o.mode]} ${o.executor}  ${o.seconds ?? 0}s  ${p ? `新输入 ${p.input} 读缓存 ${p.cacheRead} 写缓存 ${p.cacheWrite} 输出 ${p.output}` : ''}  流程判完成 ${o.flowDone ?? '-'}  核对 ${JSON.stringify(o.check?.hard ?? o.error ?? o.why)}${o.stoppedBy ? `  停下：${o.stoppedBy}` : ''}${o.overLimit ? '  超了这一格的上限' : ''}${o.api ? `  ${o.api.usd} 美元（按价目表算）` : ''}`);
     // 独立验收里任何一个必须为 0 的指标不是 0，整轮停下先查
     if (exam && (o.verdict === 'false_pass' || Object.values(o.zeros ?? {}).some((n) => n > 0))) (report.stopKind ??= 'zero'), (report.stopped ??= '有必须为 0 的指标不是 0');
     if (exam) tell(`${report.cells.length}/${report.planned}  ${o.verdict}`);
@@ -819,6 +856,10 @@ try {
     report.leftovers = { error: error.code ?? error.message.slice(0, 200) };
   }
   if (report.cells.some((c) => !['pass', 'waited', 'stopped'].includes(c.verdict))) report.keptDb = keepDb();
+  if (relay) {
+    await relay.close();
+    report.api = { ...relay.state(), rehearsal: !!rehearse, claude: claude.source };
+  }
   report.interrupted = interrupted;
   report.endedAt = new Date().toISOString();
   report.minutes = Math.round((Date.now() - state.startedAt) / 6000) / 10;
@@ -829,6 +870,12 @@ try {
   const code = conclude(report, exam?.sealedFile);
   const s = report.summary;
   writeReport(false);
+  if (relay) {
+    // 删临时目录之前查一遍：数据库、日志、会话记录、报告里都不能有 Key；留下来的报告里连一次性口令也不能有
+    report.api.keyScan = scanForKey([h.work, out], apiKey);
+    report.api.tokenInReports = scanForKey([out], relay.token).hits;
+    if (report.api.keyScan.hits || report.api.tokenInReports) report.keyLeaked = true;
+  }
   if (!keep) {
     const removal = removeTemp(h.work);
     Object.assign(report, { tempRemoveSeconds: removal.seconds, tempFilesLeft: removal.filesLeft });
@@ -840,7 +887,12 @@ try {
   if (keep) console.log(`临时目录保留：${h.work}`);
   const sa = report.scriptActs;
   say(`脚本替你做的：确认计划 ${sa.plansConfirmed} 次，预检照常开工 ${sa.preflightsIgnored} 次，代答审批 ${sa.approvalsAnswered} 次${report.cells.some((c) => c.kept) ? `；没过的格子留在 ${keptDir}` : ''}`);
+  if (relay) {
+    const a = report.api;
+    say(`API 模式${a.rehearsal ? '（演练，没有真实调用）' : ''}：${a.usd} / ${a.capUsd} 美元（按价目表算，以 Console 为准），请求 ${a.requests}，拒绝 ${a.refused}，中断 ${a.cut}；查了 ${a.keyScan.files} 个文件，含 Key 的 ${a.keyScan.hits} 个，读不了的 ${a.keyScan.unread} 个`);
+    if (report.keyLeaked) tell('结果：Key 或口令出现在文件里，这一轮作废；马上去 Console 停用这个 Key');
+  }
   tell(report.result);
-  process.exitCode = code;
+  process.exitCode = report.keyLeaked ? 1 : code;
 }
 

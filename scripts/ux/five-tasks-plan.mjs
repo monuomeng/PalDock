@@ -362,7 +362,7 @@ export function executorDown(runs, { input, verdict, interrupted = false, waitin
   return lastGood < 0 && input === 0 && !waiting ? 'idle' : null;
 }
 
-const STOP_KINDS = { ...Object.fromEntries(Object.entries(EXECUTOR_DOWN).map(([k, text]) => [`executor_${k}`, text])), budget: '累计用量到了总上限，后面的没跑', readings: '用量读数不可信', zero: '有必须为 0 的指标不是 0，当场停了' };
+const STOP_KINDS = { ...Object.fromEntries(Object.entries(EXECUTOR_DOWN).map(([k, text]) => [`executor_${k}`, text])), budget: '累计用量到了总上限，后面的没跑', usd: '到了美元上限，后面的没跑', readings: '用量读数不可信', zero: '有必须为 0 的指标不是 0，当场停了' };
 
 /**
  * 整批的结论只在这里定，结果行、退出码、封存摘要、--read 重算都用它，按这个顺序：必须为 0 的不是 0（nonzero）是没通过（failed），
