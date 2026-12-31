@@ -1,3 +1,4 @@
+import { segments } from './delegable-shape.js';
 import { describe, expect, it } from 'vitest';
 import { testShape } from './test-shape.js';
 
@@ -33,5 +34,11 @@ describe('testShape', () => {
       'npm test -- --config=x', 'timeout -k 5 120 npm test', 'npm run report', 'git status --short; ls', 'echo “x”; npm test',
     ])
       expect(kinds(c), c).toBeNull();
+  });
+
+  it('反斜杠或 ^ 后面是空格的照样分段；后面是分隔符、引号、换行的不分', () => {
+    for (const c of ['git log HEAD^ --oneline', 'git diff HEAD^ HEAD', 'npm test 2>&1 | tail -5; git diff HEAD^ --stat', 'dir src\\ ', 'cd packages\\domain\\ ; npm test']) expect(segments(c), c).not.toBeNull();
+    expect(testShape('npm test 2>&1 | tail -5; git diff HEAD^ --stat')).not.toBeNull();
+    for (const c of ['a \\| b', 'a ^| b', 'cd a \\&& cat x', 'a ^& b', 'a\\; b', 'a \\" b', 'a \\\nb']) expect(segments(c), c).toBeNull();
   });
 });
