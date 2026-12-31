@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { cdTarget, commandWords, gitAskOf, remoteChangeOf, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
+import { cdTarget, commandWords, gitAskOf, packageSwitch, remoteChangeOf, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 
 /**
@@ -76,6 +76,51 @@ function packagesIn(own: string): NonNullable<ReturnType<typeof packageOf>>[] {
     for (const e of entries) if (e.isDirectory() && e.name !== 'node_modules' && !e.name.startsWith('.')) queue.push(join(dir, e.name));
   }
   return out;
+}
+
+/**
+ * 换了包再跑的写法（npm --prefix D test、pnpm --filter 名字 test）换成「cd 进去再跑」，后面的规则判得就一样；跑完后面还有别的段时再 cd 回来。
+ * 只换找得到是哪个目录的：写明的目录，或者名字正好对上项目里的一个包。lost：不知道现在在哪个目录。
+ */
+export function inPackageDirs(command: string, own: string, base: string, lost: boolean): string {
+  const parts = /(?:npm|pnpm|yarn)(?:\.cmd)?\s/i.test(command) ? segments(command) : null;
+  if (!parts) return command;
+  const cd = (to: string) => ((path) => `cd ${/\s/.test(path) ? `"${path}"` : path}`)((to || '.').replace(/\\/g, '/'));
+  let packages: ReturnType<typeof packagesIn> | undefined;
+  let at = base;
+  let back: string | null = null;
+  let changed = false;
+  let out = '';
+  for (const [i, { text, op, piped }] of parts.entries()) {
+    let joint = op ? ` ${op} ` : '';
+    if (back !== null && !piped) [joint, back] = [` ; ${back} ; `, null];
+    const [, head = '', tail = ''] = /^(.*?)((?:\s+2>&1|\s+[12]?>\s*\/dev\/null)*)$/s.exec(text) ?? [];
+    const away = piped ? null : packageSwitch(head);
+    const dir = away?.to && ('dir' in away.to ? resolve(at, away.to.dir) : packageDir((packages ??= packagesIn(own)), own, away.to.name, /^\S*pnpm/.test(away.rest)));
+    const more = parts.slice(i + 1).some((p) => !p.piped);
+    if (away?.to && dir && !(lost && more)) {
+      const to = 'dir' in away.to ? away.to.dir : lost ? dir : relative(at, dir);
+      out += `${joint}${cd(to)} && ${away.rest}${tail}`;
+      if (more) back = cd(relative(dir, at));
+      changed = true;
+      continue;
+    }
+    out += `${joint}${text}`;
+    const to = cdTarget(text);
+    if (to !== null) at = resolve(at, to);
+    if (to !== null && isAbsolute(to)) lost = false;
+    else if (to === null && CD_WORD.test(text)) lost = true;
+  }
+  return changed ? out : command;
+}
+
+/** 名字（或 ./目录）对上的那一个包的目录；没有、不止一个的返回 undefined。pnpm 不写 @scope 也找得到。 */
+function packageDir(all: ReturnType<typeof packagesIn>, own: string, name: string, pnpm: boolean): string | undefined {
+  const dirs = (test: (p: (typeof all)[number]) => boolean) => all.filter(test).map((p) => dirname(p.path));
+  const named = dirs((p) => p.name === name);
+  const under = resolve(own, name);
+  const found = named.length > 0 ? named : name.startsWith('./') || (!pnpm && name.includes('/')) ? dirs((p) => isInsideReal(under, dirname(p.path))) : pnpm ? dirs((p) => p.name?.split('/')[1] === name) : dirs((p) => dirname(p.path) === under);
+  return found.length === 1 ? found[0] : undefined;
 }
 
 /** 换包的写法里写明的那一个包（目录或名字）；一个以上、所有工作区、递归的返回 undefined。 */

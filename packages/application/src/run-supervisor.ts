@@ -76,7 +76,7 @@ import {
   environmentCalls,
   isNetworkPath,
   networkNote,
-  powershellPaths,
+  plainPowershell,
   userOnly,
   withoutBackticks,
   type UserOnly,
@@ -158,7 +158,7 @@ import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type Proce
 import { HOST_SOURCE } from './stop-service.js';
 import { credentialRead, envNames, holdsCredentials, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
-import { CD_WORD, configSha256, fileState, lookAtScripts, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
+import { CD_WORD, configSha256, fileState, inPackageDirs, lookAtScripts, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -2018,13 +2018,18 @@ export class RunSupervisor {
     if (request.kind === 'command' && [written, withoutBackticks(written) ?? written].some((c) => printedCredentials(environmentCalls(c), envValue).length > 0)) request = { ...request, printsCredentials: true };
     // 连网络路径、读剪贴板、提权只能他批。网络路径要在碰文件系统之前认出来：去看一眼它在不在，本身就连过去了
     const network = [request.cwd, ...(request.readPaths ?? [])].find((p) => p !== undefined && isNetworkPath(p) && (process.platform === 'win32' || p.startsWith('\\\\')));
-    const his = live.worktree && isNetworkPath(live.worktree) ? null : network !== undefined ? networkNote(network) : request.kind === 'command' ? userOnly(request.command ?? '', request.shell, process.platform === 'win32') : null;
+    // 项目自己就在网络路径上：只有这一类不问，剪贴板和提权照旧
+    const onNetwork = !!live.worktree && isNetworkPath(live.worktree);
+    const windows = process.platform === 'win32';
+    const raw = request.command ?? '';
+    if (request.kind === 'command' && request.command && request.shell === 'powershell') request = judgedAs(request, plainPowershell(request.command, { drive: windows ? /^([A-Za-z]):/.exec(request.cwd ?? live.shellDir ?? live.worktree ?? '')?.[1] : undefined, slashes: !windows }));
+    const his = network !== undefined && !onNetwork ? networkNote(network) : request.kind === 'command' ? (userOnly(raw, request.shell, windows, !onNetwork) ?? userOnly(request.command ?? '', request.shell, windows, !onNetwork)) : null;
     if (his) request = { ...request, userOnly: his };
-    if (request.kind === 'command' && request.command && request.shell === 'powershell' && process.platform !== 'win32') request = judgedAs(request, powershellPaths(request.command));
     if (request.kind === 'command' && request.command && request.shell !== 'posix') request = judgedAs(request, environmentCalls(request.command));
     // echo $HOME 这类只打印几个无害变量的，按打印普通文字判
     if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command, envValue));
     if (live.run.runtime === 'claude' && request.kind === 'command' && request.command && request.cwd === undefined) live.shellAsks.set(request.nativeRequestId, request.command);
+    if (live.worktree && request.kind === 'command' && request.command) request = judgedAs(request, inPackageDirs(request.command, live.worktree, request.cwd ?? live.shellDir ?? live.worktree, request.cwd === undefined && !!live.shellLost));
     // 宿主直接放行（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：worktree 内的文件改动，
     // 以及 Claude 在 worktree 内跑的普通命令。Codex 的 workspace-write 沙箱本来就不会为这些来要审批，它来审批的命令
     // 都是要越过沙箱的，照旧审批；不认识的执行器同样按越过沙箱对待。规则见 domain 的 classifyCommand / isAutoApproved。

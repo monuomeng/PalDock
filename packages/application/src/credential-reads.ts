@@ -36,6 +36,11 @@ const SKIP_DIRS = new Set(['node_modules', '.pnpm-store', '.venv']);
 const NAMES_ONLY =
   /^(?:ls|dir|gci|Get-ChildItem|stat|test|\[|Test-Path|Get-Item|Resolve-Path|realpath|basename|dirname|echo|printf|Write-(?:Output|Host)|rm|del|Remove-Item|touch|mkdir|chmod|cd|pushd|Set-Location|which|git(?:\s+--no-pager)?\s+(?:add|rm|status|commit|check-ignore|ls-files))(?=\s|$)/i;
 const FEEDS = /^(?:xargs|parallel|while|cat|gc|type|Get-Content|Select-String|sls|ForEach-Object|foreach|%)(?=\s|$)/i;
+/** 夹在中间、只挑名字或只排序的段：后面接着读的还是前面列出来的那些。 */
+const PASSES = /^(?:Where-Object|where|\?|Sort-Object|sort|Select-Object|select|head|tail|uniq|[ef]?grep|sed|awk)(?=[\s{]|$)/i;
+/** ForEach 的块里读文件的写法。 */
+const READS_IN = /(?<![\w-])(?:gc|cat|type|sls|Get-Content|Select-String|Copy-Item|cp)(?![\w-])|ReadAll|ReadLines|OpenRead|OpenText/i;
+const LISTS = /^(?:Get-ChildItem|gci|dir|ls)(?=\s|$)/i;
 const FIND = /^find(?=\s|$)/i;
 const FIND_ACTS = /\s-(?:exec|execdir|ok|okdir)\b/;
 /** 替换里可以再跑一条读文件的命令：有它就不按「只看名字」算。 */
@@ -68,6 +73,7 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
   const all = lazy(() => sensitiveFiles(ctx.root, ctx.sensitive));
 
   const vars = new Map<string, string>();
+  const nested = INNER_READS.test(command);
 
   for (const [i, written] of texts.entries()) {
     // 当前目录的变量写法（cat "$PWD/.env"）、前面刚写明的值（f=.env; cat "$f"）和直接写路径一样
@@ -81,10 +87,14 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
       dir = resolve(dir, to);
       continue;
     }
-    const next = parts?.[i + 1]?.piped ? texts[i + 1]! : '';
+    let to = i + 1;
+    while (parts?.[to]?.piped && PASSES.test(texts[to]!) && parts[to + 1]?.piped) to++;
+    if (nested) for (const [, inner] of text.matchAll(INNER_LIST)) for (const file of listedFiles(inner!, dir, ctx, true)) read.add(file);
+    const next = parts?.[to]?.piped ? texts[to]! : '';
     const feeds = FEEDS.test(next);
     const names = !!parts && !SUBSTITUTION.test(text) && !feeds && (NAMES_ONLY.test(text) || (FIND.test(text) && !FIND_ACTS.test(text)));
     if (names) continue;
+    if (readsListed(texts.slice(to).join(' ; '), next, ctx)) for (const file of listedFiles(text, dir, ctx)) read.add(file);
     // findstr /s 的 *.* 是「搜哪些文件」，按递归搜索另判
     for (const file of namedFiles(sweeps(text, next) === 'findstr' ? readable(text).replace(/[*?]/g, '') : readable(text), dir, known, ctx, all)) read.add(file);
     const found = sweepOf(text, next, parts?.[i]?.piped ?? false, dir, ctx, all);
@@ -93,10 +103,43 @@ function readFrom(command: string, ctx: CredentialContext): CredentialRead | nul
   return read.size > 0 ? { kind: 'read', files: [...read] } : sweep;
 }
 
+/**
+ * 列一个目录、接着读列出来的文件（Get-ChildItem conf | Get-Content、ls conf | xargs cat）：和点名那个目录里的每个文件一样。
+ * -Recurse 的按递归搜索另判（sweeps）。bash 的 ls 不带 -a 时列不出点开头的。
+ */
+function listedFiles(text: string, dir: string, ctx: CredentialContext, tree = false): string[] {
+  if (!LISTS.test(text) || (RECURSES.test(text) && !tree)) return [];
+  const { include, exclude } = filtersOf(text, 'powershell');
+  const operands = wordsOf(text.replace(LIST_OPTIONS, ' ')).slice(1).filter((w) => !w.startsWith('-'));
+  const dirs = operands.length === 0 ? [dir] : operands.flatMap((w) => (globbed(w, ctx.shell) ? globMatches(unquote(w), dir, ctx.shell) : [resolve(dir, unquote(w))]));
+  const all = ctx.shell !== 'posix' || /\s-[a-zA-Z]*[aAf]|\s--(?:almost-)?all\b/.test(text);
+  // 括号里的 -Recurse：整棵都算
+  if (tree && (RECURSES.test(text) || (ctx.shell === 'posix' && /\s-[a-zA-Z]*R/.test(text)))) return dirs.flatMap((d) => sensitiveFiles(d, ctx.sensitive).files).filter((p) => (include.length === 0 || include.some((re) => re.test(basename(p)))) && !relative(ctx.root, p).split(/[\\/]/).some((n) => exclude.some((re) => re.test(n))));
+  return dirs
+    .filter((d) => statOf(d)?.isDirectory())
+    .flatMap((d) => list(d).filter((n) => (all || !n.startsWith('.')) && (include.length === 0 || include.some((re) => re.test(n))) && !exclude.some((re) => re.test(n))).map((n) => join(d, n)))
+    .filter((p) => ctx.sensitive(p) && statOf(p)?.isFile());
+}
+/** 接在列目录后面的这一段读不读那些文件的内容；after 是从它起的全部。 */
+function readsListed(after: string, next: string, ctx: CredentialContext): boolean {
+  if (/^(?:ForEach-Object|foreach|%)/i.test(next)) return READS_IN.test(after);
+  // bash 里 ls 直接接 cat 打印的只是名字
+  return ctx.shell === 'posix' ? /^(?:xargs|parallel|while)\b/.test(next) : FEEDS.test(next);
+}
+/** 列目录写在括号、替换、循环里：gc (gci conf)、cat $(ls -a conf)、foreach ($f in gci conf) { gc $f }。 */
+const INNER_LIST = /(?:\(|`|\sin\s)\s*((?:Get-ChildItem|gci|dir|ls)(?:\s[^(){};|`]*)?)(?=[(){};|`]|$)/gi;
+const INNER_READS = /(?<![\w-])(?:gc|cat|type|sls|head|tail|less|base64|[ef]?grep|sed|awk|Get-Content|Select-String)(?![\w-])/i;
+const RECURSES = /\s-(?:r(?:ec\w*)?|Depth)(?=\s|$)/i;
+const LEAVES_OUT = /\s-Exclude\s+(?:"[^"]*"|'[^']*'|[^\s"',]+)(?:\s*,\s*(?:"[^"]*"|'[^']*'|[^\s"',]+))*/gi;
+/** 带值、值不是目录的选项。 */
+const LIST_OPTIONS = /\s-(?:Filter|Include|Exclude|Depth|Attributes|ErrorAction|ea|ErrorVariable|OutVariable)\s+(?:"[^"]*"|'[^']*'|[^\s"',]+)(?:\s*,\s*(?:"[^"]*"|'[^']*'|[^\s"',]+))*/gi;
+
 /** 去掉这一段里不是「要读的文件」的部分：重定向写出去的目标、交给程序自己用的 --env-file、搜索的内容、复制的目标。 */
 function readable(text: string): string {
   let rest = text.replace(/(?:[12&]?>>?)\s*(?:"[^"]*"|'[^']*'|[^\s;|&]+)/g, ' ');
   if (!PRINTS_ENV.test(rest)) rest = rest.replace(ENV_FILE, ' ');
+  // 列目录时点名排除的不是要读的
+  if (LISTS.test(rest)) rest = rest.replace(LEAVES_OUT, ' ');
   const search = rest.match(SEARCHES)?.[0];
   if (!search && !COPIES.test(rest)) return rest;
   const words = wordsOf(rest.slice(search?.length ?? 0));
@@ -152,7 +195,8 @@ function globbed(word: string, shell: CommandShell | undefined): boolean {
 }
 
 /** 通配符（* ? [..] {a,b}）现在匹配到的文件；方括号、花括号按「什么都可能」放宽。bash 的 * 不匹配点开头的，PowerShell 会。 */
-function globFiles(pattern: string, dir: string, shell: CommandShell | undefined): string[] {
+const globFiles = (pattern: string, dir: string, shell: CommandShell | undefined): string[] => globMatches(pattern, dir, shell).filter((p) => statOf(p)?.isFile());
+function globMatches(pattern: string, dir: string, shell: CommandShell | undefined): string[] {
   const parts = pattern.replace(/\[[^\]]*\]/g, '?').replace(/\{[^}]*\}/g, '*').split(/[\\/]/);
   let found = [parts[0] === '' ? '/' : dir];
   for (const part of parts[0] === '' ? parts.slice(1) : parts) {
@@ -160,7 +204,7 @@ function globFiles(pattern: string, dir: string, shell: CommandShell | undefined
       .flatMap((base) => (/[*?]/.test(part) ? list(base).filter((n) => globRe(part).test(n) && (shell !== 'posix' || part.startsWith('.') || !n.startsWith('.'))).map((n) => join(base, n)) : [resolve(base, part)]))
       .slice(0, MAX_ENTRIES);
   }
-  return found.filter((p) => statOf(p)?.isFile());
+  return found;
 }
 
 const list = (dir: string): string[] => {
@@ -186,7 +230,7 @@ function sweeps(text: string, next: string): Tool | null {
   if (/^rg\s/.test(text) && !/\s--files(?=\s|$)/.test(text)) return 'rg';
   if (/^git(?:\s+--no-pager)?\s+grep\s/.test(text)) return 'git grep';
   if (/^findstr\s/i.test(text) && /\s\/[a-z]*s[a-z]*(?=\s|$)/i.test(text)) return 'findstr';
-  if (/^(?:Get-ChildItem|gci|dir|ls)\s/i.test(text) && /\s-r(?:ecurse)?(?=\s|$)/i.test(text) && FEEDS.test(next)) return 'powershell';
+  if (LISTS.test(text) && RECURSES.test(text) && FEEDS.test(next)) return 'powershell';
   if (FIND.test(text) && (FIND_ACTS.test(text) || FEEDS.test(next))) return 'find';
   return null;
 }

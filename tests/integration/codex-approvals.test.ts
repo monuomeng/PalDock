@@ -180,7 +180,7 @@ it.each(ALL)('%s：项目里放着一个叫 sh 的文件，拿它当外壳的不
 
 it.each(ALL)('%s：看着换行、行尾是 && 的也交代批', async (who) => {
   const run = await start(who);
-  expect(await ask(run, 'node -e "1" &&\nnode -e "2"')).toBe('交协调助手:launch_outside_sandbox');
+  for (const c of ['node -e "1" &&\nnode -e "2"', 'git status --short &&\nnode -e "2"', 'node -e "1" &&\ngit status --short', 'git diff HEAD &&\nnode scripts/check-report.mjs', 'git status ||\nnode -e "2"']) expect(await ask(run, c), c).toBe('交协调助手:launch_outside_sandbox');
 });
 
 describe.skipIf(NO_FILE_LINKS)('写着项目里、其实在外面的', () => {

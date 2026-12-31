@@ -4,43 +4,75 @@ import { maskFilterPatterns } from './filter-patterns.js';
 /** 不管哪一轮、哪种写法都只能由用户批的几类命令（2026-12-31）：连网络路径、读剪贴板、换成管理员身份。只看文字，不碰文件系统。 */
 export type UserOnly = { kind: 'network_path' | 'clipboard' | 'elevated'; note: string };
 
-/** \\主机\共享、//主机/共享（\\?\C:\ 这种长路径前缀不算，\\?\UNC\ 算）：连过去会带上用户的登录信息。 */
-const NETWORK = /^(?:\\\\|\/\/)(?![?.][\\/](?!UNC[\\/]))[\w.$@?-]+[\\/](?=[\w$?]|$)/i;
+/** \\主机\共享、//主机/共享，只写主机名的也算（\\?\C:\ 这种长路径前缀不算，\\?\UNC\ 算）：连过去会带上用户的登录信息。 */
+const NETWORK = /^(?:\\\\|\/\/)(?![?.][\\/](?!UNC[\\/]))[\w.$@?-]+(?:[\\/](?=[\w$?]|$)|$)/i;
 export const isNetworkPath = (path: string): boolean => NETWORK.test(path.trim());
+/** 只写了主机名：\\\\d 也可能是正则，//c 也可能是 Git Bash 里写给 Windows 程序的开关，要看这一段是什么命令。 */
+const HOST_ONLY = /^(\\\\|\/\/)[^\\/]+[\\/]?$/;
+const SEARCHERS = /^(?:git\s+(?:grep|log)|[ef]?grep|rg|ag|ack|sed|awk|findstr|Select-String|sls)(?=\s|$)/i;
+const LISTERS = /^(?:ls|dir|cd|pushd|tree|find|du|stat|start|explorer|ii|gci|gi|sl|Get-ChildItem|Get-Item|Set-Location|Push-Location|Invoke-Item|Test-Path|Resolve-Path|net)(?:\.exe)?(?=\s|$)/i;
 
 /** 一段的开头：行首、分隔符、括号、花括号、赋值后面，或前面是 env、then 这类。 */
 const AT = String.raw`(?:^|[;&|({\n]|(?<![\w-])[A-Za-z_]\w*\s*=|(?<![\w.-])(?:then|do|else|xargs|env|command|exec|nohup|time)\s)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:[^\s;&|(){}=]*[\\/])?`;
 const CLIPBOARD = new RegExp(String.raw`${AT}(?:(?:Get-Clipboard|gcb|pbpaste|wl-paste)(?:\.exe)?(?![\w.:/\\-])|xclip\s(?:[^;|&]*\s)?-o(?:ut)?(?=\s|[;|&)]|$)|xsel(?=\s|$)(?![^;|&]*\s(?:-[a-z]*[ic]|--(?:input|clear))))|\bClipboard\]::Get`, 'i');
-const ELEVATED = new RegExp(String.raw`${AT}(?:sudo|doas|runas)(?:\.exe)?(?=\s|$)|(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b`, 'i');
+const ELEVATED = new RegExp(String.raw`${AT}(?:g?sudo|doas|runas|su|pkexec)(?:\.exe)?(?=\s|$)|(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b`, 'i');
 
 /** 引号里的文字不是命令；双引号里带替换的留着。 */
 const code = (command: string) => command.replace(/'[^']*'/g, "''").replace(/"(?:[^"\\]|\\.)*"/g, (q) => (/\$\(|`/.test(q) ? q.replace(/"/g, ' ') : '""'));
 
-export function userOnly(command: string, shell?: CommandShell, windows = false): UserOnly | null {
-  // bash 里 \\ 是转义出来的一个反斜杠，//a/b 只有在 Windows 上才是网络路径
-  if (shell !== 'posix' || windows) {
-    const words = maskFilterPatterns(command, shell).match(/"[^"]*"|'[^']*'|[^\s;|&<>(),='"]+/g) ?? [];
-    const found = words.map((w) => w.replace(/^["']|["']$/g, '').replace(/^FileSystem::/i, '')).find((w) => isNetworkPath(w) && !/\s/.test(w.split(/[\\/]/)[2] ?? '') && (shell !== 'posix' || w.startsWith('//')));
-    if (found) return networkNote(found);
+/** 引号里的字换成等长的占位，位置和原文对得上。 */
+const masked = (command: string) => command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => q[0] + '_'.repeat(q.length - 2) + q[0]);
+/** 整个词都是普通的字、只是加了引号（"sudo"、s""udo）：和不加一样。 */
+const plainQuotes = (command: string) => command.replace(/(?<=^|[\s;&|({])(?:[\w./\\-]|"[\w./\\-]*"|'[\w./\\-]*')+(?=$|[\s;&|)}])/g, (word) => word.replace(/["']/g, ''));
+
+/** 外壳带着一段脚本：bash -c '…'、powershell -Command …、cmd /c "…"。 */
+const WRAPPED = new RegExp(
+  String.raw`${AT}(?:(?<posix>(?:ba|z|da)?sh)(?:\.exe)?\s+(?:-(?!\w*c\b)[\w-]+\s+)*-\w*c|(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?:nologo|noprofile|nop|noninteractive|sta|mta|(?:executionpolicy|ep|ex|windowstyle|w)\s+\w+))*(?:\s+-c(?:ommand)?)?(?!\s+-)|cmd(?:\.exe)?\s+(?:\/{1,2}[a-bd-jl-z]\S*\s+)*\/{1,2}[ck])\s+`,
+  'gi',
+);
+function wrapped(command: string): { script: string; shell: CommandShell | undefined }[] {
+  const text = plainQuotes(command);
+  const mask = masked(text);
+  return [...mask.matchAll(WRAPPED)].map((m) => {
+    const at = m.index + m[0].length;
+    const rest = mask.slice(at);
+    const word = /^(["'])_*\1/.exec(rest)?.[0];
+    const script = word ? text.slice(at + 1, at + word.length - 1) : text.slice(at, at + (/^[^;|&\n]*/.exec(rest)?.[0].length ?? 0));
+    return { script, shell: m.groups?.posix ? 'posix' : undefined };
+  });
+}
+
+function networkIn(command: string, shell: CommandShell | undefined): string | undefined {
+  const text = maskFilterPatterns(command, shell);
+  for (const m of text.matchAll(/"[^"]*"|'[^']*'|[^\s;|&<>(),='"]+/g)) {
+    const word = m[0].replace(/^["']|["']$/g, '').replace(/^(?:[\w.]+\\)?FileSystem::/i, '');
+    if (!isNetworkPath(word) || /\s/.test(word.split(/[\\/]/)[2] ?? '') || (shell === 'posix' && !word.startsWith('//'))) continue;
+    if (HOST_ONLY.test(word)) {
+      const head = text.slice(0, m.index).split(/[;|&\n({]/).at(-1)!.trimStart();
+      if (word.startsWith('//') ? !LISTERS.test(head) || /^\/\/\w$/.test(word) : SEARCHERS.test(head) || /-[ic]?(?:not)?(?:match|replace|split|like)\s*$/i.test(head)) continue;
+    }
+    return word;
   }
-  const bare = code(command);
+  return undefined;
+}
+
+/** network 为 false：项目自己就在网络路径上，那一类不问，剪贴板和提权照旧。 */
+export function userOnly(command: string, shell?: CommandShell, windows = false, network = true, depth = 0): UserOnly | null {
+  // bash 里 \\ 是转义出来的一个反斜杠，//a/b 只有在 Windows 上才是网络路径
+  const found = network && (shell !== 'posix' || windows) ? networkIn(command, shell) : undefined;
+  if (found) return networkNote(found);
+  const bare = code(plainQuotes(command));
   if (CLIPBOARD.test(bare)) return { kind: 'clipboard', note: '要读你的剪贴板，里面可能是刚复制的口令。' };
   if (ELEVATED.test(bare) || /(?<![\w-])-Verb(?:\s+|:)["']?RunAs\b/i.test(command)) return { kind: 'elevated', note: '要换成管理员身份运行。' };
+  if (depth >= 2) return null;
+  for (const inner of wrapped(command)) {
+    const hit = userOnly(inner.script, inner.shell, windows, network, depth + 1);
+    if (hit) return hit;
+  }
   return null;
 }
 
 export const networkNote = (path: string): UserOnly => ({ kind: 'network_path', note: `要连网络路径 ${path}，会带上你的登录信息。` });
-
-/**
- * PowerShell 里 \\ 是分隔符，在哪个系统上都是（2026-12-31 审查第 31 条）；宿主不在 Windows 上时换成 / 再按路径看。
- * 只换看着像路径的词：正则（'\\d+'、过滤条件）不动，\\\\主机 另按网络路径判。
- */
-export function powershellPaths(command: string): string {
-  return command.replace(/"[^"]*"|'[^']*'|[^\s;|&<>(),='"]+/g, (word) => {
-    const text = word.replace(/^["']|["']$/g, '');
-    return /^(?:[\w.~$@{}:*-]+[\\/])+[\w.~$@{}:*? -]*$/.test(text) || /^\\[A-Za-z][\w.-]+/.test(word) ? word.replace(/\\/g, '/') : word;
-  });
-}
 
 /** [Environment]::GetEnvironmentVariable('X') 和 $env:X 是一回事：换成后一种写法再判。 */
 export const environmentCalls = (command: string): string =>

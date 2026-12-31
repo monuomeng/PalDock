@@ -58,6 +58,70 @@ export function scriptCallOf(segment: string): ScriptCall | 'unknown' | null {
   return { name, bare: !explicit && !LIFECYCLE.has(name) };
 }
 
+/** 换了包再跑脚本（或装依赖）的写法。 */
+export interface PackageSwitch {
+  /** 换去哪：写明的目录、包名，或者说不准是哪几个（所有工作区、带通配的筛选）。 */
+  to: { dir: string } | { name: string } | null;
+  /** 去掉换包的选项以后的命令：在那个包的目录里直接这样写。 */
+  rest: string;
+}
+
+const DIR_OPTION: Readonly<Record<string, RegExp>> = { npm: /^(?:--prefix|-C)(?:=(.+))?$/, pnpm: /^(?:-C|--dir|--prefix)(?:=(.+))?$/, yarn: /^--cwd(?:=(.+))?$/ };
+const NAME_OPTION: Readonly<Record<string, RegExp>> = { npm: /^(?:-w|--workspace)(?:=(.+))?$/, pnpm: /^(?:-F|--filter)(?:=(.+))?$/ };
+const EVERYWHERE = /^(?:--workspaces|-ws|-r|--recursive|-w|--workspace-root|--parallel|--stream)$/;
+const WORD = /(?:"[^"]*"|'[^']*'|[^\s"'])+/g;
+/** 在哪个目录里跑结果就在哪的子命令。 */
+const IN_PACKAGE = new Set('install i ci add ls list'.split(' '));
+
+/**
+ * npm --prefix D test、pnpm -C D test、yarn --cwd D test、pnpm --filter 名字 test、yarn workspace 名字 test 这类：换去哪，剩下的命令是什么。
+ * 不是换包的、剩下的不是跑脚本（npm --prefix D exec 仍在原来的目录里跑）、选项写了不止一次的返回 null。
+ */
+export function packageSwitch(segment: string): PackageSwitch | null {
+  const text = segment.trim();
+  const prefix = text.slice(0, text.length - withoutPrefix(text).length);
+  const words: string[] = withoutPrefix(text).match(WORD) ?? [];
+  const manager = MANAGER.exec(words[0] ?? '')?.[1]?.toLowerCase();
+  if (!manager) return null;
+  const end = words.indexOf('--');
+  const found: { dir?: string; name?: string; all?: true }[] = [];
+  const rest = [words[0]!];
+  let i = 1;
+  let named = false;
+  if (manager === 'yarn' && words[1] === 'workspace' && words[2]) {
+    found.push({ name: words[2] });
+    i = 3;
+  } else if (manager === 'yarn' && words[1] === 'workspaces') {
+    found.push({ all: true });
+    i = words[2] === 'foreach' ? 3 : 2;
+  }
+  for (; i < words.length; i++) {
+    const word = words[i]!;
+    // pnpm、yarn 写在脚本名后面的选项是传给脚本的
+    const own = (end < 0 || i < end) && !(named && manager !== 'npm');
+    const dir = own ? DIR_OPTION[manager]!.exec(word) : null;
+    const name = own ? NAME_OPTION[manager]?.exec(word) : null;
+    if (dir || name) {
+      const value = (dir ?? name)![1] ?? words[++i];
+      if (!value) return null;
+      found.push(dir ? { dir: value } : { name: value });
+    } else if (own && EVERYWHERE.test(word)) found.push({ all: true });
+    else {
+      rest.push(word);
+      named ||= !word.startsWith('-') && !/^run(?:-script)?$/.test(word);
+    }
+  }
+  if (found.length === 0) return null;
+  const command = rest.join(' ');
+  const call = scriptCallOf(command);
+  if (call === 'unknown' || (call === null && !IN_PACKAGE.has(rest[1] ?? ''))) return null;
+  const bare = (w: string) => w.replace(/["']/g, '');
+  const only = found.length === 1 ? found[0]! : {};
+  const to = only.dir !== undefined && /^[\p{L}\p{N}_./\\:@+ -]+$/u.test(bare(only.dir)) ? { dir: bare(only.dir) } : only.name !== undefined && /^(?:@[\w.-]+\/|\.\/)?[\w-][\w./-]*$/.test(bare(only.name)) && !bare(only.name).includes('..') ? { name: bare(only.name) } : null;
+  // 目录写得认不出的、换了好几次的：不知道在哪跑
+  return to === null && found.some((f) => f.dir !== undefined) ? null : { to, rest: `${prefix}${command}` };
+}
+
 /** 最多往里展开几层 npm run。 */
 const MAX_NESTING = 3;
 /** 会再去跑别的脚本、名字从通配或配置里来的工具：展开不了。 */
@@ -131,9 +195,12 @@ export function scriptsVerdict(bodies: readonly ScriptBody[], ctx: CommandContex
 const CHECKERS = /^(?:(?:npx|pnpm(?: exec)?|yarn)\s+)?(?:(?:tsc|vue-tsc)(?=\s.*--noEmit\b)|eslint|prettier(?=\s.*--check\b)|biome\s+(?:check|lint)|stylelint|ruff\s+check|mypy|pyright|cargo\s+(?:check|clippy)|go\s+vet)(?=\s|$)/;
 const REWRITES = /\s(?:--?(?:fix\S*|write|apply\S*|unsafe\S*|o|output\S*|out\S*|config|c|rulesdir|plugin|resolve-plugins\S*|init|incremental|tsBuildInfoFile|vettool|toolexec|exec)(?=[\s=]|$))/i;
 
+/** 没有替换、通配、重定向，也没写项目外的位置。 */
+const plainWords = (text: string): boolean => !/[$`<>(){}*]|\.\.|\s[\/~]|[A-Za-z]:[\\/]/.test(text);
+
 /**
  * 只读的轮次要跑的构建、代码检查（npm run build、npx tsc --noEmit、npx eslint src）：会写产物，宿主不直接放行，但也不用问用户，交代批。
- * 把这些段换成 npm test 返回，别的段原样留着，由调用方按组合命令的规则核对；一段这样的都没有返回 null。
+ * 换了包、说不准是哪个包的（pnpm --filter 找不到的名字、pnpm -r test）也一样交代批。把这些段换成 npm test 返回，别的段原样留着，由调用方按组合命令的规则核对；一段这样的都没有返回 null。
  */
 export function checksAsTests(command: string): string | null {
   const parts = segments(command);
@@ -141,9 +208,13 @@ export function checksAsTests(command: string): string | null {
   let found = false;
   const out = parts.map(({ text, op }) => {
     const [, head = '', tail = ''] = /^(.*?)((?:\s+2>&1)?)$/.exec(text) ?? [];
+    const away = packageSwitch(head);
+    if (away && !(away.to && 'dir' in away.to) && scriptCallOf(away.rest) !== null && plainWords(away.rest)) {
+      found = true;
+      return `${op ? ` ${op} ` : ''}npm test${tail}`;
+    }
     const call = scriptCallOf(head);
-    const plain = !/[$`<>(){}*]|\.\.|\s[\/~]|[A-Za-z]:[\\/]/.test(head);
-    const check = plain && ((call !== null && call !== 'unknown') || (CHECKERS.test(head) && !REWRITES.test(head)));
+    const check = plainWords(head) && ((call !== null && call !== 'unknown') || (CHECKERS.test(head) && !REWRITES.test(head)));
     found ||= check;
     return `${op ? ` ${op} ` : ''}${check ? `npm test${tail}` : text}`;
   });

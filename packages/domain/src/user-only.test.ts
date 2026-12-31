@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { environmentCalls, powershellPaths, userOnly, withoutBackticks } from './user-only.js';
+import { plainPowershell } from './powershell-plain.js';
+import { environmentCalls, isNetworkPath, userOnly, withoutBackticks } from './user-only.js';
 
 describe('只能由用户批的几类', () => {
   it('网络路径：PowerShell 和 Windows 上的 bash 认，正则和长路径前缀不算', () => {
@@ -8,6 +9,24 @@ describe('只能由用户批的几类', () => {
     expect(userOnly('cat //nas/a/b', 'posix')).toBeNull();
     expect(userOnly('cat //nas/a/b', 'posix', true)?.kind).toBe('network_path');
   });
+  it('只写了主机名的也算；正则、Git Bash 里写给 Windows 程序的开关不算', () => {
+    for (const c of ['gci \\\\nas', 'gci "\\\\nas\\"', 'net view \\\\nas', 'gci //nas']) expect(userOnly(c, 'powershell')?.kind, c).toBe('network_path');
+    for (const c of ['rg \\\\bTODO a.md', "'a' -match '\\\\d'", 'sls \\\\w a.md', 'echo //todo']) expect(userOnly(c, 'powershell'), c).toBeNull();
+    expect(userOnly('ls //nas', 'posix', true)?.kind).toBe('network_path');
+    for (const c of ['cmd //c dir', 'tasklist //FI x', 'grep //todo a.md']) expect(userOnly(c, 'posix', true), c).toBeNull();
+    expect(isNetworkPath('\\\\nas')).toBe(true);
+  });
+  it('项目自己在网络路径上：那一类不问，别的照旧', () => {
+    expect(userOnly('gc \\\\nas\\a\\b', 'powershell', true, false)).toBeNull();
+    expect(userOnly('Get-Clipboard', 'powershell', true, false)?.kind).toBe('clipboard');
+    expect(userOnly("bash -c 'sudo ls'", 'powershell', true, false)?.kind).toBe('elevated');
+  });
+  it('外壳里面、加了引号的程序名也看；写在字符串里的不算', () => {
+    for (const c of ["bash -c 'pbpaste'", 'sh -c "pbpaste | head -1"', 'powershell -Command "Get-Clipboard"', 'powershell.exe -NoProfile -Command Get-Clipboard', "pwsh -c 'Get-Clipboard'", 'cmd /c "powershell Get-Clipboard"', 'powershell -ExecutionPolicy Bypass -c "gcb"', "/bin/bash -lc 'a && pbpaste'"]) expect(userOnly(c)?.kind, c).toBe('clipboard');
+    for (const c of ["bash -c 'sudo ls'", '"sudo" ls', 's""udo ls', 'su -c ls', 'su root -c "ls"', 'pkexec ls', 'gsudo ls', 'Start-Process a -Verb RunAs', 'powershell -Command "Start-Process a -Verb RunAs"', '& "sudo" ls', 'a | "sudo" b']) expect(userOnly(c)?.kind, c).toBe('elevated');
+    for (const c of ['git commit -m "bash -c \'sudo x\'"', "bash -c 'echo sudo'", "bash -c 'grep -rn pbpaste a'", 'cat su', 'grep "sudo" a', 'echo "sudo"', 'bash scripts/su.sh', 'powershell -File a.ps1', 'npm run su']) expect(userOnly(c), c).toBeNull();
+    expect(userOnly('bash -c "cat //nas/a/b"', 'posix', true)?.kind).toBe('network_path');
+  });
   it('剪贴板、提权只看命令的位置', () => {
     for (const c of ['git log | xclip -o', 'a; Get-Clipboard', '[Windows.Forms.Clipboard]::GetText()']) expect(userOnly(c)?.kind, c).toBe('clipboard');
     for (const c of ['echo a | xclip -selection c', 'echo a | xsel -ib', 'cat docs/pbpaste.md', 'git log --grep=sudo', 'cat sudo.md', "echo '; sudo x'"]) expect(userOnly(c), c).toBeNull();
@@ -15,8 +34,15 @@ describe('只能由用户批的几类', () => {
 });
 
 it('PowerShell 的写法换成能按路径判的', () => {
-  expect(powershellPaths('gc .\\a\\b.md, "docs\\c d.md"')).toBe('gc ./a/b.md, "docs/c d.md"');
-  expect(powershellPaths("sls -Pattern '\\d+\\.\\w' a")).toBe("sls -Pattern '\\d+\\.\\w' a");
+  const plain = (c: string, drive?: string, slashes = true) => plainPowershell(c, { drive, slashes });
+  expect(plain('gc .\\a\\b.md, "docs\\c d.md"')).toBe('gc ./a/b.md, "docs/c d.md"');
+  expect(plain("sls -Pattern '\\d+\\.\\w' a")).toBe("Select-String -Pattern '\\d+\\.\\w' a");
+  for (const [from, to] of [
+    ['gc a\\\\b.txt', 'gc a/b.txt'], ['gc conf\\.en`v', 'gc conf/.env'], ['gc a`\\b.txt', 'gc a/b.txt'], ['gc "conf\\.e`nv"', 'gc "conf\\.e`nv"'], ['echo "a`" ; b"', 'echo "a`" ; b"'], ["gc 'a`b'", "gc 'a`b'"],
+    ['gc -Path:.env', 'gc -Path .env'], ['gc -Path:"a b.txt"', 'gc -Path "a b.txt"'], ['gci -Recurse:$true -Force:$false a', 'gci -Recurse  a'], ['gci -Include:.env,b', 'gci -Include .env,b'], ["echo '-Path:a'", "echo '-Path:a'"],
+    ['gc C:a.md', 'gc C:/a.md'], ['gc "C:a.md"', 'gc "C:/a.md"'], ['gci C:', 'gci C:/'], ['D:; gc a', 'cd D:/; gc a'], ["sls 'a:b' c", "Select-String 'a:b' c"], ['gci a | sls b', 'gci a | Select-String b'], ['echo sls', 'echo sls'], ['curl https://a.com/b//c', 'curl https://a.com/b//c'], ['git show HEAD:a.md', 'git show HEAD:a.md'],
+  ] as const) expect(plain(from), from).toBe(to);
+  expect(plain('gc C:a.md; gc D:a\\\\b.md; gci C:', 'c', false)).toBe('gc a.md; gc D:\\a\\b.md; gci .');
   expect(environmentCalls('[System.Environment]::GetEnvironmentVariable("A_KEY", [EnvironmentVariableTarget]::User)')).toBe('$env:A_KEY');
   expect(withoutBackticks("gc .e`nv 'a`b'")).toBe("gc .env 'a`b'");
   expect(withoutBackticks('gc a')).toBeNull();

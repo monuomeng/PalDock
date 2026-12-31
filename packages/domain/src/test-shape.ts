@@ -31,9 +31,13 @@ const PLAIN_FILTER = /^(?:cat|wc|head|tail)(?:\s+-\w+(?:\s+\d+)?)*$/;
 const STATEFUL = /^(?:[A-Za-z_]\w*=|\$|(?:for|foreach|while|if|do|done|then|else|fi|export|set)\b|[{}(])/i;
 
 /** (Get-Content package.json | ConvertFrom-Json).scripts：解析出来再取属性，和前面那一串一样只是看。 */
-const JSON_PROPERTY = /^\(([^()]*\|\s*ConvertFrom-Json)\)(?:\.[A-Za-z_]\w*)+$/i;
+const JSON_PROPERTY = /^\(([^()]*\|\s*ConvertFrom-Json)\)(?:\.[A-Za-z_]\w*)+(?=\s*(?:$|\|(?!\|)))/i;
 /** 管道里换个格式显示。 */
 const RESHAPES = /^(?:ConvertFrom-Json|ConvertTo-Json(?:\s+-(?:Depth\s+\d+|Compress))*)$/i;
+
+/** 列目录接着读内容（Get-ChildItem … | Get-Content）：读的就是前一段列出来的那些；别的来源（字符串）也会被当成路径，不认。 */
+const LISTING = /^(?:Get-ChildItem|gci|dir)(?=\s|$)(?!.*\s-FollowS)/i;
+const READS_LISTED = /^(?:Get-Content|gc|cat|type)(?:\s+-(?:Raw|(?:TotalCount|Head|First|Tail|Last)\s+\d+|Encoding\s+\w+))*$/i;
 
 /** 去掉段尾的 2>&1 和空设备重定向。 */
 export function withoutTail(text: string): string {
@@ -59,7 +63,8 @@ export function lookSteps(command: string, anywhere = false): TestStep[] | null 
   const steps: TestStep[] = [];
   for (const [i, part] of parts.entries()) {
     const text = withoutTail(part.text);
-    const step = lookStepOf(text, part.piped, anywhere);
+    const listed = part.piped && READS_LISTED.test(text) && LISTING.test(parts[i - 1]!.text);
+    const step: TestStep | null = listed ? { kind: 'text', files: [] } : lookStepOf(text, part.piped, anywhere);
     if (!step || (step.kind === 'cd' && !cdAlwaysRuns(parts, i))) return null;
     steps.push(step);
   }

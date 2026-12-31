@@ -11,8 +11,8 @@ export function samePath(a: string, b: string): boolean {
   return normalize(a) === normalize(b);
 }
 
-/** Windows 的盘符、网络路径，而现在不在 Windows 上：按写法就在外面（resolve 会把它当成 root 下的一个文件名）。 */
-const foreignPath = (path: string): boolean => process.platform !== 'win32' && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
+/** Windows 的盘符（后面不带斜杠的 C:a.md 也算）、网络路径，而现在不在 Windows 上：按写法就在外面（resolve 会把它当成 root 下的一个文件名）。 */
+const foreignPath = (path: string): boolean => process.platform !== 'win32' && /^(?:[A-Za-z]:|\\\\)/.test(path);
 
 /** path（相对路径按 root 解析）是否位于 root 之内；前缀相同的兄弟目录不算。 */
 export function isInside(root: string, path: string): boolean {

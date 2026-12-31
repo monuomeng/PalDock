@@ -5,6 +5,7 @@ export * from './command-policy.js';
 export * from './delegable-shape.js';
 export * from './delegable-form.js';
 export * from './user-only.js';
+export * from './powershell-plain.js';
 export type { CommandShell } from './filter-patterns.js';
 export * from './test-shape.js';
 export * from './package-scripts.js';
