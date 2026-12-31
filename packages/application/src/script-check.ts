@@ -138,11 +138,12 @@ function packageDir(all: ReturnType<typeof packagesIn>, own: string, name: strin
 function packageNamed(text: string): string | undefined {
   const command = withoutPrefix(text);
   const all = wordsIn(command);
-  // npm 自己的选项写在哪都算数；yarn workspace 名字 … 另有写法
-  const words = /^npm/i.test(command) || all[0] === 'workspace' ? all : all.slice(0, ownWords(all));
+  // npm 自己的选项写在哪都算数，--filter、--dir 这些它不认；yarn workspace 名字 … 另有写法
+  const npm = /^npm/i.test(command);
+  const words = npm || all[0] === 'workspace' ? all : all.slice(0, ownWords(all));
   if (words.some((w) => /^(?:--workspaces|-r|--recursive|workspaces)$/.test(w))) return undefined;
   const named = words.flatMap((w, i) => {
-    const m = /^(?:--prefix|-C|--dir|--cwd|-w|--workspace|--filter|-F)(?:=(.*))?$/.exec(w);
+    const m = (npm ? /^(?:--prefix|-C|-w|--workspace)(?:=(.*))?$/ : /^(?:--prefix|-C|--dir|--cwd|-w|--workspace|--filter|-F)(?:=(.*))?$/).exec(w);
     return m ? [m[1] ?? words[i + 1] ?? ''] : i === 0 && w === 'workspace' ? [words[1] ?? ''] : [];
   });
   return named.length === 1 && named[0] ? named[0] : undefined;

@@ -182,7 +182,7 @@ describe('换一份 package.json 跑脚本', () => {
     put('packages/pa/package.json', JSON.stringify({ name: 'pa', scripts: { rel: 'node --test', test: 'node --test' } }));
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { test: 'node --test' } }));
     put('package.json', JSON.stringify({ scripts: { rel: 'npm publish', test: 'node --test' } }));
-    for (const c of ['pnpm rel --filter pa', 'pnpm rel -F pa', 'pnpm run rel --filter=pa', 'pnpm run rel -C packages/pa', 'yarn rel --cwd packages/pa', 'CI=1 pnpm rel --filter pa']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    for (const c of ['pnpm rel --filter pa', 'pnpm rel -F pa', 'pnpm run rel --filter=pa', 'pnpm run rel -C packages/pa', 'yarn rel --cwd packages/pa', 'CI=1 pnpm rel --filter pa', 'npm run rel --filter pa', 'npm run rel -F pa']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
     for (const c of ['pnpm --filter pa rel', 'pnpm run --filter pa rel', 'CI=1 npm run rel -w pa', 'npm run rel -w pa', 'pnpm test --filter pa', ...(who === '审阅' ? [] : ['pnpm --reporter silent --filter pa rel'])]) expect.soft(await ask(run, c), c).not.toMatch(/^问你/);
   });
 
