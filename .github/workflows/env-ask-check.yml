@@ -1,0 +1,33 @@
+name: 读 .env 会不会问宿主（假 Key）
+
+# 只在推到 claude/approval-env-check、且提交说明里带 [env-check] 时运行：在 GitHub 的 Windows 机器上用真正的 Claude Code、编的 Key 和本机假接口，
+# 看各种读法来不来问宿主（scripts/ux/env-ask-check.mjs）。不用任何密钥，不花额度。
+on:
+  push:
+    branches: [claude/approval-env-check]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: contains(github.event.head_commit.message, '[env-check]')
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      # 和 Willem 电脑上同一个版本；装在仓库以外
+      - run: npm install --no-save --prefix "${{ runner.temp }}/cc" @anthropic-ai/claude-code@2.1.358
+      - run: node scripts/ux/env-ask-check.mjs "${{ runner.temp }}/cc/node_modules/@anthropic-ai/claude-code/bin/claude.exe" "${{ runner.temp }}/env-ask.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: env-ask-${{ github.sha }}
+          path: ${{ runner.temp }}/env-ask.json
+          if-no-files-found: warn
+          retention-days: 30
