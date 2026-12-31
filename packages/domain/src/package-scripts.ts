@@ -43,7 +43,7 @@ export function scriptCallOf(segment: string): ScriptCall | 'unknown' | null {
     if (HARMLESS_FLAG.test(word)) continue;
     // 名字前面有不认得的选项：可能换了目录，不知道跑的是哪个包的脚本
     if (word.startsWith('-') || (!explicit && manager === 'pnpm' && PNPM_RECURSIVE.test(word) && i < words.length - 1)) return 'unknown';
-    if (!explicit && (word === 'run' || word === 'run-script')) explicit = true;
+    if (!explicit && (word === 'run' || word === 'run-script' || (manager === 'npm' && /^(?:rum|urn)$/.test(word)))) explicit = true;
     else break;
   }
   const word = words[i];
