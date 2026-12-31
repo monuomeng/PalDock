@@ -15,7 +15,7 @@ export function operationOf(request: RuntimeApprovalRequest, worktree: string): 
       return paths.length > 0 && paths.every((p) => isInsideReal(worktree, p)) ? 'write_in_worktree' : 'write_outside_worktree';
     }
     case 'command':
-      return classifyCommand(request.command ?? '', { worktree, cwd: request.cwd, isInside: isInsideReal });
+      return classifyCommand(request.command ?? '', { worktree, cwd: request.cwd, isInside: isInsideReal, shell: request.shell });
   }
 }
 

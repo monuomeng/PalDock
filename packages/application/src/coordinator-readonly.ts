@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { commandWords, readOnlyCheck, shellWords } from '@paldock/domain';
+import { commandWords, readOnlyCheck, shellWords, type CommandShell } from '@paldock/domain';
 import { isInsideReal } from '@paldock/platform';
 import { SENSITIVE_GIT } from './sensitive-path.js';
 
@@ -69,12 +69,12 @@ export function coordinatorReadOnly(command: string, ctx: ReadOnlyContext): bool
   return readOnlyRejection(command, ctx) === null;
 }
 
-type ReadOnlyContext = { cwd: string; roots: readonly string[]; sensitive: (path: string) => boolean };
+type ReadOnlyContext = { cwd: string; roots: readonly string[]; shell?: CommandShell | undefined; sensitive: (path: string) => boolean };
 
 /** coordinatorReadOnly 为什么不放行；放行时为 null。 */
 export function readOnlyRejection(command: string, ctx: ReadOnlyContext): ReadOnlyRejection | null {
   if (!plainChars(command)) return 'chars';
-  if (readOnlyCheck(command).kind !== 'readonly') return 'not_readonly';
+  if (readOnlyCheck(command, ctx.shell).kind !== 'readonly') return 'not_readonly';
   if (SENSITIVE_GIT.test(command)) return 'git_sensitive';
   // 通配符、~- 这类真实 shell 会读到哪里说不准的：问（2026-12-04 监督线程探测）
   if (shellWords(command).uncertain) return 'uncertain_words';

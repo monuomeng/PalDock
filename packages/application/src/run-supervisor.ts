@@ -189,7 +189,7 @@ function readsOnly(request: RuntimeApprovalRequest): boolean {
   // 读工具的请求：只带要读的路径，没有命令、要改的文件、写入范围（收紧：混着写的不算只读）
   const writesNothing = !request.command && !request.paths?.length && !request.writes?.length && !request.fileSystem?.write.length && !request.fileSystem?.unresolvedWrite.length;
   if (request.readPaths?.length && writesNothing) return true;
-  return request.kind === 'command' && readOnlyCheck(request.command ?? '').kind === 'readonly';
+  return request.kind === 'command' && readOnlyCheck(request.command ?? '', request.shell).kind === 'readonly';
 }
 
 /**
@@ -1823,6 +1823,7 @@ export class RunSupervisor {
         protectedPaths: protectedPathsOf(own, same),
         isInside: isInsideReal,
         resolve: (base, path) => resolve(base, path),
+        shell: request.shell,
       });
       if (hit) {
         // 审计里带上原因（含完整的目标路径）：执行器把命令包成 powershell.exe -Command 时摘要被截断，事后要能对上是哪一步
@@ -1866,13 +1867,13 @@ export class RunSupervisor {
         return this.askApproval(live, request, route);
       }
       // 每一句都只读、但有变量展开不出来：判断不了读的是哪里，不当成项目内命令直接放行，按授权交协调助手（2026-11-30 Willem 定）
-      const check = request.kind === 'command' ? readOnlyCheck(request.command ?? '').kind : null;
+      const check = request.kind === 'command' ? readOnlyCheck(request.command ?? '', request.shell).kind : null;
       const uncertain = check === 'uncertain';
       // 答复轮的只读由宿主定（监督线程 11:02Z、11:07Z），不看角色的审批严格度、不走授权、不交协调助手：
       // 只读命令按协调助手那条判断放行（只碰这一轮的工作目录和项目目录里不敏感的路径），跑测试的放行；
       // 别的命令、读别处的、说不准的和其他种类的权限请求一律问你（改文件上面已拒）
       if (live.reply) {
-        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own) || runsTestsIn(request.command ?? '', own, request.cwd ?? own))) {
+        if (request.kind === 'command' && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own, request.shell) || runsTestsIn(request.command ?? '', own, request.cwd ?? own))) {
           this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:reply_readonly');
           return this.reply(live, request.nativeRequestId, 'allow_once');
         }
@@ -1946,10 +1947,10 @@ export class RunSupervisor {
   }
 
   /** 答复轮的命令只读、只碰这一轮的工作目录和项目目录里不敏感的路径（别的已登记工作树不算）。 */
-  private replyReadsOnly(live: LiveRun, command: string, cwd: string): boolean {
+  private replyReadsOnly(live: LiveRun, command: string, cwd: string, shell: RuntimeApprovalRequest['shell']): boolean {
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
     const roots = [live.worktree!, ...(root ? [root] : [])];
-    return coordinatorReadOnly(command, { cwd, roots, sensitive: (p) => this.sensitive(p) });
+    return coordinatorReadOnly(command, { cwd, roots, shell, sensitive: (p) => this.sensitive(p) });
   }
 
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）：只读命令可由宿主直接放行，Claude 不给 PowerShell。 */
@@ -1974,7 +1975,7 @@ export class RunSupervisor {
     const steps = delegableShape(request.command);
     if (!steps || !shapeInOwnDir(steps, live.worktree!, request.cwd ?? live.worktree!)) return null;
     // 第二层：整条命令再过 readonlyDelegateBlock 和敏感路径
-    const block = readonlyDelegateBlock(request.command, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal }, steps);
+    const block = readonlyDelegateBlock(request.command, { worktree: live.worktree!, cwd: request.cwd, isInside: isInsideReal, shell: request.shell }, steps);
     if (block || this.touchesSensitive(live, request)) return null;
     return { op: 'run_commands', fingerprint: null, purpose: READONLY_COMMAND_PURPOSE(this.whoOf(live)), toCoordinator: true };
   }
@@ -1988,7 +1989,7 @@ export class RunSupervisor {
   private coordinatorReadsProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
     if (request.kind !== 'command' || !request.command || !this.coordinatorReadOnlyRound(live)) return false;
     const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
-    return !!root && coordinatorReadOnly(request.command, { cwd: request.cwd ?? root, roots: [root], sensitive: (p) => this.sensitive(p) });
+    return !!root && coordinatorReadOnly(request.command, { cwd: request.cwd ?? root, roots: [root], shell: request.shell, sensitive: (p) => this.sensitive(p) });
   }
 
   /**
@@ -1999,8 +2000,8 @@ export class RunSupervisor {
     const { store } = this.deps;
     // 开工以后项目授权收紧了，这一轮跟着收紧（放宽的等下一轮）
     const scope = tightenScope(live.grant!, store.grants.project(live.task.workspaceId));
-    let op = grantOpFor(operation, request, { sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
-    const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '') ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
+    let op = grantOpFor(operation, request, { shell: request.shell, sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
+    const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '', request.shell) ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
     // 盘点也一样：碰到敏感路径（例如别的工作树的 .git/config）只能你批；相对路径、git 的 HEAD:.env、-- .env 也算（2026-12-04）
     if (op === 'inventory_worktrees' && this.touchesSensitive(live, request)) op = 'read_sensitive';
@@ -2140,7 +2141,7 @@ export class RunSupervisor {
 
   /** 这次读的只有本子任务长任务的日志文件（逐个文件比对，同一文件的不同写法都认；目录、别的日志都不算）。 */
   private readsOnlyJobLogs(live: LiveRun, request: RuntimeApprovalRequest): boolean {
-    const paths = request.readPaths?.length ? request.readPaths : request.kind === 'command' ? readOnlyPaths(request.command ?? '') : null;
+    const paths = request.readPaths?.length ? request.readPaths : request.kind === 'command' ? readOnlyPaths(request.command ?? '', request.shell) : null;
     if (!paths?.length) return false;
     const logs = this.deps.store.processes.ofSubtask(live.subtask.id).flatMap((p) => (p.kind === 'job' && p.logPath ? [p.logPath] : []));
     const cwd = request.cwd ?? live.worktree ?? '';

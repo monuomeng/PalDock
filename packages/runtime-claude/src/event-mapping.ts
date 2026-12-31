@@ -29,7 +29,7 @@ export function toApprovalRequest(toolName: string, input: Record<string, unknow
   if (SHELL_TOOLS.has(toolName)) {
     const command = str(input.command) ?? '（未提供命令）';
     const reason = str(input.description);
-    return { nativeRequestId, kind: 'command', summary: clip(command, 200), detail: clip(command, 4000), command, ...(reason ? { reason } : {}) };
+    return { nativeRequestId, kind: 'command', summary: clip(command, 200), detail: clip(command, 4000), command, shell: toolName === 'PowerShell' ? 'powershell' : 'posix', ...(reason ? { reason } : {}) };
   }
   const pathKey = FILE_TOOLS[toolName];
   if (pathKey) {
