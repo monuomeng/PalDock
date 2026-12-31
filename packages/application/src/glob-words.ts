@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { cdTarget, lookStepOf, segments } from '@paldock/domain';
-import { isInsideReal } from '@paldock/platform';
+import { isInsideReal, realOrNearest } from '@paldock/platform';
 
 /** 一条命令里的通配符最多展开成这么多个文件，再多就不由宿主判。 */
 const MAX_MATCHES = 200;
@@ -84,26 +84,33 @@ export const followsLinks = (command: string): boolean =>
  * 每段开头要运行的程序不算（.venv/bin/python 指到系统的解释器，和直接写解释器的路径一样，运行什么由别的规则判）。
  * 从 dir 起跟着写明的 cd 走。命令文本里看不出这些，按词看项目外的规则也认不出。
  */
-export function strayOperand(command: string, dir: string, own: string, roots: readonly string[] = [own]): boolean {
+export const strayOperand = (command: string, dir: string, own: string, roots: readonly string[] = [own]): boolean => strayTargets(command, dir, own, roots, 1).length > 0;
+
+/** 同上，列出是哪几个、真实位置在哪（real 为空的是会变成选项的文件名）；最多 max 个。 */
+export function strayTargets(command: string, dir: string, own: string, roots: readonly string[] = [own], max = 5): { written: string; real?: string }[] {
   let at = dir;
-  return (segments(command) ?? [{ text: command }]).some(({ text }) => {
+  const found: { written: string; real?: string }[] = [];
+  for (const { text } of segments(command) ?? [{ text: command }]) {
+    if (found.length >= max) break;
     const leaves = (path: string) => {
       const full = resolve(at, path);
       return !/^\.\.(?:[\\/]|$)|^[A-Za-z]:/.test(relative(own, full)) && existsSync(full) && !roots.some((root) => isInsideReal(root, full));
     };
     const words = (text.match(/(?:"[^"]*"|'[^']*'|[^\s<>()"'])+/g) ?? []).filter((w, i) => w.length < 1000 && !(i === 0 && text.startsWith(w) && !/[=*?[{]/.test(w)));
-    const out = words.flatMap((w) => [w, ...(w.includes('=') ? [w.slice(w.indexOf('=') + 1)] : [])]).some((w) => {
+    const real = (path: string) => ({ written: path, real: realOrNearest(resolve(at, path)) });
+    const out = words.flatMap((w) => [w, ...(w.includes('=') ? [w.slice(w.indexOf('=') + 1)] : [])]).flatMap((w) => {
       // 只有引号外面的才是通配符；同一个词里引号中的那几个字按任意一个字算
       const bare = /[*?[{]/.test(w.replace(QUOTED, ''));
       const plain = (text: string) => text.replace(/["']/g, '');
-      if (!bare) return leaves(plain(w));
+      if (!bare) return leaves(plain(w)) ? [real(plain(w))] : [];
       const pattern = plain(w.replace(QUOTED, (q) => q.replace(/[*?[\]{}]/g, '?')).replace(/\[[^\]]*\]|\{[^}]*\}|\*\*/g, '*'));
-      return (matches(pattern, at, 5000) ?? []).some((name) => name.startsWith('-') || leaves(name));
+      return (matches(pattern, at, 5000) ?? []).flatMap((name) => (name.startsWith('-') ? [{ written: name }] : leaves(name) ? [real(name)] : []));
     });
+    found.push(...out);
     const to = cdTarget(text);
     if (to !== null) at = resolve(at, to);
-    return out;
-  });
+  }
+  return found.slice(0, max);
 }
 
 function matches(pattern: string, cwd: string, max = MAX_MATCHES): string[] | null {

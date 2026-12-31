@@ -10,7 +10,7 @@ const PRINTENV = /^((?:(?:do|then|else)\s+)?)printenv((?:\s+[A-Za-z_]\w*)+)$/;
 const BARE_ENV = /^\$\{?env:\w+\}?$/i;
 /** $NAME、${NAME…}、$env:NAME；${#NAME}（长度）、${NAME:+x}（有没有设）打不出值。 */
 const VARIABLE = /\$\{?env:(\w+)\}?|\$([A-Za-z_]\w*)|\$\{!?([A-Za-z_]\w*)(?!:?\+)(?=[^\w])/gi;
-const CREDENTIAL = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|APIKEY|(?:^|_)(?:KEYS?|AUTH|PWD|PASS)(?:_|$)|[a-z]Key$/i;
+const CREDENTIAL = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|APIKEY|PRIVATE|COOKIE|CONNECTION_?STRING|(?:^|_)(?:DATABASE_URL|DB_URL|DSN|JWT)(?:_|$)|(?:^|_)(?:KEYS?|AUTH|PWD|PASS)(?:_|$)|[a-z]Key$/i;
 const HARMLESS = /^(?:HOME|USERPROFILE|PATH|PWD|OLDPWD|USER|USERNAME|LOGNAME|SHELL|LANG|LC_ALL|TERM|TMPDIR|TEMP|TMP|HOSTNAME|COMPUTERNAME|OS|OSTYPE|NODE_ENV|CI|SHLVL)$/i;
 /** 接在后面也只是换个样子显示的。 */
 const SHOWS = /^(?:tr|head|tail|wc|sort)(?=\s|$)/;

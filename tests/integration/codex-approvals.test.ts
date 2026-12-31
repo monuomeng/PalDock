@@ -96,6 +96,52 @@ it('用户批过「本任务内同范围」的：只管同一条命令、同一�
   expect(await h.handling(run, codexCommand(exe, cwd, 'powershell'))).toMatch(/^问你/);
 });
 
+describe('用户批过「本任务内同范围」的解释器', () => {
+  it.each(['posix', 'powershell'] as const)('%s：换了代码、换了脚本、脚本内容变了都不借它放行', async (shell) => {
+    const run = await start('开发');
+    const taskId = h.store.tasks.getSubtask(h.store.runs.getRun(run.request.runId)!.subtaskId)!.taskId;
+    for (const f of ['a.mjs', 'b.mjs', 'x.sh', 'gradlew.bat']) writeFileSync(join(h.repo, 'scripts', f), '1\n');
+    for (const f of ['scripts/node.exe', 'scripts/python3.exe', 'tool.exe']) writeFileSync(join(h.repo, f), '1');
+    const from = (c: string) => h.handling(run, codexCommand(c, run.request.cwd, shell));
+    /** 先问一次，记成他批过的同范围；原样再来放行，别的都不放行。 */
+    const only = async (first: string, others: string[]) => {
+      await from(first);
+      const { id, fingerprint } = h.lastApproval();
+      h.store.grants.addException(taskId, { op: 'launch_outside_sandbox', fingerprint: fingerprint!, label: 'x', approvalId: id, decidedBy: 'you' });
+      expect(await from(first), first).toMatch(/^放行/);
+      for (const c of others) expect(await from(c), `${first} → ${c}`).not.toMatch(/^放行/);
+    };
+    await only('node -e "console.log(1)"', ['node -e "console.log(2)"', 'node -e "Console.log(1)"', 'node -p 1', 'python3 -c "print(1)"']);
+    await only('node scripts/a.mjs', ['node scripts/b.mjs', 'node scripts/a.mjs; node scripts/b.mjs', 'node scripts/a.mjs --x']);
+    writeFileSync(join(h.repo, 'scripts/a.mjs'), '2\n');
+    expect(await from('node scripts/a.mjs')).not.toMatch(/^放行/);
+    await only('bash scripts/x.sh', ['bash -c "echo 1"', 'bash scripts/x.sh a']);
+    await only('scripts/node.exe -e "1"', ['scripts/node.exe -e "2"']);
+    await only('scripts/python3.exe -c "1"', ['scripts/python3.exe -c "2"']);
+    await only('node.exe -e "1"', ['node.exe -e "2"']);
+    await only('scripts/gradlew.bat build', ['scripts/gradlew.bat publish2']);
+    // 外壳带着不认得的开关时没有拆开：不能把 powershell.exe 当成那个程序
+    const raw = (c: string) => h.handling(run, { kind: 'command', summary: c, command: c, detail: c, cwd: run.request.cwd });
+    await raw(`powershell.exe -ExecutionPolicy Bypass -Command 'node scripts/b.mjs'`);
+    const { id, fingerprint } = h.lastApproval();
+    h.store.grants.addException(taskId, { op: 'launch_outside_sandbox', fingerprint: fingerprint!, label: 'x', approvalId: id, decidedBy: 'you' });
+    expect(await raw(`powershell.exe -ExecutionPolicy Bypass -Command 'node scripts/a.mjs'`)).not.toMatch(/^放行/);
+  });
+});
+
+it.each(ALL)('%s：项目里放着一个叫 sh 的文件，拿它当外壳的不拆开放行', async (who) => {
+  const run = await start(who);
+  writeFileSync(join(h.repo, 'sh'), '#!/bin/sh\n');
+  const raw = (c: string) => h.handling(run, { kind: 'command', summary: c, command: c, detail: c, cwd: run.request.cwd });
+  for (const c of ["./sh -c 'git status --short'", `${h.repo}/sh -c ls`, 'bash -C ls', `'.\\powershell.exe' -Command 'Get-Content README.md'`]) expect(await raw(c), c).not.toMatch(/^放行/);
+  expect(await raw("/bin/sh -c 'git status --short'")).toMatch(/^放行/);
+});
+
+it.each(ALL)('%s：看着换行、行尾是 && 的也交代批', async (who) => {
+  const run = await start(who);
+  expect(await ask(run, 'node -e "1" &&\nnode -e "2"')).toBe('交协调助手:launch_outside_sandbox');
+});
+
 describe.skipIf(NO_FILE_LINKS)('写着项目里、其实在外面的', () => {
   it.each(ALL)('%s：不放行', async (who) => {
     const run = await start(who);

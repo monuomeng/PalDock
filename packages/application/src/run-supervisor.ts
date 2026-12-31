@@ -97,7 +97,7 @@ import {
   type ReceiptActivity,
   type WorkProgress,
 } from '@paldock/domain';
-import { describe, isInsideReal, relativeReal } from '@paldock/platform';
+import { describe, isInsideReal, realOrNearest, relativeReal } from '@paldock/platform';
 import { contentDigest } from './attribution.js';
 import type { GitOpsService } from './git-ops.js';
 import type { OldRuns, StillThere } from './old-runs.js';
@@ -158,7 +158,7 @@ import { nodeTitle } from './task-graph-scheduler.js';
 import { repeatedChange, unclearChangesNote } from './repeated-changes.js';
 import { coordinatorEvalOn } from './coordinator-eval.js';
 import { coordinatorReadOnly } from './coordinator-readonly.js';
-import { expandGlobs, expandLooks, followsLinks, globsHit, strayOperand } from './glob-words.js';
+import { expandGlobs, expandLooks, followsLinks, globsHit, strayOperand, strayTargets } from './glob-words.js';
 
 /**
  * 只读角色（调研、审阅）的 Claude 命令里，不是宿主判定只读、也不是跑测试的那些怎么处理（Willem 2026-12-04 09:46Z 选定「按授权走」，默认生效，不跟评估开关）：
@@ -209,10 +209,18 @@ function remoteNote(look: { redacted: string; dir: string; others: string[] }, r
 
 /** 命令里带着要启动的程序（.exe、.app）：第一次在沙箱外启动由用户决定。 */
 const startsProgram = (command: string) => (command.match(/"[^"]+\.(?:exe|app)"|'[^']+\.(?:exe|app)'|[^\s'"=]+\.(?:exe|app)(?![\w.])/gi) ?? []).some((p) => !DEV_TOOL.test(basename(p.replace(/["']/g, '').replace(/\\/g, '/'))));
-/** 同一个程序换参数算同范围，只限整条命令就是启动它；和别的命令写在一起、当参数带着的按整条命令记。 */
-function launchScope(command: string): string {
+/** 参数就是代码、或者就是要运行什么的程序：换了参数是另一件事（2026-12-31 审查第 27 条）。 */
+const RUNS_ARGUMENTS = /^(?:node|npm|npx|pnpm|yarn|bun|bunx|deno|electron|tsx|python[\d.]*w?|pyw?|ruby|perl|php[\d.]*|lua[\d.]*|java|javaw|dotnet|go|cargo|git|make|cmake|msbuild|powershell|pwsh|cmd|bash|sh|zsh|dash|busybox|wsl|wscript|cscript|mshta|rundll32|regsvr32|env|conhost)\.exe$/i;
+/**
+ * 同一个程序换参数算同范围，只限整条命令就是启动这个项目里自己的一个程序（做出来的 .exe、.app）；解释器、依赖目录里的、项目外的、
+ * 脚本文件（.bat、.cmd、.ps1），和别的命令写在一起、当参数带着的，都按整条命令记。
+ */
+function launchScope(command: string, own: string, cwd: string): string {
   const target = launchTarget(command);
   const line = command.trim().replace(/^&\s*(?!&)/, '');
+  if (!/\.(?:exe|app)$/i.test(target) || RUNS_ARGUMENTS.test(basename(target.replace(/\\/g, '/'))) || /(?:^|[\\/])(?:node_modules|\.venv|venv)[\\/]/i.test(target)) return command;
+  const path = resolve(cwd, target);
+  if (!statOf(path) || !isInsideReal(own, path)) return command;
   return segments(line)?.length === 1 && line.replace(/^["']/, '').startsWith(target) ? target : command;
 }
 
@@ -1956,8 +1964,8 @@ export class RunSupervisor {
           return this.settleWritten(live, event.writes.map((w) => w.path));
         }));
       case 'approval_result':
-        // 命令走到项目外，Claude Code 自己把 Shell 退回了项目目录
-        if (event.shellReset && live.worktree && isInsideReal(live.worktree, event.shellReset) && isInsideReal(event.shellReset, live.worktree)) [live.shellDir, live.shellLost] = [live.worktree, false];
+        // 命令走到项目外，Claude Code 自己把 Shell 退回了项目目录。这句话取自命令的输出，命令自己也打得出来：只在宿主记着 Shell 在项目外时才认
+        if (event.shellReset && live.worktree && live.shellDir && !live.shellLost && !this.projectDirs(live).some((root) => isInsideReal(root, live.shellDir!)) && isInsideReal(live.worktree, event.shellReset) && isInsideReal(event.shellReset, live.worktree)) live.shellDir = live.worktree;
         return this.publish(this.settleResult(live, event.nativeRequestId, event.ok, event.detail));
       case 'user_question':
         return this.onUserQuestion(live, event.nativeRequestId, event.questions);
@@ -2402,10 +2410,10 @@ export class RunSupervisor {
     if (op === 'inventory_worktrees' && this.touchesSensitive(live, request)) op = 'read_sensitive';
     // 给人看的、记指纹的都用原文，不用去掉排除项、换过写法的那一份
     const command = originalOf(request) || request.summary;
-    const target = op === 'launch_outside_sandbox' ? launchScope(request.script ?? command) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
+    const target = op === 'launch_outside_sandbox' ? launchScope(request.script ?? command, live.worktree!, request.cwd ?? live.shellDir ?? live.worktree!) : request.kind === 'file_change' ? (request.paths ?? []).join('\n') : command;
     const upload = request.kind === 'command' && hasUpload(command);
     // 对话没有「任务结束」：不按「本任务内同范围」记住，每次都重新判
-    const fingerprint = live.task.kind === 'conversation' ? null : scopeFingerprint({ target, artifactSha256: [this.artifactHash(request.cwd ?? live.worktree!, target), request.kind === 'command' ? usedScripts(request.script ?? command, live.worktree!, request.cwd ?? live.shellDir) : null].filter(Boolean).join(':') || null, dirs: scope.writeDirs, network: scope.network, upload, grantVersion: project.version, configSha256: scripts?.sha256 ?? configSha256(request.cwd ?? live.worktree!, live.worktree!) });
+    const fingerprint = live.task.kind === 'conversation' ? null : scopeFingerprint({ target, artifactSha256: [this.artifactHash(request.cwd ?? live.worktree!, target), request.kind === 'command' ? usedScripts(request.script ?? command, live.worktree!, request.cwd ?? live.shellDir) : null].filter(Boolean).join(':') || null, dirs: scope.writeDirs, network: scope.network, upload, ...(request.kind === 'command' && target === (request.script ?? command) ? { exact: target } : {}), grantVersion: project.version, configSha256: scripts?.sha256 ?? configSha256(request.cwd ?? live.worktree!, live.worktree!) });
     const exceptions = store.grants.exceptions(live.task.id).filter((e) => e.op === op);
     const reused = scope.tiers[op] !== 'allowed';
     // 升级前把某个角色设成「每条都审批」的项目，按 2026-11-27 的决定已经升级成「我来批」（项目授权）：可以代批的问你，
@@ -2451,7 +2459,7 @@ export class RunSupervisor {
     if (request.detail !== whole || whole.length > DELEGATE_SHOWN_MAX || whole.includes(REASON_MARK.trim())) return false;
     if (this.looksOrChecks(live, request)) return true;
     // 引号外的换行分开的是几句命令，按分号接起来一起看；接到空设备的不算碰项目外（operation 已经按同样的规则判过）
-    const line = command.replace(/("(?:[^"\\]|\\.)*"|'[^']*')|([;&|]?)[ \t]*\r?\n/gs, (_, quoted?: string, op?: string) => quoted ?? (op && op !== '&' ? `${op} ` : ' ; ')).replace(request.shell === 'powershell' ? /$^/ : NULL_REDIRECT, '$1');
+    const line = command.replace(/("(?:[^"\\]|\\.)*"|'[^']*')|(&&|\|\||[;&|])?[ \t]*\r?\n/gs, (_, quoted?: string, op?: string) => quoted ?? (op && op !== '&' ? `${op} ` : ' ; ')).replace(request.shell === 'powershell' ? /$^/ : NULL_REDIRECT, '$1');
     // 夹在里面、单看就认得的查看先去掉（git status 夹在内联脚本后面很自然）；换过目录的不去，位置说不准
     const parts = CD_WORD.test(line) ? null : segments(line);
     const rest = parts ? parts.filter(({ text }) => { const look = this.looks(live, { ...request, command: text }); return !look?.sure || look.tests; }).map(({ text }) => text).join(' ; ') : line;
@@ -2544,6 +2552,21 @@ export class RunSupervisor {
     return !followsLinks(command) && this.projectDirs(live).some((root) => isInsideReal(root, from));
   }
 
+  /** 写着项目里、真实位置在项目外的有哪些（操作数、要读的文件、运行目录），给席位和用户看的一句话。 */
+  private realPlaces(live: LiveRun, request: RuntimeApprovalRequest): string | undefined {
+    const own = live.worktree;
+    if (!own) return undefined;
+    const roots = this.projectDirs(live);
+    const inside = (p: string) => roots.some((root) => isInsideReal(root, p));
+    const dir = request.cwd ?? live.shellDir ?? own;
+    const places =
+      request.kind === 'command'
+        ? strayTargets(request.command ?? '', dir, own, roots).flatMap((t) => (t.real ? [`${t.written} 其实是 ${t.real}`] : []))
+        : (request.readPaths ?? []).filter((p) => !/^\.\.(?:[\\/]|$)|^[A-Za-z]:/.test(relative(own, p)) && !inside(p)).slice(0, 5).map((p) => `${p} 其实是 ${realOrNearest(p)}`);
+    if (request.kind === 'command' && !inside(dir)) places.unshift(`运行目录 ${dir} 其实是 ${realOrNearest(dir)}`);
+    return places.length > 0 ? visibleLine(redact(`真实位置在项目外：${places.join('；')}。`)) : undefined;
+  }
+
   private looks(live: LiveRun, request: RuntimeApprovalRequest): SafeSteps | null {
     if (!this.staysInProject(live, request)) return null;
     const from = (hint?: string) => safeSteps(request.command ?? '', live.worktree!, request.cwd, request.shell, (p) => this.sensitive(p), hint);
@@ -2603,8 +2626,10 @@ export class RunSupervisor {
             risk: riskLevel,
           }));
     // 同一条远程变更之前批准过、做成了或结果不明：先说清楚再让你决定
+    // 写着项目里、其实在外面的：看的人要知道真实位置
+    const where = this.realPlaces(live, request);
     const repeated = remote ? repeatedChange(this.deps.store, live.task.id, request.summary) : undefined;
-    const notes = [live.openedBy, repeated].filter((x) => x !== undefined);
+    const notes = [live.openedBy, repeated, where].filter((x) => x !== undefined);
     if (live.openedBy && !remote && !git && !sensitive) content.askWhy = '不是你本人说话开的这一轮，改东西、联网、读项目外的都由你决定。';
     const change = this.deps.store.runs.requestApproval({
       runId: live.run.id,
@@ -2619,7 +2644,8 @@ export class RunSupervisor {
       sensitive,
       groupId: live.approvalGroup.id,
       routedTo: toCoordinator ? 'coordinator' : null,
-      ...(grant ? { grantOp: grant.op, purpose: grant.purpose, ...(grant.fingerprint ? { fingerprint: grant.fingerprint } : {}) } : {}),
+      ...(grant ? { grantOp: grant.op, purpose: where ? `${grant.purpose}\n${where}` : grant.purpose, ...(grant.fingerprint ? { fingerprint: grant.fingerprint } : {}) } : {}),
+      ...(where && !grant ? { purpose: where } : {}),
       ...(remote ? { purpose: `${REMOTE_CHANGE_PURPOSE}${REMOTE_CHANGE_TEXT[remote.kind]}（${remote.what}）` } : {}),
       ...(request.reason ? { reason: request.reason } : {}),
       content: notes.length > 0 ? { ...content, background: [...notes, content.background].filter(Boolean).join('\n') } : content,

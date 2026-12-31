@@ -1,6 +1,7 @@
 import type { Enforcement, GrantAccess, GrantException, GrantOp, GrantTier, ProjectGrant, TaskGrantScope } from '@paldock/contracts';
 import type { OperationKind } from './approval-policy.js';
 import { maskFilterPatterns, type CommandShell } from './filter-patterns.js';
+import { isSystemPowerShell } from './shell-wrapper.js';
 import { hasConfusableChars, loneCrAsNewline, msys, optionValue, shellWords, touchesProvider } from './shell-words.js';
 
 /**
@@ -228,8 +229,8 @@ const READONLY_SHELL = /^(?:Get-Item|Get-ChildItem|Get-Content|Get-Location|Test
  * git -C 那个目录的只读盘点判成了不是只读）；iex 后面也要断开（iEX3g4 不算）。
  */
 const HIDDEN_ACTION = /[`>]|\$\(|@\(|(?:^|[^&])&(?!&)|(?<![\w./\\:-])(?:iex\b|Invoke-|Start-Process|Set-|New-|Remove-|Move-|Copy-|Rename-|Add-Content|Clear-|Out-File|Tee-Object)/i;
-/** 执行器常把命令包成 `"…\powershell.exe" -Command "…"`：取出里面的命令。 */
-const WRAPPER = /^\s*(?:"[^"]+\.exe"|'[^']+\.exe'|\S+\.exe)\s+(?:-NoProfile\s+|-NonInteractive\s+)*-Command\s+(?:"([\s\S]*)"|'([\s\S]*)'|([\s\S]*))$/i;
+/** 执行器常把命令包成 `"…\powershell.exe" -Command "…"`：取出里面的命令；只认系统自带位置的 PowerShell（isSystemPowerShell）。 */
+const WRAPPER = /^\s*(?<program>"[^"]+\.exe"|'[^']+\.exe'|\S+\.exe)\s+(?:-NoProfile\s+|-NonInteractive\s+)*-Command\s+(?:"(?<double>[\s\S]*)"|'(?<single>[\s\S]*)'|(?<bare>[\s\S]*))$/i;
 const STRING = /"([^"]*)"|'([^']*)'/g;
 const ABSOLUTE = /^(?:[A-Za-z]:)?[\\/]/;
 /** 能通配到 .. 的一段（.* .? .[.] 之类）。 */
@@ -259,8 +260,9 @@ export function readOnlyCheck(raw: string, shell?: CommandShell): ReadOnlyCheck 
   if (hasConfusableChars(raw)) return { kind: 'no' };
   // 过滤块里的正则不是路径，也不能按里面的 | 断句
   const command = maskFilterPatterns(loneCrAsNewline(raw), shell);
-  const wrapped = command.match(WRAPPER);
-  const text = (wrapped ? (wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? '') : command).trim();
+  const wrapped = command.match(WRAPPER)?.groups;
+  if (wrapped && !isSystemPowerShell(wrapped.program!.replace(/["']/g, ''))) return { kind: 'no' };
+  const text = (wrapped ? (wrapped.double ?? wrapped.single ?? wrapped.bare ?? '') : command).trim();
   // 续行（行尾的 \ 或 `）：下一行接在这一句后面，按行拆开就看错了（2026-12-04 实测 git diff --out\⏎put=x）
   if (!text || HIDDEN_ACTION.test(text) || PARENT.test(text) || ENV_VAR.test(text) || /[\\`][ \t]*\r?\n/.test(text)) return { kind: 'no' };
   // 按 shell 规则去引号拼起来再看一遍（2026-12-04 监督线程探测：.''./other 是 ../other，/e""tc 是 /etc）：
@@ -524,11 +526,12 @@ export function exceptionLabel(op: GrantOp, target: string): string {
 /**
  * 范围指纹：同一个产物（哈希）、同一个运行目标、同一组目录、同样的网络、没有新增上传，才算「同范围」。
  * 给了的话还绑定项目授权的版本、脚本或包配置的哈希（2026-12-31）。
+ * exact 是按原样比的文字：target 不分大小写、斜杠，那是给路径用的，命令和内联脚本差一个大小写就是另一件事。
  * 只凭脚本文件名相同不算（2026-11-27 已定）。字段按键排序后拼接，调用方负责算好哈希。
  */
-export function scopeFingerprint(parts: { target: string; artifactSha256?: string | null; dirs?: readonly string[]; network?: string; upload?: boolean; grantVersion?: number; configSha256?: string | null }): string {
+export function scopeFingerprint(parts: { target: string; artifactSha256?: string | null; dirs?: readonly string[]; network?: string; upload?: boolean; grantVersion?: number; configSha256?: string | null; exact?: string }): string {
   const dirs = [...(parts.dirs ?? [])].map((d) => d.replaceAll('\\', '/').toLowerCase()).sort();
-  return JSON.stringify({ a: parts.artifactSha256 ?? null, d: dirs, n: parts.network ?? 'none', t: parts.target.replaceAll('\\', '/').toLowerCase(), u: parts.upload ?? false, ...(parts.grantVersion === undefined ? {} : { v: parts.grantVersion }), ...(parts.configSha256 ? { c: parts.configSha256 } : {}) });
+  return JSON.stringify({ a: parts.artifactSha256 ?? null, d: dirs, n: parts.network ?? 'none', t: parts.target.replaceAll('\\', '/').toLowerCase(), u: parts.upload ?? false, ...(parts.grantVersion === undefined ? {} : { v: parts.grantVersion }), ...(parts.configSha256 ? { c: parts.configSha256 } : {}), ...(parts.exact === undefined ? {} : { x: parts.exact }) });
 }
 
 export const OP_TEXT: Record<GrantOp, string> = {
