@@ -13,6 +13,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { CoordinatorService, PlanService, RunSupervisor, TaskGraphScheduler, TaskService, McpGateway, IntegrationService, approvalCard, approvalDecidedCard, ensurePersonalSpace, READONLY_COMMAND_WAKE, revokeOnTaskEnd, setCoordinatorEval } from '@paldock/application';
 import { approvalView, canApproveRemotely, READONLY_DELEGATE_MAX, SAVED_GRANT_NOTE, SAVED_REMOTE_NOTE } from '@paldock/domain';
 import type { MainSessionRecord, PersistentEvent, RunStartRequest, RuntimeAdapter, RuntimeApprovalRequest, RuntimeEvent } from '@paldock/contracts';
+import { longPath } from '@paldock/platform';
 import { openStore, type Store } from '@paldock/storage-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { reportGoalMet } from './fake-handoff.js';
@@ -708,7 +709,7 @@ describe('审批内容和两层结果（AU-06）', () => {
     expect(store.runs.getApproval(write!.id)!.outcome).toBe('pending');
     run.write(outside, '记一笔');
     await until(() => store.runs.getApproval(write!.id)!.outcome, (o) => o === 'succeeded', '写入记成功');
-    expect(store.runs.getApproval(write!.id)!.outcomeText).toBe(`改了 ${outside}`);
+    expect(store.runs.getApproval(write!.id)!.outcomeText).toBe(`改了 ${longPath(outside)}`);
     expect(store.runs.getApproval(push!.id)!.outcome).toBe('pending');
 
     // 执行器回报了命令结果（Codex 退出码、Claude is_error）：0 记成功，非 0 记失败并写退出码
