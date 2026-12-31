@@ -242,6 +242,17 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of [`npm run test:${X}`, `npm --prefix packages/pa run ${X}`, `pnpm --filter pa run ${X}`, 'for s in test test:a; do npm run $s; done', `npm test -- ${X}`, `npm run test -- ${X}`, 'npm run', `X=test; npm run ${X}`, `cd packages/pa && npm run ${X}`]) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅'])('%s：双引号外壳里又有引号的，按到最后一个引号为止看', async (who) => {
+    const run = await workspace(who);
+    put('.env', 'API_KEY=not-a-real-one\n');
+    put('package.json', JSON.stringify({ scripts: { up: 'npm publish', test: 'node --test' } }));
+    const ps = (c: string) => h.handling(run, { ...command(c, h.repo), shell: 'powershell' });
+    for (const c of ['cmd /c "npm run "up""', 'cmd /c "npm run u"p""', 'powershell -Command "npm run ""up"""', 'powershell -Command "npm run `"up`""', 'powershell -Command "npm `"run`" up"', 'powershell -Command "bin\\`"npm`" publish"', 'cmd /c "& "Get-Clipboard""']) expect.soft(await ps(c), c).toMatch(/^问你/);
+    for (const c of ['cmd /c "type .e"nv""', 'powershell -Command "cat .e""n""v"', 'powershell -Command "cat .e`"n`"v"']) expect.soft(await ps(c), c).not.toMatch(/^放行/);
+    if (who === '审阅') return;
+    for (const c of ['cmd /c "npm "test""', 'powershell -Command "echo ""npm test"""', 'cmd /c "echo a" ; echo "b"']) expect.soft(await ps(c), c).toMatch(/^放行/);
+  });
+
   it.each<Who>(['单人', '开发', '审阅'])('%s：trap 里的命令、source 喂进来的脚本也看', async (who) => {
     const run = await workspace(who);
     put('conf/.env', 'API_KEY=not-a-real-one\n');

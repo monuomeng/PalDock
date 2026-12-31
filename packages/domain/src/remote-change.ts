@@ -1,5 +1,6 @@
 import { commandLiterals, inlineCode } from './inline-code.js';
 import { typographicReadings } from './shell-words.js';
+import { wrappedScripts } from './user-only.js';
 import type { ApprovalContentFields } from '@paldock/contracts';
 import {
   BIN_RUNNERS,
@@ -135,10 +136,15 @@ export function programsOf(command: string, literals = false): ProgramCall[] {
 }
 
 /** 命令里有没有远程变更；有的返回第一处。 */
-export function remoteChangeOf(command: string): RemoteChange | null {
+export function remoteChangeOf(command: string, depth = 0): RemoteChange | null {
   // 原文和弯引号、长横线换成直的两种读法，任何一种认出来就算（scan 自己还会按 shell 规则去引号、去转义再看；2026-12-18 监督线程定）
   for (const reading of typographicReadings(command)) {
     const found = scan(reading, { depth: 0, posix: false, guessed: false, literals: true, judge: classify });
+    if (found) return found;
+  }
+  // 双引号外壳里又有引号的，按切词的规矩分不对：里面那段单独再认一遍
+  for (const { script } of depth < 2 ? wrappedScripts(command) : []) {
+    const found = remoteChangeOf(script, depth + 1);
     if (found) return found;
   }
   return null;

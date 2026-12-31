@@ -64,7 +64,10 @@ function scriptsIn(text: string): { script: string; shell: CommandShell | undefi
     const shell = m.groups?.posix || m.groups?.eval ? 'posix' : undefined;
     // bash 双引号里的转义去掉再给一份，原样的也留着：两份都要看，少看哪一份都可能漏
     const plain = shell && word?.startsWith('"') ? script.replace(/\\(["\\$`])/g, '$1') : script;
-    return [...new Set([plain, script])].map((s) => ({ script: s, shell }));
+    // cmd、PowerShell 的双引号外壳里又有引号：里面那段到最后一个引号为止，写成两个的、`" 的就是一个引号
+    const whole = !shell && word?.startsWith('"') ? /^"([^\n]*)"/.exec(text.slice(at))?.[1] : undefined;
+    const inner = whole !== undefined && (/^[^\s;|&)}]/.test(rest.slice(word!.length)) || whole.includes('`"')) ? [whole, whole.replace(/""|`"/g, '"')] : [];
+    return [...new Set([plain, script, ...inner])].map((s) => ({ script: s, shell }));
   });
 }
 
