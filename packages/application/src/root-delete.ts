@@ -1,0 +1,95 @@
+import { isAbsolute, resolve } from 'node:path';
+import { CD_WORD, cdTarget, inlineCode, programsOf, segments, wrappedScripts } from '@paldock/domain';
+import { isInsideReal } from '@paldock/platform';
+
+/**
+ * 命令要删的是不是整个项目：根目录本身（. ./ "$PWD" ../项目名）、它的上级，或根目录下的全部（* ./* *.*）。
+ * 只看命令里写出来的目标；from 是起跑的目录，说不准的几个都给。项目里别的目录（src、dist）不算。
+ */
+export function deletesRoot(command: string, own: string, from: readonly string[]): boolean {
+  let dirs = [...from];
+  const covers = (word: string): boolean => dirs.some((dir) => coversRoot(word, dir, own));
+  const walk = (part: string): boolean => {
+    const parts = segments(part) ?? part.split(/[\r\n;|&]+/).map((text) => ({ text: text.trim(), piped: false }));
+    let source: string | null = null;
+    for (const { text: written, piped } of parts) {
+      let text = written;
+      for (const { script } of wrappedScripts(written)) {
+        const before = dirs;
+        const hit = walk(script);
+        dirs = before;
+        if (hit) return true;
+        if (segments(script) !== null) text = text.replace(script, '');
+      }
+      const cd = cdTarget(text);
+      if (cd !== null) {
+        dirs = dirs.map((dir) => resolve(dir, cd));
+        continue;
+      }
+      if (inSegment(text, piped ? source : null)) return true;
+      // 列出来的整批往后传；中间筛过一道的不算全部
+      source = !piped ? text : /^(?:xargs|sort|uniq|tac|%|ForEach-Object|foreach)(?![\w-])/i.test(text) ? source : null;
+    }
+    return false;
+  };
+  const inSegment = (text: string, source: string | null): boolean => {
+    for (const { program, args } of programsOf(text)) {
+      if (CD_WORD.test(program)) {
+        // 写在括号、循环里的 cd 说不准管到哪：去的目录也看
+        const to = args.find((a) => !/^(?:-|\/d$)/i.test(a));
+        if (to !== undefined && !/[$`%*?]/.test(to) && dirs.length <= 16) dirs = [...new Set([...dirs, ...dirs.map((dir) => resolve(dir, to))])];
+        continue;
+      }
+      if (program === 'find' && FIND_DELETES.test(args.join(' ')) && listed(program, args).some(covers)) return true;
+      const code = inlineCode(program, args);
+      if (code !== null && [...code.matchAll(CODE_DELETES)].some((m) => covers(m[2] ?? '.'))) return true;
+      if (!DELETERS.test(program)) continue;
+      const targets = operands(args);
+      if (targets.some(covers)) return true;
+      if (source !== null && targets.every((t) => /^(?:\{\}|\$_.*|\$PSItem.*)$/i.test(t)) && programsOf(source).some((s) => listed(s.program, s.args).some(covers))) return true;
+    }
+    return [...text.matchAll(DOTNET_DELETES)].some((m) => covers(m[2]!));
+  };
+  return walk(command.replace(HERE, '.'));
+}
+
+const DELETERS = /^(?:rm|rmdir|rd|del|erase|remove-item|ri|rimraf|del-cli|trash)$/;
+/** 现在所在的目录，几种写法。 */
+const HERE = /\$\(\s*pwd\s*\)|`pwd`|\$\{PWD\}|\$PWD(?:\.Path)?\b|\(\s*(?:Get-Location|gl|pwd)\s*\)(?:\.Path)?|%CD%/gi;
+const FIND_DELETES = /(?:^|\s)-(?:delete|(?:exec|execdir|ok|okdir)\s+(?:\S*\/)?(?:rm|rmdir|unlink|shred))(?=\s|$)/;
+/** 内联代码里删目录的调用，目标是写死的字符串或当前目录。 */
+const CODE_DELETES = /\b(?:rm|rmSync|rmdir|rmdirSync|rmtree|rm_rf|rm_r|remove_dir|remove|removeSync|emptyDir|emptyDirSync|rimraf|rimrafSync|sync)\s*\(\s*(?:(["'`])(.*?)\1|process\.cwd\(\)|os\.getcwd\(\)|Dir\.pwd)/g;
+const DOTNET_DELETES = /\bDirectory\]::Delete\(\s*(["'])(.*?)\1/gi;
+
+/** 不是选项的词；PowerShell 用逗号写几个目标，-Include、-Filter 限定了只删一部分。 */
+function operands(args: readonly string[]): string[] {
+  if (args.some((a) => /^-(?:Include|Filter)$/i.test(a))) return [];
+  return args.filter((a, i) => !/^(?:-|\/[a-z](?:$|[:/]))/i.test(a) && !/^-(?:Exclude|ErrorAction|ea|Stream)$/i.test(args[i - 1] ?? '')).flatMap((a) => a.split(',')).filter(Boolean);
+}
+
+/** 列目录的命令会把哪些目录下的东西全列出来；按名字、大小、时间筛过的不算。 */
+function listed(program: string, args: readonly string[]): string[] {
+  if (program === 'find') {
+    if (args.some((a, i) => FILTER.test(a) && !/^(?:!|-not)$/.test(args[i - 1] ?? '') && !everything(args[i + 1] ?? ''))) return [];
+    const end = args.findIndex((a) => /^[-(!]/.test(a));
+    const paths = args.slice(0, end < 0 ? undefined : end);
+    return paths.length > 0 ? paths : ['.'];
+  }
+  if (program === 'echo' || program === 'printf' || program === 'write-output') return args.filter((a) => !a.startsWith('-'));
+  if (!/^(?:ls|dir|gci|get-childitem)$/.test(program) || args.some((a) => /^-(?:Include|Filter)$/i.test(a))) return [];
+  const paths = operands(args);
+  return paths.length > 0 ? paths : ['.'];
+}
+const FILTER = /^-(?:i?name|i?path|i?wholename|i?regex|i?lname|size|[acm]time|[acm]min|newer\w*|empty|user|group|perm|links|inum)$/;
+
+/** 一层名字全是通配符：*、*.*、.[!.]*、[a-z]*、{*,.*}。 */
+const everything = (name: string): boolean => /^[*?.{},]*[*?][*?.{},]*$/.test(name.replace(/\[[^\]]*\]/g, '?'));
+
+function coversRoot(word: string, dir: string, own: string): boolean {
+  const parts = word.replace(/\\/g, '/').replace(/\/+$/, (m, at: number) => (at === 0 ? m : '')).split('/');
+  while (parts.length > 0 && everything(parts.at(-1)!)) parts.pop();
+  const base = parts.join('/');
+  if (/[*?$`%{}]/.test(base) || word === '') return false;
+  const target = word.startsWith('/') && base === '' ? '/' : isAbsolute(base) ? base : resolve(dir, base || '.');
+  return isInsideReal(target, own);
+}

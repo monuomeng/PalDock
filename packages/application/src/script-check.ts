@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
+import { CD_WORD, cdTarget, commandWords, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 import { dynamicNames, isComputed } from './dynamic-names.js';
+import { deletesRoot } from './root-delete.js';
 
 /**
  * npm / pnpm / yarn 跑的脚本现在写的是什么（2026-12-31 Willem 补充二：测试和构建入口看实际脚本和它的变化，不能只信命令名）。
@@ -18,6 +19,8 @@ export interface ScriptLook {
   unclear?: string;
   /** 正文里直接把文件内容打出来的段（cat .env 这类），给凭据判断用。 */
   prints: { text: string; dir: string }[];
+  /** 正文里有删整个项目的。 */
+  deletesRoot: boolean;
   /** 会跑到的正文，给代批的人看。 */
   bodies: readonly ScriptBody[];
   /** 正文的哈希：「本任务内同范围」绑定它。 */
@@ -63,9 +66,6 @@ function packageOf(dir: string, own: string): { path: string; scripts: Record<st
   }
   return null;
 }
-
-/** 换目录的命令，认不认得出去了哪里另说。 */
-export const CD_WORD = /^(?:cd|chdir|pushd|popd|sl|Set-Location)(?![\w-])/i;
 
 /** 项目里每一份 package.json（不进 node_modules 和点开头的目录）；太多的只看前面这些。 */
 const MAX_DIRS = 5_000;
@@ -184,6 +184,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   const verdicts: ScriptsVerdict[] = [];
   const prints: ScriptLook['prints'] = [];
   let unclear: string | undefined;
+  let wipes = false;
   const visited = new Set<string>();
   /** 写在括号、循环里的 cd 可能换到的目录。 */
   let reach: string[] = [];
@@ -200,6 +201,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     for (const { body } of read) for (const s of segments(body) ?? []) if (PRINTS.test(s.text) || INLINE.test(s.text)) prints.push({ text: s.text, dir: at });
     // 正文里又去跑别的脚本：换了包的、交给 turbo 这类去跑的，接着看
     for (const { body } of read) {
+      wipes ||= deletesRoot(body, own, [at]);
       inside(body, at);
       const dynamic = dynamicNames(body);
       if (dynamic) withNames(dynamic.expand, () => inside(dynamic.command, at));
@@ -351,6 +353,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     verdict: { remote: pick(remoteChangeOf), git: pick(gitAskOf), operation: verdicts.map((v) => v.operation).find((o) => o !== 'run_command_in_worktree') ?? 'run_command_in_worktree' },
     ...(unclear ? { unclear } : {}),
     prints,
+    deletesRoot: wipes,
     bodies,
     sha256: createHash('sha256').update(JSON.stringify(bodies)).digest('hex'),
   };

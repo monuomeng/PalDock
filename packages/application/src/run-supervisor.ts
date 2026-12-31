@@ -79,6 +79,7 @@ import {
   networkNote,
   plainPatterns,
   plainPowershell,
+  CD_WORD,
   userOnly,
   withoutBackticks,
   type UserOnly,
@@ -160,7 +161,8 @@ import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type Proce
 import { HOST_SOURCE } from './stop-service.js';
 import { credentialRead, envNames, holdsCredentials, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
-import { CD_WORD, configSha256, fileState, inPackageDirs, lookAtScripts, scriptFinder, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
+import { deletesRoot } from './root-delete.js';
+import { configSha256, fileState, inPackageDirs, lookAtScripts, scriptFinder, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
 import { isPersonalSpace } from './personal-space.js';
 import { nodeTitle } from './task-graph-scheduler.js';
@@ -2130,11 +2132,13 @@ export class RunSupervisor {
       // 搜索里排除掉的名字（--exclude=.env）不是要读的东西，后面的规则按去掉它们判；审批里给人看的仍是原文
       if (request.kind === 'command' && request.command) request = judgedAs(request, withoutExcludes(request.command));
       if (this.asksGit(live, request)) return;
+      if (request.kind === 'command' && deletesRoot(request.command ?? '', own, request.cwd ? [request.cwd] : [...new Set([live.shellDir ?? own, ...(live.shellLost ? [own] : [])])])) return this.asksRootDelete(live, request);
       // 按词看像碰了项目外（grep "/api/users" src、awk 的 /正则/），但每一段都认得、位置都核对过在自己目录里：不算
       if (operation === 'write_outside_worktree' && this.looks(live, request)?.sure) operation = 'run_command_in_worktree';
       // npm test、npm run build 这类：按 package.json 里现在写的正文判，不只看命令名
       const scripts = request.kind === 'command' ? lookAtScripts(request.command ?? '', own, request.cwd, request.shell, live.shellDir, live.shellLost) : null;
       if (scripts && this.asksScripts(live, request, scripts)) return;
+      if (scripts?.deletesRoot) return this.asksRootDelete(live, request);
       if (scripts && operation === 'run_command_in_worktree') operation = scripts.verdict.operation;
       // 写着项目里的路径，其实是指到项目外的链接，或者通配符会把文件名变成选项：按碰了项目外算（按词看的规则只看字面）
       if (operation === 'run_command_in_worktree' && request.kind === 'command' && [...new Set(request.cwd ? [request.cwd] : [live.shellDir ?? own, own])].some((dir) => strayOperand(request.command ?? '', dir, own, this.projectDirs(live)))) operation = 'write_outside_worktree';
@@ -2253,6 +2257,12 @@ export class RunSupervisor {
     this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), `ask:git:${git.kind}`);
     this.askApproval(live, request, undefined);
     return true;
+  }
+
+  /** 删的是整个项目：不管哪一轮都问你，不交协调助手。 */
+  private asksRootDelete(live: LiveRun, request: Judged): void {
+    this.deps.store.audit.append(`run:${live.run.id}`, 'approval.auto', request.summary.slice(0, 200), 'ask:delete_root');
+    this.askApproval(live, { ...request, userOnly: { kind: 'delete_root', note: '会删掉整个项目目录，或者目录下的全部文件。' } }, undefined);
   }
 
   /** 拒绝，并告诉执行器为什么、可以怎么换。 */

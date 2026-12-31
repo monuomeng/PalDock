@@ -375,7 +375,7 @@ const startProcess: Special = (words, i, walk) => {
   return { found: null };
 };
 
-/** find -exec / -execdir / -ok / -okdir 后面到 ; 或 + 为止是一条命令。 */
+/** find -exec / -execdir / -ok / -okdir 后面到 ; 或 + 为止是一条命令；find 自己也算一个。 */
 const findExec: Special = (words, i, walk) => {
   for (let j = i + 1; j < words.length; j++) {
     if (!/^-(?:exec|execdir|ok|okdir)$/.test(words[j]!)) continue;
@@ -383,7 +383,7 @@ const findExec: Special = (words, i, walk) => {
     const found = ofWords(words.slice(j + 1, end < 0 ? undefined : end), deeper(walk));
     if (found) return { found };
   }
-  return { found: null };
+  return undefined;
 };
 
 /** concurrently "a" "b"：每个参数是一条命令。 */

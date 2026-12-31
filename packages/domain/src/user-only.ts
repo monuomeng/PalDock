@@ -2,8 +2,8 @@ import type { CommandShell } from './filter-patterns.js';
 import { maskFilterPatterns } from './filter-patterns.js';
 import { startsAsOther } from './start-options.js';
 
-/** 不管哪一轮、哪种写法都只能由用户批的几类命令（2026-12-31）：连网络路径、读剪贴板、换成管理员身份、编码过又解不出来的。只看文字，不碰文件系统。 */
-export type UserOnly = { kind: 'network_path' | 'clipboard' | 'elevated' | 'encoded'; note: string };
+/** 不管哪一轮、哪种写法都只能由用户批的几类命令（2026-12-31）：连网络路径、读剪贴板、换成管理员身份、编码过又解不出来的、删整个项目的（这一条要看目录，在 application 里认）。只看文字，不碰文件系统。 */
+export type UserOnly = { kind: 'network_path' | 'clipboard' | 'elevated' | 'encoded' | 'delete_root'; note: string };
 
 /** \\主机\共享、//主机/共享，只写主机名的也算（\\?\C:\ 这种长路径前缀不算，\\?\UNC\ 算）：连过去会带上用户的登录信息。 */
 const NETWORK = /^(?:\\\\|\/\/)(?![?.][\\/](?!UNC[\\/]))[\w.$@?-]+(?:[\\/](?=[\w$?]|$)|$)/i;

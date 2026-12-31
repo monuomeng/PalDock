@@ -52,13 +52,17 @@ const NETWORK = new RegExp(
   ].join('|'),
   'i',
 );
-/** 大范围删除：递归删除、通配符删除、git clean。 */
+/** 大范围删除：递归删除、通配符删除、删一批找出来的、git clean。 */
 const WIDE_DELETE = new RegExp(
   [
     String.raw`\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b`,
     String.raw`\b(?:Remove-Item|ri|del|erase|rm|rmdir|rd)\b[^;|&\n]*(?:\s-Recurse\b|\s/[sS]\b|\*)`,
     // del 一个目录：删掉里面所有的文件
     String.raw`(?:^|[;&|("'{])\s*(?:del|erase)\s(?:[^;|&\n]*[\s"'])?(?:\.{1,2}|[^\s;|&"']*[\\/])(?=["']?(?:[\s;|&)}]|$))`,
+    String.raw`\bfind\s[^;|&\n]*\s-(?:delete|(?:exec|execdir|ok|okdir)\s+(?:\S*\/)?(?:rm|unlink|shred))\b`,
+    String.raw`\bxargs\s(?:[^;|&\n]*\s)?(?:\S*\/)?(?:rm|unlink|shred|rimraf)\b`,
+    // 引号去掉以后分不清是不是管道（grep "a|rm"）：两边都没有空格的不算
+    String.raw`(?:\s\|\s*|\|\s+)(?:(?:%|ForEach-Object|foreach)\s*\{\s*)?(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b(?!\s*[|"'])`,
     String.raw`\bgit\b[^;|&\n]*?\sclean\b`,
     String.raw`\brimraf\b`,
   ].join('|'),

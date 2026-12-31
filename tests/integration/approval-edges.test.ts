@@ -242,6 +242,17 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of [`npm run test:${X}`, `npm --prefix packages/pa run ${X}`, `pnpm --filter pa run ${X}`, 'for s in test test:a; do npm run $s; done', `npm test -- ${X}`, `npm run test -- ${X}`, 'npm run', `X=test; npm run ${X}`, `cd packages/pa && npm run ${X}`]) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：删整个项目的问用户，删项目里别的目录照旧', async (who) => {
+    const run = await workspace(who);
+    put('src/a.ts', 'x');
+    put('package.json', JSON.stringify({ scripts: { wipe: 'rm -rf ./*', clean: 'rm -rf dist' } }));
+    for (const c of ['rm -rf .', 'rm -rf ./*', 'rm -rf "$PWD"', 'bash -c "rm -rf *"', 'find . -delete', 'ls | xargs rm -rf', 'npm run wipe', `node -e "fs.rmSync('.', { recursive: true })"`]) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    for (const c of ['rd /s /q .', 'Remove-Item -Recurse -Force *', 'gci | Remove-Item -Recurse -Force']) expect.soft(await h.handling(run, { ...command(c, h.repo), shell: 'powershell' }), c).toMatch(/^问你/);
+    if (who === '审阅' || who === '协调助手') return;
+    for (const c of ['rm -rf dist', 'rm -rf src/*', 'npm run clean', 'find . -name "*.log" -delete', 'ls dist | xargs rm']) expect.soft(await ask(run, c), c).toBe('交协调助手:delete_in_project');
+    expect.soft(await ask(run, 'cd src && rm -rf .')).toBe('交协调助手:delete_in_project');
+  });
+
   it.each<Who>(['审阅', '协调助手'])('%s：turbo、nx、lerna 的任务在哪个包里都没有脚本、名字也看不出是检查的，照旧问用户', async (who) => {
     const run = await workspace(who);
     put('packages/pb/package.json', JSON.stringify({ name: 'pb', scripts: { report: 'node scripts/a.mjs' } }));

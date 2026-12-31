@@ -24,6 +24,12 @@ describe('命令分类（纯函数，只看命令文本和工作目录）', () =
     for (const c of ['del a.txt', 'del /q src/a.ts', 'echo del ./', 'npm run del ./']) expect.soft(of(c), c).toBe('run_command_in_worktree');
   });
 
+  it('删一批找出来的，按大范围删除', () => {
+    const of = (command: string) => classifyCommand(command, { worktree: '/repo', cwd: '/repo', isInside: () => true });
+    for (const c of ['find . -delete', 'find src -name "*.log" -delete', 'find . -name a -exec rm -f {} +', 'ls dist | xargs rm', 'find . -type f -print0 | xargs -0 rm -f', 'gci src | Remove-Item', 'gci *.log | % { ri $_ }']) expect.soft(of(c), c).toBe('delete_in_worktree');
+    for (const c of ['find . -name "*.log"', 'find . -exec cat {} +', 'ls | xargs wc -l', 'gci src | Select-Object Name', 'grep "a|rm" x.txt', "grep -E 'del|rm|cp' x.txt"]) expect.soft(of(c), c).toBe('run_command_in_worktree');
+  });
+
   it.each<[string, OperationKind]>([
     // 普通命令：worktree 内运行
     ['node --test', 'run_command_in_worktree'],
