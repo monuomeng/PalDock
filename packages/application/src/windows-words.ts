@@ -14,9 +14,12 @@ const MSYS_DRIVE = /^\/([A-Za-z])((?:\/[\p{L}\p{N}_.~@+ -]+)+\/?)$/u;
  */
 export const plainNames = (path: string): string => path.replace(/(?<=[\p{L}\p{N}_)\]}~^+%*?#-])(?<!^-\w)(?:[. ]+(?=$|[\\/])|\.+(?=\s))/gu, '');
 
+/** 开头像程序名、不像路径的：引号里多半是一整条命令（execSync('rm -rf ..')），后面单独的 . 和 .. 是目录，不是名字末尾的点。 */
+const COMMAND = /^(?![.~$/\\]|[A-Za-z]:)\S+ |^\S+ +-/;
+
 /** 命令里的一个词。引号里可能是整条命令（cmd /c "findstr /d:x y"）：斜杠前面的空格是词和词之间的，去掉以后真有这个文件才当成目录名末尾的。 */
 function tidy(text: string, found: (path: string) => boolean): string {
-  const kept = text.split(/( +(?=[\\/]))/).map((part, i, all) => (i % 2 ? part : i === all.length - 1 ? plainNames(part) : plainNames(`${part}/`).slice(0, -1))).join('');
+  const kept = text.split(COMMAND.test(text) ? /( +(?=[\\/]|\.{1,2} *(?:$|[\\/])))/ : /( +(?=[\\/]))/).map((part, i, all) => (i % 2 ? part : i === all.length - 1 ? plainNames(part) : plainNames(`${part}/`).slice(0, -1))).join('');
   const joined = plainNames(text);
   return joined !== kept && found(joined) ? joined : kept;
 }

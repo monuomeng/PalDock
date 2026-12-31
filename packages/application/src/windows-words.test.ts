@@ -38,7 +38,7 @@ describe('Windows 上同一个文件的几种写法', () => {
     expect(powershell(command)).toBe(command);
   });
 
-  it.each(['cmd /c "findstr /d:keys x id_rsa"', 'cmd /c "type a.txt & rd /s /q src"', 'bash -c "cat README.md /etc/hosts"', "bash -c 'rm -rf src /x'", 'node -e "f(1) / 2"'])('整条命令写在引号里：词和词之间的空格不动：%s', (command) => {
+  it.each(['cmd /c "findstr /d:keys x id_rsa"', 'cmd /c "type a.txt & rd /s /q src"', 'bash -c "cat README.md /etc/hosts"', "bash -c 'rm -rf src /x'", 'node -e "f(1) / 2"', "node <<'EOF'\nx('rm -rf ..')\nEOF", "x('cat ./.env ../a')", "x('git add .')", "x('/bin/rm -rf ../*')", 'node -e "x(\'rm -rf ../a\')"'])('整条命令写在引号里：词和词之间的空格不动：%s', (command) => {
     expect(posix(command)).toBe(command);
     expect(powershell(command)).toBe(command);
   });
