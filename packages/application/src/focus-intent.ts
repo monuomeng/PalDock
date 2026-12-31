@@ -6,7 +6,7 @@ import { HOST_SOURCE } from './stop-service.js';
 /**
  * 说一句话改免打扰（P5 第四片包 3，零模型；句式和回执在 @paldock/domain 的 focus-capture.ts）。
  * 只认你本人在桌面或单聊、整条消息就是那几种说法的；外部 MCP 客户端的话、任务群和项目群里的话都不认。
- * 只调 DeliveryService.set / end：不碰审批、权限、授权。协调助手 set_focus 设好以后的回执也由这里写。
+ * 只调 DeliveryService.set / endIn：不碰审批、权限、授权。协调助手 set_focus 设好以后的回执也由这里写。
  */
 export interface FocusIntentDeps {
   store: StorePort;
@@ -44,13 +44,15 @@ export class FocusIntent {
       return { handled: true, note: '宿主没改免打扰：时间认不准，请用户换个说法' };
     }
     if (capture.kind === 'end') {
-      const prior = delivery.view();
+      if (!delivery.view().active) {
+        this.reply(sessionId, withLate(focusEndReceipt(false, null, []), said, now));
+        return { handled: true, note: '现在没有免打扰' };
+      }
       // 亲口说的结束：此刻在管的通知规则「这次先关掉」，回执点名
-      const skipped = prior.active ? delivery.rulesInForce() : [];
-      const view = prior.active ? delivery.end() : prior;
-      if (prior.active) this.store.audit.append('host', 'focus.end', sessionId, 'ok');
-      this.reply(sessionId, withLate(focusEndReceipt(prior.active, view.lastSummary, view.active ? view.rules : [], skipped), said, now));
-      return { handled: true, note: prior.active ? '宿主结束了免打扰' : '现在没有免打扰' };
+      const ended = delivery.endIn(this.store.coordinator.getMainSession(sessionId)!.workspaceId);
+      this.store.audit.append('host', 'focus.end', sessionId, 'ok');
+      this.reply(sessionId, withLate(focusEndReceipt(true, ended.summary, ended.active ? ended.rules : [], ended.skipped), said, now));
+      return { handled: true, note: '宿主结束了免打扰' };
     }
     const named = capture.exceptName === null ? undefined : this.project(capture.exceptName);
     if (named === null) return NOT_HANDLED;

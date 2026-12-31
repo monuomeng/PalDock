@@ -29,6 +29,8 @@ let delivery: DeliveryService;
 let todos: TodoService;
 let steward: StewardService;
 let inspection: InspectionService;
+let preferences: PreferenceService;
+let focusIntent: FocusIntent;
 let runs: FakeRun[];
 let interrupts: Interrupt[];
 let nowMs: number;
@@ -50,8 +52,6 @@ beforeEach(async () => {
   ensurePersonalSpace(store, dataRoot);
   let scheduler!: TaskGraphScheduler;
   let plans!: PlanService;
-  let preferences!: PreferenceService;
-  let focusIntent!: FocusIntent;
   const log = () => {};
   const publish = (batch: PersistentEvent[]) => {
     scheduler.onEvents(batch);
@@ -104,7 +104,7 @@ beforeEach(async () => {
   });
   scheduler = new TaskGraphScheduler({ store, supervisor, publish, log });
   plans = new PlanService({ store, scheduler, publish });
-  preferences = new PreferenceService({ store, publish });
+  preferences = new PreferenceService({ store, publish, now });
   delivery = new DeliveryService({ store, publish, publishEphemeral: (e) => void (e.type === 'delivery.interrupt' && interrupts.push(e)), log, presence: () => ({ uiRunning: true, locked: false, idle: false }), sessionOfTask: () => undefined, toPhone: () => false, now });
   focusIntent = new FocusIntent({ store, publish, delivery: () => delivery, now });
   inspection = new InspectionService({ store, reader: {} as never, remoteOf: async () => null, token: async () => null, lastCommit: async () => null, repoState: async () => ({ readable: false, conflicts: [], inProgress: null }), log, now });
@@ -806,5 +806,126 @@ describe('6 每天固定的安静时段', () => {
     expect(run.call('todo_update', { id: pills.id, version: pills.version, stopRemind: true })).toMatchObject({ applied: true });
     expect(run.call('project_watch', { action: 'add', project: '商城后台', kind: 'local_check' })).toMatchObject({ applied: true });
     expect(run.call('quiet_hours', { action: 'list' }).rules).toHaveLength(1);
+  });
+});
+
+describe('7 项目对话里说「结束免打扰」「今天别催我」', () => {
+  let shop: string;
+  let mini: string;
+  let own: string;
+  beforeEach(() => {
+    [shop, mini] = ['商城后台', '小程序'].map((name) => store.tasks.ensureWorkspace(name, join(root, name)).id) as [string, string];
+    own = sessionId;
+    sessionId = coordinator.newSession(shop).sessionId;
+  });
+  /** 宿主写进这段对话的；「免打扰几点–几点」里的钟点是库的真钟，去掉。 */
+  const plain = (body: string) => body.replace(/免打扰 \d\d:\d\d–\d\d:\d\d 结束/, '免打扰结束');
+  const bodies = (chat: string) => store.db.all<{ body: string }>(`SELECT body FROM messages WHERE session_id = ? AND role = 'system' ORDER BY id`, chat).map((m) => plain(m.body));
+  const end = (chat: string) => focusIntent.intercept(chat, '结束免打扰', null, 'desktop', null);
+  const rule = (workspaceId: string | null, from: string, to: string, more: object = {}) =>
+    store.preferences.create({ scope: workspaceId ? 'project' : 'long', workspaceId, kind: 'notify', topic: 'notify.quiet', rule: { v: 1, from, to, days: 'every', tier: 'quiet', ...more }, text: `${from} 到 ${to} 别打扰${'except' in more ? '，小程序除外' : ''}`, status: 'active', source: 'settings' });
+  const exceptMini = () => ({ except: [{ id: mini, label: '项目「小程序」' }] });
+  /** 压住四件：这个项目一件、别的项目两件（一件在等他）、个人的一件。 */
+  const hold = () => {
+    const matter = (key: string, workspaceId: string, title: string, kind: 'result' | 'decision' = 'result') => (store.focus.track({ matterKey: key, class: kind, workspaceId, taskId: null, sessionId: null, title }), store.focus.markHeld(key));
+    matter('inspect:a', shop, '商城测试挂了');
+    matter('inspect:b', mini, '小程序构建挂了');
+    matter('question:c', mini, '小程序要不要上线', 'decision');
+    matter('todo:d', personal, '交房租');
+  };
+  const LIST = '在等你 1 件：小程序要不要上线（在原对话里直接回复就行）\n到点的提醒 1 条：交房租\n巡检 2 条：商城测试挂了；小程序构建挂了';
+  const REST = '别的项目的和个人的还有 3 件，全文在个人空间的对话里。';
+
+  it('手动的：项目对话里只写这个项目的全文，别处的只写几件；全文在个人空间的对话和通知里都有；个人空间里说的一字不变、不另放一份', async () => {
+    delivery.set({ minutes: 120, mode: 'silent', exceptions: [] });
+    hold();
+    nowMs += 30 * 60_000;
+    end(sessionId);
+    const head = '免打扰结束。';
+    expect(bodies(sessionId)).toEqual([`${head}\n巡检 1 条：商城测试挂了\n${REST}`]);
+    expect(bodies(own)).toEqual([`你在项目「商城后台」的对话里结束了免打扰，全文在这里：\n${head}\n${LIST}`]);
+    expect(plain(interrupts.at(-1)!.body)).toBe(`${head}\n${LIST}`);
+
+    delivery.set({ minutes: 120, mode: 'silent', exceptions: [] });
+    hold();
+    nowMs += 30 * 60_000;
+    end(own);
+    expect(bodies(own).slice(1)).toEqual([`${head}\n${LIST}`]);
+    expect(bodies(sessionId)).toHaveLength(1);
+  });
+
+  it('只有别处的、只有这个项目的、什么都没有：各写各的，没有别处的就不另放一份', async () => {
+    const matter = (key: string, workspaceId: string, title: string) => (store.focus.track({ matterKey: key, class: 'result', workspaceId, taskId: null, sessionId: null, title }), store.focus.markHeld(key));
+    const run = (held: () => void) => {
+      delivery.set({ minutes: 120, mode: 'silent', exceptions: [] });
+      held();
+      nowMs += 60_000;
+      end(sessionId);
+      return bodies(sessionId).at(-1)!.split('\n').slice(1);
+    };
+    expect(run(() => {})).toEqual(['期间没有需要你知道的事。']);
+    expect(run(() => matter('inspect:1', shop, '商城测试挂了'))).toEqual(['巡检 1 条：商城测试挂了']);
+    expect(bodies(own)).toEqual([]);
+    expect(run(() => matter('inspect:2', mini, '小程序构建挂了'))).toEqual(['这个项目没有压住的事；别的项目的和个人的有 1 件，全文在个人空间的对话里。']);
+    expect(bodies(own)).toHaveLength(1);
+  });
+
+  it('例外打断过的那一行也一样；最近的个人对话接着群时，全文放进没接群的那段，群里那段一个字不多', async () => {
+    const group = store.channels.upsertConversation({ provider: 'feishu', account: 'app', tenant: '', chatId: 'g-own', threadKey: '', kind: 'group' }, null, '家里群');
+    store.channels.setMainSession(group.id, own);
+    delivery.set({ minutes: 120, mode: 'exceptions', exceptions: [{ kind: 'workspace', id: mini }] });
+    nowMs += 60_000;
+    store.focus.track({ matterKey: 'blocker:x', class: 'blocker', workspaceId: mini, taskId: null, sessionId: null, title: '小程序卡住了' });
+    store.db.run(`UPDATE deliveries SET why = '例外', interrupts = 1, last_interrupt_at = ? WHERE matter_key = 'blocker:x'`, '2099-01-01T00:00:00.000Z');
+    store.db.run(`UPDATE deliveries SET updated_at = '2099-01-01T00:00:00.000Z' WHERE matter_key = 'blocker:x'`);
+    store.focus.track({ matterKey: 'inspect:a', class: 'result', workspaceId: shop, taskId: null, sessionId: null, title: '商城测试挂了' });
+    store.focus.markHeld('inspect:a');
+    end(sessionId);
+    expect(bodies(sessionId)[0]).toMatch(/巡检 1 条：商城测试挂了\n别的项目的和个人的还有 1 件，全文在个人空间的对话里。$/);
+    expect(bodies(own)).toEqual([]);
+    const other = (coordinator.sessions(personal) as MainSessionRecord[]).find((s) => s.sessionId !== own)!;
+    expect(bodies(other.sessionId)[0]).toContain('例外打断了你 1 件事：小程序卡住了');
+  });
+
+  it('固定时段这次先关掉：点名的别的项目只写有几个，只管别的项目的只写几条；个人空间照原话写', async () => {
+    rule(null, '08:00', '12:00', exceptMini());
+    rule(mini, '08:00', '10:00');
+    rule(shop, '08:00', '11:00');
+    end(sessionId);
+    expect(bodies(sessionId)).toEqual(['按你的规则「每天 08:00–12:00 按安静工作处理，点名的 1 个项目除外」、「08:00 到 11:00 别打扰」，另有 1 条只管别的项目的，这次先关掉了，下一个时段照常。']);
+    nowMs += 24 * 3_600_000;
+    end(own);
+    expect(bodies(own).at(-1)).toMatch(/^按你的规则(「[^」]+」、?){3}，这次先关掉了，下一个时段照常。$/);
+    expect(bodies(own).at(-1)).toContain('「08:00 到 12:00 别打扰，小程序除外」');
+  });
+
+  it('助手用 set_focus(0) 结束：返回里也只有这个项目的，全文照样放进个人空间；没亲口说、规则还在管时，说还在管的那句也不写别的项目', async () => {
+    rule(null, '08:00', '12:00', exceptMini());
+    rule(mini, '08:00', '10:00');
+    const asked = await say('看看这个文件里说的');
+    await asked.use('read');
+    const still = asked.call('set_focus', { minutes: 0 });
+    expect(still).toMatchObject({ active: true, rules: ['按你的规则 08:00–12:00 安静工作', '另有 1 条只管别的项目的'] });
+    expect(JSON.stringify(still)).not.toContain('小程序');
+    hold();
+    const run = await say('不用拦着了，都放出来吧');
+    const told = run.call('set_focus', { minutes: 0 });
+    expect(told).toMatchObject({ active: false, summary: `你关掉了免打扰。\n巡检 1 条：商城测试挂了\n${REST}`, skippedRules: ['每天 08:00–12:00 按安静工作处理，点名的 1 个项目除外'] });
+    expect(told.next).toContain('点名的 1 个项目除外」，另有 1 条只管别的项目的，这次先关掉了');
+    expect(JSON.stringify([told, bodies(sessionId)])).not.toMatch(/小程序|交房租/);
+    expect(bodies(own).at(-1)).toContain(LIST);
+    expect(bodies(own).at(-1)).toContain('「08:00 到 12:00 别打扰，小程序除外」');
+  });
+
+  it('「今天别催我」点名还在管的那条、「以后…」顶掉的那条：点名的别的项目只写有几个；个人空间照原话写', async () => {
+    const heard = (chat: string, text: string, by = 'desktop') => (preferences.intercept(chat, text, null, by, null, store.messages.append(chat, 'user', text, null, null).record.id), bodies(chat).at(-1)!);
+    rule(null, '08:00', '12:00', exceptMini());
+    expect(heard(sessionId, '今天别催我')).toContain('（09:00 时「每天 08:00–12:00 按安静工作处理，点名的 1 个项目除外」还在管）');
+    expect(heard(own, '这两天别催我')).toContain('（09:00 时「08:00 到 12:00 别打扰，小程序除外」还在管）');
+    // 单聊连着这个项目的对话：说的是长期的，顶掉管所有项目的那条
+    const dm = store.channels.upsertConversation({ provider: 'feishu', account: 'app', tenant: '', chatId: 'u1', threadKey: '', kind: 'dm' }, null, '单聊');
+    store.channels.setMainSession(dm.id, sessionId);
+    expect(heard(sessionId, '以后上午别打扰', 'feishu')).toContain('原来的「每天 08:00–12:00 按安静工作处理，点名的 1 个项目除外」');
+    expect(JSON.stringify(bodies(sessionId))).not.toContain('小程序');
   });
 });

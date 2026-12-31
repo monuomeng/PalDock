@@ -749,18 +749,19 @@ export class McpGateway {
       if (!this.userOrTaskRound(caller)) return { active: true, summary: null, ask: '要现在结束免打扰吗？', next: '免打扰没有结束：这一轮不是用户本人说的。把 ask 原样问他，他答了再办' };
       const manual = prior.rules.length === 0;
       const skipRules = round?.ownWords !== undefined && round.onlyPaldockTools;
-      const skipped = skipRules ? delivery.rulesInForce() : [];
-      const view = delivery.end(skipRules);
-      const summary = view.active && !manual ? null : view.lastSummary;
+      // 写进这段对话的说法：项目里只有这个项目的，全文在个人空间
+      const ended = delivery.endIn(this.workspaceOfRun(caller) ?? null, skipRules);
+      const { skipped } = ended;
+      const summary = ended.active && !manual ? null : ended.summary;
       if (summary) this.focusSummaryRead.add(caller.runId);
-      if (view.active) {
+      if (ended.active) {
         const head = manual ? '手动的免打扰结束了，但' : '没有手动的免打扰；';
-        return { active: true, rules: view.rules, summary, next: `${head}${view.rules.join('；')}还在管。要这次先关掉，请用户在左栏点「这次先关掉」，或者亲口说一句` };
+        return { active: true, rules: ended.rules, summary, next: `${head}${ended.rules.join('；')}还在管。要这次先关掉，请用户在左栏点「这次先关掉」，或者亲口说一句` };
       }
       const told = summary ? '把摘要告诉用户' : '期间没有压住的事';
       // 这一下把规则时段这次先关掉了：返回里写明，叫它转述（监督审 047d0d2 S1）
-      if (!skipped.length) return { active: false, summary, next: `免打扰已结束；${told}` };
-      return { active: false, summary, skippedRules: skipped, next: `免打扰已结束；${told}。再告诉用户：${rulesSkippedText(skipped)}` };
+      if (!skipped.texts.length && !skipped.far) return { active: false, summary, next: `免打扰已结束；${told}` };
+      return { active: false, summary, skippedRules: skipped.texts, next: `免打扰已结束；${told}。再告诉用户：${rulesSkippedText(skipped)}` };
     }
     // 设免打扰：只认用户亲口说、到这次调用为止只用过 PalDock 工具的那一轮（事件唤醒的、读过外部内容的、群里的都不行）；状态不变
     if (!round || round.ownWords === undefined || !round.onlyPaldockTools) {

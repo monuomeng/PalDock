@@ -131,16 +131,23 @@ export function focusSetReceipt(state: { mode: FocusMode; until: string; excepti
 }
 
 /** 规则时段这次先关掉了的那一句（宿主认的结束和协调助手 set_focus(0) 都用）。 */
-export const rulesSkippedText = (skipped: readonly string[]): string => `按你的规则${skipped.map((t) => `「${t}」`).join('、')}，这次先关掉了，下一个时段照常。`;
+export const rulesSkippedText = ({ texts, far }: SkippedRules): string =>
+  `${texts.length ? `按你的规则${texts.map((t) => `「${t}」`).join('、')}，${far ? `另有 ${far} 条只管别的项目的，` : ''}` : `有 ${far} 条只管别的项目的规则，`}这次先关掉了，下一个时段照常。`;
+
+/** 这次先关掉的规则：texts 是写得出来的说法；far 是写进项目对话时，只管别的项目、只写有几条的。 */
+export interface SkippedRules {
+  texts: readonly string[];
+  far: number;
+}
 
 /**
  * 结束以后的回执：有摘要的照摘要，没有的说一句；这一下把通知规则的时段「这次先关掉」了的，点名那几条，说只是这一次
- * （监督审 29ac31e M2）。skipped：那几条规则存下的说法。
+ * （监督审 29ac31e M2）。skipped：那几条规则。
  */
-export function focusEndReceipt(wasActive: boolean, summary: string | null, stillActive: readonly string[], skipped: readonly string[] = []): string {
+export function focusEndReceipt(wasActive: boolean, summary: string | null, stillActive: readonly string[], skipped: SkippedRules = { texts: [], far: 0 }): string {
   if (!wasActive) return '现在没有免打扰，不用结束。';
   if (stillActive.length) return `手动的免打扰结束了，${stillActive.join('；')}还在管。`;
-  const rules = skipped.length ? rulesSkippedText(skipped) : '';
+  const rules = skipped.texts.length + skipped.far ? rulesSkippedText(skipped) : '';
   if (summary) return rules ? `${summary}\n${rules}` : summary;
   return rules || '好，免打扰结束了，期间没有压住的事。';
 }

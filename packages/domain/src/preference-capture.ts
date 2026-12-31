@@ -293,6 +293,10 @@ export function quietRuleTextIn(rule: QuietRule, projectId: string): string | nu
   return `${quietRuleText(plain)}，点名的 ${except.length} 个项目除外`;
 }
 
+/** 写进某段对话的回执里点名用的规则：项目对话（here 是项目）里，点名了别的项目的那几条换成不写名字的说法；个人空间（null）照原话。 */
+export const rulesToldIn = <P extends Pick<PreferenceRecord, 'topic' | 'rule' | 'text'>>(rules: readonly P[], here: string | null): readonly P[] =>
+  here === null ? rules : rules.map((p) => ({ ...p, text: (p.topic === 'notify.quiet' && quietRuleTextIn(p.rule as QuietRule, here)) || p.text }));
+
 const exceptOf = (rule: QuietRule) => (rule.except ?? []).map((e) => ({ kind: 'workspace' as const, label: e.label }));
 
 /** 安静工作那一档谁卡住了（或盯着的事要叫你）照样叫你：没点名的所有项目，点名的只有那几个（P5 第四片包 3；盯着的事见监督审一日验收排练）。 */

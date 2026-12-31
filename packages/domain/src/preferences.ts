@@ -320,14 +320,20 @@ export const skipEntries = (rules: readonly PreferenceRecord[], now: Date): { id
 
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
-/** 桌面显示的来由：一条时「按你的规则 09:00–12:00 安静工作」；几条时第一行长期那条（没有就最早结束的），下面「另有 项目 A 09:00–10:00 安静工作」一条一行。 */
-export function quietRulesText(hits: readonly RuleFocus[], projectName: (workspaceId: string) => string): string[] {
+/** 桌面显示的来由：一条时「按你的规则 09:00–12:00 安静工作」；几条时第一行长期那条（没有就最早结束的），下面「另有 项目 A 09:00–10:00 安静工作」一条一行。here：写进这个项目的对话，只管别的项目的只写几条。 */
+export function quietRulesText(all: readonly RuleFocus[], projectName: (workspaceId: string) => string, here: string | null = null): string[] {
+  const hits = here === null ? all : all.filter((h) => managesIn(h.pref, here));
+  const far = all.length - hits.length;
   const describe = (h: RuleFocus) => `${hhmm(h.window.start)}–${hhmm(h.window.end)} ${(h.pref.rule as QuietRule).tier === 'silent' ? '完全静音' : '安静工作'}`;
-  return hits.map((h, i) => {
+  const lines = hits.map((h, i) => {
     const where = h.pref.scope === 'project' && h.pref.workspaceId ? `${projectName(h.pref.workspaceId)} ` : '';
     return i === 0 ? `按你的规则 ${where}${describe(h)}` : `另有 ${where}${describe(h)}`;
   });
+  return far ? [...lines, lines.length ? `另有 ${far} 条只管别的项目的` : `有 ${far} 条只管别的项目的规则`] : lines;
 }
+
+/** 这条规则管不管这个项目的事（长期的都管，项目的只管它自己）。 */
+export const managesIn = (p: Pick<PreferenceRecord, 'scope' | 'workspaceId'>, projectId: string): boolean => p.scope !== 'project' || p.workspaceId === projectId;
 
 /**
  * 「先别催」到期后压住的提醒实际什么时候告诉你（回执用，监督审 3d2bb9b M1）：从 holdSummaryAt 起，那一刻有管得到它的通知时段

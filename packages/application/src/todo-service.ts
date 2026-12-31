@@ -1,4 +1,4 @@
-import type { Card, PersistentEvent, QuietRule, StorePort, TodoAction, TodoAddArgs, TodoBoard, TodoBoardItem, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, TodoUpdateArgs, WorkspaceRecord } from '@paldock/contracts';
+import type { Card, PersistentEvent, StorePort, TodoAction, TodoAddArgs, TodoBoard, TodoBoardItem, TodoFireRecord, TodoOfProject, TodoOfTask, TodoPatch, TodoRecord, TodoSource, TodoTriggerRecord, TodoUpdateArgs, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError, OPEN_TODO_STATUSES } from '@paldock/contracts';
 import {
   advancePassed,
@@ -19,6 +19,7 @@ import {
   recurrenceProblem,
   recurrenceText,
   rezoned,
+  rulesToldIn,
   saysPastTime,
   whenText,
   withLate,
@@ -26,7 +27,6 @@ import {
   momentText,
   movedReminder,
   reminderHeldAt,
-  quietRuleTextIn,
   type Capture,
   type Ordered,
   type Recurrence,
@@ -332,8 +332,7 @@ export class TodoService {
     const at = new Date(Math.max(Date.parse(trigger.nextFireAt!), now.getTime()));
     const workspaceId = inChat === null ? undefined : this.store.coordinator.getMainSession(inChat)?.workspaceId;
     const project = workspaceId !== undefined && workspaceId !== personalSpaceOf(this.store)?.id ? workspaceId : null;
-    const active = this.store.preferences.active();
-    const rules = project ? active.map((p) => ({ ...p, text: (p.topic === 'notify.quiet' && quietRuleTextIn(p.rule as QuietRule, project)) || p.text })) : active;
+    const rules = rulesToldIn(this.store.preferences.active(), project);
     const hold = reminderHeldAt(at, this.store.focus.current(), rules, todo.workspaceId);
     return hold && { trigger, at, hold };
   }

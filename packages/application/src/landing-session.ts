@@ -1,4 +1,5 @@
 import type { MainSessionRecord, PersistentEvent, StorePort } from '@paldock/contracts';
+import { personalSpaceOf } from './personal-space.js';
 
 /**
  * 项目的「落点会话」（2026-11-30 Willem 定：默认会话也能删）：要往项目里放一条通知、一张卡片，
@@ -28,6 +29,12 @@ export function originSession(store: StorePort, taskId: string): MainSessionReco
 
 export function landingSession(store: StorePort, workspaceId: string, publish: (events: PersistentEvent[]) => void): MainSessionRecord {
   return recentSessions(store, workspaceId)[0] ?? createSession(store, workspaceId, publish);
+}
+
+/** 个人空间里只有他自己看得到的那段对话：最近活跃、没接着群的；没有就新建一个。没有个人空间（只有测试里会）返回 undefined。 */
+export function privateSession(store: StorePort, publish: (events: PersistentEvent[]) => void): MainSessionRecord | undefined {
+  const personal = personalSpaceOf(store);
+  return personal && (recentSessions(store, personal.id).find((s) => store.channels.conversationOfMainSession(s.sessionId)?.kind !== 'group') ?? createSession(store, personal.id, publish));
 }
 
 /** 新建会话：项目里还没有会话时叫「默认会话」，否则「会话 N」（发出第一句话后自动改名）。 */

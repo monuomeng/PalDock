@@ -1,6 +1,6 @@
 import type { FocusView, MessageRecord, NewPreference, PersonalDataExport, PersistentEvent, PreferenceChannel, PreferencePage, PreferencePageAction, PreferencePageItem, PreferenceRecord, PreferenceScope, PreferenceToolArgs, QuietRule, QuietToolArgs, HoldRule, StorePort, WorkspaceRecord } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { dayText, localDate, passedText, withLate, asksToForget, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, quietRuleTextIn, whenText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
+import { dayText, localDate, passedText, withLate, asksToForget, NOT_VERBATIM_CANDIDATE, NOT_VERBATIM_REFUSED, notAskedToForget, notVerbatimEdit, oneForgetPerRound, ownClauses, recordedDay, APPROVAL_NOTE, APPROVAL_WORDS, memoryOfCapture, newestFirst, runMachine, quoteAddsNothing, CANDIDATE_REFUSED, capturePreference, looksSecret, NOTIFY_WORDS, SECRET_RECEIPT, SECRET_WORDS, effectivePreferences, layerPlan, oneLine, PREFERENCE_LAYER_MAX, PREFERENCE_QUOTE_MAX, PREFERENCE_TEXT_MAX, preferenceReceipt, ruleFor, rulesReplacedBy, SCOPE_LABEL, quietRuleText, quietRuleTextIn, rulesToldIn, whenText, ruleDetail, validityText, type PreferenceCapture, type PreferenceContext, type PreferencePlace } from '@paldock/domain';
 import type { MemoryService } from './memory-service.js';
 import { clearPersonalData, exportPersonalData } from './personal-data.js';
 import { personalSpaceOf } from './personal-space.js';
@@ -156,8 +156,10 @@ export class PreferenceService {
     const replaced = rulesReplacedBy({ scope: input.scope, workspaceId: input.workspaceId ?? null, topic: input.topic ?? null, rule: input.rule ?? null }, this.store.preferences.active(), this.now());
     const record = replaced.length > 0 ? this.supersedeWith(replaced, input) : this.create(input);
     this.store.audit.append('host', replaced.length > 0 ? 'pref.update' : 'pref.add', record.id, 'ok');
-    const named = replaced.length > 0 ? `原来的${replaced.map((p) => `「${p.text}」`).join('、')}不再算了，以这条为准。` : '';
-    const receipt = say(preferenceReceipt(capture, this.now(), this.store.preferences.active(), here.id) + named);
+    // 写进项目对话的，规则里点名的别的项目不写叫什么
+    const toldIn = here.kind === 'personal' ? null : here.id;
+    const named = replaced.length > 0 ? `原来的${rulesToldIn(replaced, toldIn).map((p) => `「${p.text}」`).join('、')}不再算了，以这条为准。` : '';
+    const receipt = say(preferenceReceipt(capture, this.now(), rulesToldIn(this.store.preferences.active(), toldIn), here.id) + named);
     if (record.kind === 'personal') this.lastPersonalReceipt.set(sessionId, { messageId: receipt, prefId: record.id });
     return { handled: true, note: '宿主记下了偏好' };
   }

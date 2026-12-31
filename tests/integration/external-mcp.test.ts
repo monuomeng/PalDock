@@ -295,7 +295,16 @@ describe('对外 MCP 接口（试验）', () => {
       const { preferences } = (service as unknown as { store: { preferences: { create(input: object): unknown } } }).store;
       preferences.create({ scope: 'long', workspaceId: null, kind: 'notify', topic: 'notify.quiet', rule: { v: 1, from: clock(-1), to: clock(12), days: 'every', tier: 'quiet', except: [{ id: far.id, label: '项目「two」' }] }, text: '以后都别打扰，two 除外', status: 'active', source: 'own_words' });
       await call('chat.send', { sessionId: session!.sessionId, text: '10 分钟后提醒我看日志', idempotencyKey: 'remind-me-1' });
+      // 压着三件（这个项目的、别的项目的、个人的），他在这段对话里结束免打扰：别处的只看得到件数，全文在个人空间
+      const { focus } = (service as unknown as { store: { focus: { track(input: object): unknown; markHeld(key: string): void } } }).store;
+      for (const [key, workspaceId, title] of [['inspect:1', ws.id, '本项目丁'], ['inspect:2', far.id, '别处戊'], ['todo:3', personal, '私事己']]) focus.track({ matterKey: key, class: 'result', workspaceId, taskId: null, sessionId: null, title }), focus.markHeld(key!);
+      await call('chat.send', { sessionId: session!.sessionId, text: '结束免打扰', idempotencyKey: 'focus-end-1' });
+      const kept = db.prepare(`SELECT body FROM messages m JOIN sessions s ON s.id = m.session_id JOIN subtasks b ON b.id = s.subtask_id JOIN tasks t ON t.id = b.task_id WHERE t.workspace_id = ? ORDER BY m.id DESC LIMIT 1`).get(personal) as { body: string } | undefined;
       const read = JSON.stringify((await mcp.tool('read_messages', { sessionId: session!.sessionId })).value);
+      expect(read).toContain('本项目丁');
+      expect(read).toContain('别的项目的和个人的还有 2 件');
+      expect(read).not.toMatch(/别处戊|私事己/);
+      expect(kept?.body).toMatch(/别处戊[^]*two 除外|私事己[^]*别处戊/);
       expect(read).toContain('点名的 1 个项目除外');
       expect(read).not.toContain('two');
       // 助手那一轮确实调了、被拒了，拒的话里也没有标题

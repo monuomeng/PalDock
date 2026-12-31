@@ -1,7 +1,10 @@
 import type { Card, DeliveryRecord, EphemeralEvent, FocusException, FocusMode, FocusState, FocusView, MatterClass, OutboxPort, PersistentEvent, PreferenceRecord, QuietRule, StorePort } from '@paldock/contracts';
 import { CodedError } from '@paldock/contracts';
-import { activeHold, activeQuietRules, approvalView, dailyCap, effectiveFocus, PROACTIVITY, startOfLocalDay, focusActive, holdSummaryAt, interruptsLeft, LATE_MS, momentText, lastEndedWindow, MAX_FOCUS_MS, mayInterrupt, quietRuleProblem, quietRulesText, skipEntries, taskRef, type DesktopPresence } from '@paldock/domain';
+import { activeHold, activeQuietRules, approvalView, dailyCap, effectiveFocus, focusEndReceipt, managesIn, rulesToldIn, PROACTIVITY, startOfLocalDay, focusActive, holdSummaryAt, interruptsLeft, LATE_MS, momentText, lastEndedWindow, MAX_FOCUS_MS, mayInterrupt, quietRuleProblem, quietRulesText, skipEntries, taskRef, type DesktopPresence, type RuleFocus, type SkippedRules } from '@paldock/domain';
+import { privateSession } from './landing-session.js';
+import { isPersonalSpace } from './personal-space.js';
 import { beforeRestore } from './restore-cutoff.js';
+import { HOST_SOURCE } from './stop-service.js';
 import { staleUserActions } from './user-actions.js';
 import { awaitsUser, judgingReason } from './requirement-change.js';
 
@@ -119,6 +122,13 @@ interface Ending {
   head: string;
   /** 「例外打断了你几件事」从这时算起；null：不写那一行（「先别催」那类、找不到结束的那类，L2）。 */
   from: string | null;
+}
+
+/** 告诉他的那一份：text 是全文；here 是写进项目对话的那一份，elsewhere 是没写进去的别处的件数。 */
+interface Told {
+  text: string;
+  here: string;
+  elsewhere: number;
 }
 
 export class DeliveryService {
@@ -310,14 +320,20 @@ export class DeliveryService {
       mode: active ? state.mode : null,
       until: active ? state.until : null,
       exceptions: active ? state.exceptions : [],
-      rules: quietRulesText(hits, (id) => `项目「${this.store.tasks.getWorkspace(id)?.name ?? '已删除的项目'}」`),
+      rules: this.rulesText(hits),
       lastSummary: this.lastSummary,
     };
   }
 
-  /** 此刻在管的通知规则存下的说法（你亲口说结束时「这次先关掉」的就是这几条，回执点名，P5 第四片包 3）。 */
-  rulesInForce(): string[] {
-    return activeQuietRules(this.store.preferences.active(), this.now()).map((h) => h.pref.text);
+  private rulesText(hits: readonly RuleFocus[], here: string | null = null): string[] {
+    return quietRulesText(hits, (id) => `项目「${this.store.tasks.getWorkspace(id)?.name ?? '已删除的项目'}」`, here);
+  }
+
+  /** 此刻在管的通知规则（你亲口说结束时「这次先关掉」的就是这几条，回执点名，P5 第四片包 3）。here：写进哪个项目的对话。 */
+  private rulesInForce(here: string | null): SkippedRules {
+    const rules = activeQuietRules(this.store.preferences.active(), this.now()).map((h) => h.pref);
+    const told = here === null ? rules : rules.filter((p) => managesIn(p, here));
+    return { texts: rulesToldIn(told, here).map((p) => p.text), far: rules.length - told.length };
   }
 
   set(input: FocusInput): FocusView {
@@ -366,6 +382,28 @@ export class DeliveryService {
    * skipRules = false：只结束手动的，规则时段照管（助手的 set_focus(0) 不是你这一轮亲口说的，K6）。
    */
   end(skipRules = true): FocusView {
+    return this.finish(skipRules, null).view;
+  }
+
+  /**
+   * 在一段对话里结束（宿主认的「结束免打扰」、协调助手的 set_focus(0)）：返回写进那段对话的说法。个人空间里照原样写全；
+   * 项目对话里只写这个项目的，别的项目的和个人的只写几件、几条，全文另放一份到个人空间的对话（通知那份他正看着窗口时不弹，不能只靠它）。
+   */
+  endIn(workspaceId: string | null, skipRules = true): { active: boolean; summary: string | null; rules: string[]; skipped: SkippedRules } {
+    const here = workspaceId === null || isPersonalSpace(this.store, workspaceId) ? null : workspaceId;
+    const [skipped, full] = [here, null].map((where) => (skipRules ? this.rulesInForce(where) : { texts: [], far: 0 })) as [SkippedRules, SkippedRules];
+    const { view, told } = this.finish(skipRules, here);
+    if (here !== null && told?.elsewhere) {
+      const session = privateSession(this.store, this.deps.publish);
+      const body = `你在项目「${this.store.tasks.getWorkspace(here)?.name ?? ''}」的对话里结束了免打扰，全文在这里：\n${focusEndReceipt(true, told.text, [], full)}`;
+      // 只留在桌面上的这段对话里：手机那边走通知那份
+      if (session) this.deps.publish(this.store.messages.append(session.sessionId, 'system', body, null, null, null, HOST_SOURCE).events);
+    }
+    const hits = view.active ? activeQuietRules(this.store.preferences.active(), this.now()) : [];
+    return { active: view.active, summary: here === null ? view.lastSummary : (told?.here ?? null), rules: here === null ? view.rules : this.rulesText(hits, here), skipped };
+  }
+
+  private finish(skipRules: boolean, here: string | null): { view: FocusView; told: Told | null } {
     const manual = this.finishManual();
     const now = this.now();
     const hits = skipRules ? activeQuietRules(this.store.preferences.active(), now) : [];
@@ -373,11 +411,11 @@ export class DeliveryService {
     const from = hits.length ? new Date(Math.min(...hits.map((h) => h.window.start.getTime()))).toISOString() : now.toISOString();
     const ending = manual ?? { key: `focus-summary:off:${now.toISOString()}`, title: '免打扰结束', head: '你关掉了免打扰。', from };
     // 手动的照旧总给一份（期间没事也说一句），除非规则还在管（只结束手动的那种）；只关了规则的，有放出来的才出
-    const told = this.tell(this.releasable(), ending, manual !== undefined && activeQuietRules(this.store.preferences.active(), now).length === 0);
+    const told = this.tell(this.releasable(), ending, manual !== undefined && activeQuietRules(this.store.preferences.active(), now).length === 0, here);
     this.announce();
     this.deps.focusChanged?.();
     // 这一下真的结束了什么：返回这一下的摘要，没出摘要就是空的，不拿上一次的（监督审 1cbaa19 L4）
-    return manual || hits.length ? { ...this.view(), lastSummary: told } : this.view();
+    return { view: manual || hits.length ? { ...this.view(), lastSummary: told?.text ?? null } : this.view(), told };
   }
 
   /**
@@ -478,13 +516,22 @@ export class DeliveryService {
    * 把放出来的这几件合成一份告诉你（桌面一条、不在电脑前时也发到单聊），只清这几条的标记；返回发出去的摘要。
    * 列不出东西（放出来的都已经解决了）时不出，always 时照旧出一份（手动免打扰结束的老行为）。
    */
-  private tell(released: readonly DeliveryRecord[], ending: Ending, always = false): string | null {
+  private tell(released: readonly DeliveryRecord[], ending: Ending, always = false, here: string | null = null): Told | null {
     this.store.focus.release(released.map((d) => d.matterKey));
     const summary = this.summarize(ending.head, released, ending.from);
     if (summary.held === 0 && !always) return null;
     this.lastSummary = summary.text;
     this.interrupt({ key: ending.key, class: 'result', workspaceId: '', taskId: null, sessionId: null, title: ending.title, body: summary.text }, null, true);
-    return summary.text;
+    return { text: summary.text, ...(here === null ? { here: summary.text, elsewhere: 0 } : this.toldIn(here, ending, released)) };
+  }
+
+  /** 写进这个项目对话的那一份：只列这个项目的，别处的只数件数。 */
+  private toldIn(here: string, ending: Ending, released: readonly DeliveryRecord[]): Pick<Told, 'here' | 'elsewhere'> {
+    const mine = this.summarize(ending.head, released, ending.from, (d) => d.workspaceId === here);
+    const elsewhere = this.summarize(ending.head, released, ending.from, (d) => d.workspaceId !== here).listed;
+    if (!elsewhere) return { here: mine.text, elsewhere };
+    const rest = `别的项目的和个人的${mine.listed ? '还' : ''}有 ${elsewhere} 件，全文在个人空间的对话里。`;
+    return { here: mine.listed ? `${mine.text}\n${rest}` : `${ending.head}\n这个项目没有压住的事；${rest}`, elsewhere };
   }
 
   // ---- 普通消息：忙时攒着、每日上限（P5 第四片，契约 contract-v2.md 第 3 节） ----
@@ -804,10 +851,10 @@ export class DeliveryService {
     this.deps.publishEphemeral(ordinary && !sent ? this.ordinaryEvent(event) : event);
   }
 
-  /** 摘要：head 一行，下面按类列放出来的（已知悉的、已解决的不再列）。held = 列出来的条数。 */
-  private summarize(head: string, released: readonly DeliveryRecord[], fromIso: string | null): { text: string; held: number } {
+  /** 摘要：head 一行，下面按类列放出来的（已知悉的、已解决的不再列）。held = 列出来的压住的条数，listed 再算上例外打断过的（同一件只算一次）；only：只列哪些。 */
+  private summarize(head: string, released: readonly DeliveryRecord[], fromIso: string | null, only: (d: DeliveryRecord) => boolean = () => true): { text: string; held: number; listed: number } {
     const list = (items: DeliveryRecord[]) => items.map((d) => d.title).join('；');
-    const held = released.filter((d) => !d.acknowledgedAt);
+    const held = released.filter((d) => !d.acknowledgedAt && only(d));
     const done = held.filter((d) => d.matterKey.startsWith('done:'));
     const expired = held.filter((d) => d.matterKey.startsWith('expired:'));
     const waiting = held.filter((d) => d.class === 'decision' && !d.resolvedAt && !d.matterKey.startsWith('expired:'));
@@ -816,7 +863,7 @@ export class DeliveryService {
     const calls = held.filter((d) => d.matterKey.startsWith(CALL_KEY) && !d.resolvedAt);
     const inspected = held.filter((d) => d.matterKey.startsWith(INSPECT_KEY) && !d.resolvedAt);
     // 只算这段期间因例外打断过的（why 会从上次留下来）
-    const broke = fromIso === null ? [] : this.store.focus.touchedSince(fromIso).filter((d) => d.why !== null && d.lastInterruptAt !== null && d.lastInterruptAt >= fromIso);
+    const broke = fromIso === null ? [] : this.store.focus.touchedSince(fromIso).filter((d) => d.why !== null && d.lastInterruptAt !== null && d.lastInterruptAt >= fromIso && only(d));
     const lines = [head];
     if (calls.length) lines.push(`要叫你 ${calls.length} 件：${list(calls)}`);
     if (done.length) lines.push(`完成了 ${done.length} 个任务：${list(done)}`);
@@ -826,8 +873,8 @@ export class DeliveryService {
     if (expired.length) lines.push(`期间过期 ${expired.length} 个审批（已自动拒绝，需要的话让协调助手重新发起）：${list(expired)}`);
     if (inspected.length) lines.push(`巡检 ${inspected.length} 条：${list(inspected)}`);
     if (broke.length) lines.push(`例外打断了你 ${broke.length} 件事：${list(broke)}`);
-    const shown = calls.length + done.length + waiting.length + blocked.length + reminders.length + expired.length + inspected.length;
+    const shown = [calls, done, waiting, blocked, reminders, expired, inspected].flat();
     if (lines.length === 1) lines.push('期间没有需要你知道的事。');
-    return { text: lines.join('\n'), held: shown };
+    return { text: lines.join('\n'), held: shown.length, listed: new Set([...shown, ...broke].map((d) => d.matterKey)).size };
   }
 }
