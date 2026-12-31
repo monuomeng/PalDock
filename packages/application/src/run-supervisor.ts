@@ -2037,7 +2037,7 @@ export class RunSupervisor {
       if (scripts && this.asksScripts(live, request, scripts)) return;
       if (scripts && live.run.runtime === 'claude' && operation === 'run_command_in_worktree') operation = scripts.verdict.operation;
       // 写着项目里的路径，其实是指到项目外的链接，或者通配符会把文件名变成选项：按碰了项目外算（按词看的规则只看字面）
-      if (operation === 'run_command_in_worktree' && request.kind === 'command' && [...new Set(request.cwd ? [request.cwd] : [live.shellDir ?? own, own])].some((dir) => strayOperand(request.command ?? '', dir, own))) operation = 'write_outside_worktree';
+      if (operation === 'run_command_in_worktree' && request.kind === 'command' && [...new Set(request.cwd ? [request.cwd] : [live.shellDir ?? own, own])].some((dir) => strayOperand(request.command ?? '', dir, own, this.projectDirs(live)))) operation = 'write_outside_worktree';
       const plainRun = operation === 'run_command_in_worktree';
       // 只读工具要读允许范围之外的路径：按分层处理（2026-11-26 已定），不走下面的通用放行规则
       if (request.readPaths?.length) {
@@ -2245,9 +2245,7 @@ export class RunSupervisor {
 
   /** 答复轮的命令只读、只碰这一轮的工作目录和项目目录里不敏感的路径（别的已登记工作树不算）。 */
   private replyReadsOnly(live: LiveRun, command: string, cwd: string, shell: RuntimeApprovalRequest['shell']): boolean {
-    const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
-    const roots = [live.worktree!, ...(root ? [root] : [])];
-    return coordinatorReadOnly(command, { cwd, roots, shell, sensitive: (p) => this.sensitive(p) });
+    return coordinatorReadOnly(command, { cwd, roots: this.projectDirs(live), shell, sensitive: (p) => this.sensitive(p) });
   }
 
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）：只读命令可由宿主直接放行，Claude 不给 PowerShell。 */
@@ -2359,6 +2357,12 @@ export class RunSupervisor {
     const fits = (request.detail ?? command).length <= DELEGATE_SHOWN_MAX && command.length <= DELEGATE_SHOWN_MAX;
     if (route === 'coordinator' && !fits && this.askToSplit(live, request)) return;
     this.askApproval(live, request, undefined, { op, fingerprint, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live, request) && fits && !command.includes(REASON_MARK.trim()) });
+  }
+
+  /** 这个项目自己的目录：这一轮的工作目录和项目目录（独立工作目录里共用的 node_modules 指到那里）。 */
+  private projectDirs(live: LiveRun): string[] {
+    const root = this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath;
+    return [live.worktree!, ...(root ? [root] : [])];
   }
 
   /** 项目授权现在是不是「只读」。每次都读最新的：干活途中改成只读，下一个请求就按只读判。 */

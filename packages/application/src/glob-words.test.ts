@@ -28,6 +28,16 @@ it('引号和通配符在同一个词里：整条不认；引号里的不展开'
   expect(expandGlobs('grep "a*" sub/lina.txt', dir)).toBe('grep "a*" sub/lina.txt');
 });
 
+it.skipIf(process.platform === 'win32')('工作树里共用的 node_modules 指到项目的主目录：给了那个目录就算项目里', () => {
+  for (const f of ['main/node_modules/dep/index.js', 'tree/a.ts', 'other/x']) put(f);
+  symlinkSync(join(dir, 'main/node_modules'), join(dir, 'tree/node_modules'));
+  symlinkSync(join(dir, 'other'), join(dir, 'main/node_modules/linked'));
+  const [tree, main] = [join(dir, 'tree'), join(dir, 'main')];
+  expect(strayOperand('cat node_modules/dep/index.js', tree, tree, [tree, main])).toBe(false);
+  expect(strayOperand('cat node_modules/dep/index.js', tree, tree)).toBe(true);
+  expect(strayOperand('cat node_modules/linked/x', tree, tree, [tree, main])).toBe(true);
+});
+
 it('- 开头的文件名：不带目录的通配符展开以后会变成选项', () => {
   for (const f of ['d/-delete', 'd/a.txt', 'p/--pre=x.sh', 'p/a.txt']) put(f);
   for (const d of ['d', 'p']) {
@@ -67,8 +77,8 @@ it.skipIf(process.platform === 'win32')('写着项目里的路径、其实是指
   for (const f of ['sub/notes', 'node_modules/dep', '.venv/bin/python']) symlinkSync('/etc/hosts', join(dir, f));
   symlinkSync('/etc', join(dir, 'conf'));
   symlinkSync(join(dir, 'src'), join(dir, 'inner'));
-  for (const c of ['cat sub/notes', 'cat sub/*', 'cat sub/no?es', 'cat sub/n[o]tes', 'cat sub/{a.txt,notes}', 'cat sub/"no"*', 'cat "sub/notes"', 'cat<sub/notes', 'cd sub && cat *', 'cd sub; cat notes', 'cat conf/hosts', 'ls conf', 'x --file=sub/notes', 'python3 x.py sub/notes']) expect(strayOperand(c, dir, dir), c).toBe(true);
-  for (const c of ['cat sub/a.txt', 'cat sub/*.txt', 'cat inner/b.ts', 'cat node_modules/dep', '.venv/bin/python -V', 'grep -rn x sub', 'echo notes', 'cat /etc/hosts', "awk '{print $1}' sub/a.txt", 'find sub -name "*"', "grep '[a-z]*' sub/a.txt", 'git status']) expect(strayOperand(c, dir, dir), c).toBe(false);
+  for (const c of ['cat sub/notes', 'cat sub/*', 'cat sub/no?es', 'cat sub/n[o]tes', 'cat sub/{a.txt,notes}', 'cat sub/"no"*', 'cat "sub/notes"', 'cat<sub/notes', 'cd sub && cat *', 'cd sub; cat notes', 'cat conf/hosts', 'ls conf', 'x --file=sub/notes', '<sub/notes cat', 'cat node_modules/dep', 'cat .venv/bin/*', 'X=sub/notes cat a', 'python3 x.py sub/notes']) expect(strayOperand(c, dir, dir), c).toBe(true);
+  for (const c of ['cat sub/a.txt', 'cat sub/*.txt', 'cat inner/b.ts', 'cat node_modules/a.txt', '.venv/bin/python -V', 'cd src && ../.venv/bin/python b.ts', 'grep -rn x sub', 'echo notes', 'cat /etc/hosts', "awk '{print $1}' sub/a.txt", 'find sub -name "*"', "grep '[a-z]*' sub/a.txt", 'git status']) expect(strayOperand(c, dir, dir), c).toBe(false);
 });
 
 it.skipIf(process.platform === 'win32')('链接指到项目外的照样展开成那个名字，由调用方按真实路径核对', () => {

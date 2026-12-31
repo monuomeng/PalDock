@@ -52,6 +52,17 @@ describe.skipIf(process.platform === 'win32')('通配符按现在匹配到的判
     // Shell 停在 packages/report 了：同样的写法按那里展开
     expect(await ask(run, 'cat lib/*')).not.toMatch(/^放行/);
   });
+
+  it.each<Who>(['单人', '开发', '审阅'])('%s：依赖和虚拟环境的目录不例外；怪名字的目录里也一样', async (who) => {
+    const run = await start(who);
+    for (const d of ['node_modules/dep', '.venv/lib', 'odd']) {
+      put(`${d}/a.txt`), put(`${d}/#n.txt`), put(`${d}/a&b.txt`);
+      expect(await h.handling(run, command('cat *', join(h.repo, d))), d).toMatch(/^放行/);
+      symlinkSync('/etc/hosts', join(h.repo, d, 'notes.txt'));
+      for (const c of ['cat *', 'head -2 *', 'cat notes.txt', 'cat < notes.txt']) expect(await h.handling(run, command(c, join(h.repo, d))), `${d}: ${c}`).not.toMatch(/^放行/);
+      expect(await h.handling(run, command(`cat ${d}/notes.txt`, h.repo)), d).not.toMatch(/^放行/);
+    }
+  });
 });
 
 it.each<Who>(['单人', '开发', '审阅'])('%s：- 开头的文件名会被通配符变成选项，不放行；对照照常', async (who) => {

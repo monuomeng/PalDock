@@ -72,22 +72,20 @@ export function globsHit(command: string, dir: string): boolean {
   return words.some((w) => /['"]/.test(w) || matches(w, dir)?.length !== 0);
 }
 
-/** 依赖和虚拟环境的目录里到处是指到外面的链接（工作树共用的 node_modules、.venv/bin/python），看它们不算读项目外。 */
-const LINKED_ON_PURPOSE = /(?:^|[\\/])(?:node_modules|\.?venv)(?:[\\/]|$)/;
-
 /**
- * 命令里有没有写着在 own 里、其实是链接（或经过链接目录）指到 own 外面的路径；通配符按现在匹配到的看，方括号、花括号按 * 算。
+ * 命令里有没有写着在 own 里、其实是链接（或经过链接目录）指到 roots（这个项目自己的几个目录）外面的路径；通配符按现在匹配到的看，方括号、花括号按 * 算。
  * 匹配到 - 开头的文件名也算：Shell 展开以后会变成选项（rg --pre=x.sh、find -delete）。
+ * 每段开头要运行的程序不算（.venv/bin/python 指到系统的解释器，和直接写解释器的路径一样，运行什么由别的规则判）。
  * 从 dir 起跟着写明的 cd 走。命令文本里看不出这些，按词看项目外的规则也认不出。
  */
-export function strayOperand(command: string, dir: string, own: string): boolean {
+export function strayOperand(command: string, dir: string, own: string, roots: readonly string[] = [own]): boolean {
   let at = dir;
   return (segments(command) ?? [{ text: command }]).some(({ text }) => {
     const leaves = (path: string) => {
       const full = resolve(at, path);
-      return !/^\.\.(?:[\\/]|$)|^[A-Za-z]:/.test(relative(own, full)) && !LINKED_ON_PURPOSE.test(relative(own, full)) && existsSync(full) && !isInsideReal(own, full);
+      return !/^\.\.(?:[\\/]|$)|^[A-Za-z]:/.test(relative(own, full)) && existsSync(full) && !roots.some((root) => isInsideReal(root, full));
     };
-    const words = (text.match(/(?:"[^"]*"|'[^']*'|[^\s<>()"'])+/g) ?? []).filter((w) => w.length < 1000);
+    const words = (text.match(/(?:"[^"]*"|'[^']*'|[^\s<>()"'])+/g) ?? []).filter((w, i) => w.length < 1000 && !(i === 0 && text.startsWith(w) && !/[=*?[{]/.test(w)));
     const out = words.flatMap((w) => [w, ...(w.includes('=') ? [w.slice(w.indexOf('=') + 1)] : [])]).some((w) => {
       // 只有引号外面的才是通配符；同一个词里引号中的那几个字按任意一个字算
       const bare = /[*?[{]/.test(w.replace(QUOTED, ''));
