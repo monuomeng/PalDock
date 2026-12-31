@@ -3,7 +3,7 @@ import { commandReadings, gitCallsOf, gitVerbIsVariable, gitVerbUnknown, typogra
 import { cdAlwaysRuns, cdTarget, segments, type ShapeStep } from './delegable-shape.js';
 import { remoteChangeOf } from './remote-change.js';
 import { oneSegmentPaths } from './root-paths.js';
-import { maskFilterPatterns } from './filter-patterns.js';
+import { maskFilterPatterns, type CommandShell } from './filter-patterns.js';
 import { maskLiterals } from './text-tools.js';
 
 /**
@@ -16,6 +16,8 @@ export interface CommandContext {
   /** 执行器报的工作目录；没有时按 worktree 处理。 */
   cwd?: string | undefined;
   isInside(root: string, path: string): boolean;
+  /** 命令由哪种 shell 解释；不知道就不给，按 bash 处理。 */
+  shell?: CommandShell | undefined;
   /**
    * 从 base 起按真实路径（跟随链接，.. 是真实上级）解析 path；解析不了返回 null。
    * 传了它，留在 worktree 里的 .. 才不算碰外面；不传时一出现 .. 就算。
@@ -150,7 +152,7 @@ function withoutInnerParents(command: string, ctx: CommandContext): string {
 }
 
 function touchesOutside(command: string, ctx: CommandContext, devNullInside = true): OutsideReason | null {
-  const located = withoutInnerParents(maskFilterPatterns(command), ctx);
+  const located = withoutInnerParents(maskFilterPatterns(command, ctx.shell), ctx);
   const args = (devNullInside ? located.replace(TO_DEV_NULL, ' ') : located).replace(LEADING_PROGRAM, '');
   const first = pathReason(args, ctx);
   if (first) return first;

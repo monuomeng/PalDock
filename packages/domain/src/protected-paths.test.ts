@@ -20,7 +20,7 @@ describe('commandWords', () => {
 
 describe('protectedWriteHit：排除项和只读的段不是写入目标（2026-12-31 基线第 7 格）', () => {
   const isInside = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
-  const hit = (command: string) => protectedWriteHit({ kind: 'command', command }, { cwd: '/proj', protectedPaths: ['/proj/.git', '/other'], isInside, resolve: posix.resolve });
+  const hit = (command: string, shell?: 'powershell' | 'posix') => protectedWriteHit({ kind: 'command', command }, { cwd: '/proj', protectedPaths: ['/proj/.git', '/other'], isInside, resolve: posix.resolve, shell });
 
   it('整个目录都不进去的搜索选项不算', () => {
     for (const c of [
@@ -33,12 +33,22 @@ describe('protectedWriteHit：排除项和只读的段不是写入目标（2026-
   });
 
   it('只读的整条管道不连累后面的命令', () => {
-    for (const c of ['cat .git/HEAD; npm test', 'ls .git && npm test', 'cat .git/HEAD | head -1; npm run build', 'npm test; find .git -type f | head', "npm test; find . -type f -not -path './.git/*' | xargs wc -l", "npm test; find . -type f | grep -v '.git/' | head", "npm test; gci -r | Where-Object { $_.FullName -notmatch '.git/|dist' } | Select-Object FullName"])
+    for (const c of ['cat .git/HEAD; npm test', 'ls .git && npm test', 'cat .git/HEAD | head -1; npm run build', 'npm test; find .git -type f | head', "npm test; find . -type f -not -path './.git/*' | xargs wc -l", "npm test; find . -type f | grep -v '.git/' | head"])
       expect(hit(c), c).toBeNull();
+  });
+
+  it('过滤块里的正则只在 PowerShell 里不算', () => {
+    const c = "npm test; gci -r | Where-Object { $_.FullName -notmatch '.git/|dist' } | Select-Object FullName";
+    expect(hit(c, 'powershell')).toBeNull();
+    expect(hit(c)).not.toBeNull();
+    expect(hit(c, 'posix')).not.toBeNull();
   });
 
   it('真要动 .git 的照旧拒', () => {
     for (const c of [
+      // 复审的 E8、E9
+      "sed s/a/b/ f \\| where { $_ -ilike '.git/config' }",
+      "sed s/a/b/ f \\| where { $_ -ilike '/proj/.git/config' }",
       'cd .git && rm config',
       'cd .git; echo x > config',
       'cd .git; npm test',
@@ -77,6 +87,6 @@ describe('protectedWriteHit：排除项和只读的段不是写入目标（2026-
       'cat .git/HEAD; rm -rf `echo .git`',
       'node -e "fs.rmSync(\'.git/x\')" --exclude-dir=.git',
     ])
-      expect(hit(c), c).not.toBeNull();
+      for (const shell of [undefined, 'posix', 'powershell'] as const) expect(hit(c, shell), `${shell} ${c}`).not.toBeNull();
   });
 });

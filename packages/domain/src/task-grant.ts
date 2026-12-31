@@ -1,6 +1,6 @@
 import type { Enforcement, GrantAccess, GrantException, GrantOp, GrantTier, ProjectGrant, TaskGrantScope } from '@paldock/contracts';
 import type { OperationKind } from './approval-policy.js';
-import { maskFilterPatterns } from './filter-patterns.js';
+import { maskFilterPatterns, type CommandShell } from './filter-patterns.js';
 import { hasConfusableChars, loneCrAsNewline, msys, optionValue, shellWords, touchesProvider } from './shell-words.js';
 
 /**
@@ -69,15 +69,15 @@ export function deriveScope(
 export function grantOpFor(
   operation: OperationKind,
   request: { kind: 'command' | 'file_change' | 'permissions'; command?: string | undefined },
-  ctx: { sandboxEscape: boolean; worktrees: readonly string[]; isInside(root: string, path: string): boolean },
+  ctx: { shell?: CommandShell | undefined; sandboxEscape: boolean; worktrees: readonly string[]; isInside(root: string, path: string): boolean },
 ): GrantOp {
   if (request.kind === 'command') {
-    const paths = readOnlyPaths(request.command ?? '');
-    if (paths && isWorktreeInventory(request.command ?? '', ctx.worktrees, ctx.isInside)) return 'inventory_worktrees';
+    const paths = readOnlyPaths(request.command ?? '', ctx.shell);
+    if (paths && isWorktreeInventory(request.command ?? '', ctx.worktrees, ctx.isInside, ctx.shell)) return 'inventory_worktrees';
     // 只读查看但碰到项目外：按项目外读取处理（可以代批），不当成项目外写入
     if (paths && operation === 'write_outside_worktree') return 'read_outside';
     // 每一句都只读、但有变量展开不出来（2026-11-30 Willem 定）：判断不了读的是哪里，交协调助手（按项目外读取分层）
-    if (readOnlyCheck(request.command ?? '').kind === 'uncertain') return 'read_outside';
+    if (readOnlyCheck(request.command ?? '', ctx.shell).kind === 'uncertain') return 'read_outside';
   }
   if (ctx.sandboxEscape && (operation === 'run_command_in_worktree' || operation === 'run_tests')) return 'launch_outside_sandbox';
   return grantOpOf(operation);
@@ -221,11 +221,11 @@ const OUTPUT_STRING = /^(?:"(?:[^"\\/\w][^"\\/]*|[^"\\/]*[\s=][^"\\/]*)"|'(?:[^'
  * 只读 git、只读查看命令；变量按赋值展开，循环变量取列表里的每一项，MSYS 盘符路径换成 Windows 写法。
  * 展开后的目标和每一句都能确定是只读才算 readonly（2026-11-30 Willem 定）；每一句都只读但有变量展开不出来是 uncertain。不碰文件系统。
  */
-export function readOnlyCheck(raw: string): ReadOnlyCheck {
+export function readOnlyCheck(raw: string, shell?: CommandShell): ReadOnlyCheck {
   // 弯引号、长横线、看不见的字符：PowerShell 当真用，下面的规则只认直引号和减号，一律不算只读（2026-12-18 监督线程复审 34f5ebc）
   if (hasConfusableChars(raw)) return { kind: 'no' };
   // 过滤块里的正则不是路径，也不能按里面的 | 断句
-  const command = maskFilterPatterns(loneCrAsNewline(raw));
+  const command = maskFilterPatterns(loneCrAsNewline(raw), shell);
   const wrapped = command.match(WRAPPER);
   const text = (wrapped ? (wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? '') : command).trim();
   // 续行（行尾的 \ 或 `）：下一行接在这一句后面，按行拆开就看错了（2026-12-04 实测 git diff --out\⏎put=x）
@@ -315,15 +315,15 @@ export function readOnlyCheck(raw: string): ReadOnlyCheck {
 }
 
 /** 是只读时返回碰到的绝对路径（展开后），否则 null（确定不了的也算 null）。 */
-export function readOnlyPaths(command: string): string[] | null {
-  const check = readOnlyCheck(command);
+export function readOnlyPaths(command: string, shell?: CommandShell): string[] | null {
+  const check = readOnlyCheck(command, shell);
   return check.kind === 'readonly' ? check.paths : null;
 }
 
 /** 命令是不是只读盘点：只读 git 或只读查看，碰到的绝对路径都在登记过的工作树（含项目目录）里。 */
-export function isWorktreeInventory(command: string, worktrees: readonly string[], isInside: (root: string, path: string) => boolean): boolean {
+export function isWorktreeInventory(command: string, worktrees: readonly string[], isInside: (root: string, path: string) => boolean, shell?: CommandShell): boolean {
   if (worktrees.length === 0) return false;
-  const paths = readOnlyPaths(command);
+  const paths = readOnlyPaths(command, shell);
   // 要么是 git 盘点，要么看的是工作树里的具体路径；`echo x` 这类什么都没碰的不算盘点（Codex 来审批它是要越过沙箱）
   if (paths === null || (paths.length === 0 && !/(?<![\w.-])git\b/i.test(command))) return false;
   return paths.every((p) => worktrees.some((root) => isInside(root, p)));

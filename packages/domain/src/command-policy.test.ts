@@ -1,3 +1,4 @@
+import { win32 } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { classifyRisk, type OperationKind } from './approval-policy.js';
 import { isGitWrite } from './git-hunks.js';
@@ -124,7 +125,7 @@ describe('判成项目外的原因码（证据用，监督线程 2026-12-10；cl
 });
 
 const isInsideP = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
-const kind = (command: string) => classifyCommand(command, { worktree: '/p', isInside: isInsideP });
+const kind = (command: string, shell?: 'powershell' | 'posix') => classifyCommand(command, { worktree: '/p', isInside: isInsideP, shell });
 
 describe('空设备当输入、过滤用的正则不算碰项目外（2026-12-31 基线第 5、8 格）', () => {
   it('< /dev/null 不算；别的照旧算外面', () => {
@@ -141,7 +142,20 @@ describe('空设备当输入、过滤用的正则不算碰项目外（2026-12-31
       `gci -r | where { -not ($_.FullName -cmatch '/etc/passwd') }`,
       `gci -r | Where-Object { !($_ -inotmatch '/a/b') -or $_.Name -ilike '*.js' } | Measure-Object`,
     ])
-      expect(kind(c), c).toBe('run_command_in_worktree');
+      {
+      expect(kind(c, 'powershell'), c).toBe('run_command_in_worktree');
+      // 接线以前宿主不知道是哪种 shell：照旧去问（基线第 8 格要等接线后才放行）
+      expect(kind(c), c).toBe('write_outside_worktree');
+      expect(kind(c, 'posix'), c).toBe('write_outside_worktree');
+    }
+  });
+
+  it('E6、E7：Git Bash 里 where 是 where.exe，会列出项目外的文件；不知道 shell 或是 bash 时照旧算外面', () => {
+    for (const c of [`echo x | where { $_ -match '/home/x/.ssh:*' } | xargs cat`, `echo x | where { $_ -match "/home/x/.ssh:*" } | xargs cat`])
+      for (const shell of [undefined, 'posix'] as const) expect(kind(c, shell), c).toBe('write_outside_worktree');
+    const isInside = (root: string, path: string) => !/^(\.\.|[a-z]:)/i.test(win32.relative(root, win32.resolve(root, path)));
+    for (const c of [String.raw`echo x | where { $_ -match 'C:\Users\x\.ssh:*' } | xargs cat`, String.raw`echo x | where { $_ -match "C:\Users\x\.ssh:*" } | xargs cat`])
+      for (const shell of [undefined, 'posix'] as const) expect(classifyCommand(c, { worktree: 'D:\\proj', isInside, shell }), c).toBe('write_outside_worktree');
   });
 
   it('留在 worktree 里的 .. 不算外面；不传 realPath 时照旧', () => {
@@ -160,7 +174,7 @@ describe('空设备当输入、过滤用的正则不算碰项目外（2026-12-31
       expect(at(c, cwd), c).toBe('run_command_in_worktree');
       expect(classifyCommand(c, { worktree: '/p', cwd, isInside: isInsideP }), c).toBe('write_outside_worktree');
     }
-    for (const c of ['cat ../x', 'cd a && cat ../../x', 'cd link && cat x', 'cat link/../x', 'cat inner/../x', 'cd a && cd ../..', 'npm test && cd a; cat ../x', 'cd a | cat; cat ../x', 'pushd a; cat ../x', 'cd a; cd $X; cat ../x', 'cd a; (cd b); cat ../x', 'cd a; cat ../*', 'cd a; cat "../b c/x"', 'cd a; cat ..""/../x', 'cd a; cat ../x /etc/y', 'cd a; cat C:../x', 'cd a; node -e "require(\'../x\')"', 'cd a; sh -c "cd /; cat ../x"'])
+    for (const c of ['cat ../x', 'cd a && cat ../../x', 'cd link && cat x', 'cat link/../x', 'cat inner/../x', 'cd a && cd ../..', 'npm test && cd a; cat ../x', 'cd a | cat; cat ../x', 'pushd a; cat ../x', 'cd a; cd $X; cat ../x', 'cd a; (cd b); cat ../x', 'cd a; cat ../*', 'cd a \\&& cat ../x', 'cd a ^&& cat ../x', 'cd a\\; cat ../x', 'cd a; cat "../b c/x"', 'cd a; cat ..""/../x', 'cd a; cat ../x /etc/y', 'cd a; cat C:../x', 'cd a; node -e "require(\'../x\')"', 'cd a; sh -c "cd /; cat ../x"'])
       if (!/link && cat x$/.test(c)) expect(at(c), c).toBe('write_outside_worktree');
   });
 
@@ -187,9 +201,17 @@ describe('空设备当输入、过滤用的正则不算碰项目外（2026-12-31
       `echo x # \"\n echo "| where { $_ -match '" ; cat /etc/passwd ; echo "' }"`,
       "echo \x60\" \"| where { $_ -match '\" ; cat /etc/passwd ; echo \"' }\"",
       `echo $'\\'' '| where { $_ -match "' ; cat /etc/passwd ; echo '" }'`,
+      // 监督线程审 39b91bd8 的 E1、E2、E4、E5、E8 到 E11：转义了的管道符在 bash / cmd 里不是管道
+      `sed s/a/b/ f \\| where { $_ -ilike '/tmp/t/target.txt' }`,
+      `ls x \\| where { $_ -match '/home/user/.ssh' }`,
+      `sed s/a/b/ f \\| ? { $_ -ilike '/etc/hosts' }`,
+      `sed s/a/b/ f \\| where { $_ -ilike "/etc/hosts" }`,
+      `sed s/a/b/ f \\| where { $_ -ilike '/q/.git/config' }`,
+      `sed s/a/b/ f ^| where { $_ -ilike '/etc/hosts' }`,
+      `true && sed s/a/b/ f \\| where { $_ -ilike '/etc/hosts' } ; echo done`,
       `gci | Where-Object { $_ -match "$(cat /etc/passwd)" }`,
     ])
-      expect(kind(c), c).toBe('write_outside_worktree');
+      for (const shell of [undefined, 'posix', 'powershell'] as const) expect(kind(c, shell), `${shell} ${c}`).toBe('write_outside_worktree');
   });
 });
 

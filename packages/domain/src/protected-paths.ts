@@ -1,4 +1,5 @@
 import { segments, type Segment } from './delegable-shape.js';
+import type { CommandShell } from './filter-patterns.js';
 import { msys, optionValue, shellWords } from './shell-words.js';
 import { readOnlyCheck } from './task-grant.js';
 import { textStepOf } from './text-tools.js';
@@ -18,6 +19,8 @@ export interface ProtectedContext {
   protectedPaths: readonly string[];
   isInside(root: string, path: string): boolean;
   resolve(base: string, path: string): string;
+  /** 命令由哪种 shell 解释；不知道就不给。 */
+  shell?: CommandShell | undefined;
 }
 
 /** 管理别的工作树和引用的 git 命令：删 / 挪 / 修工作树登记、直接改引用、删改分支、清理对象和 reflog。 */
@@ -111,7 +114,7 @@ const readsOnlySegment = ({ text, piped }: Segment) =>
  * 管道里有一段不是只读的就整条留下（echo .git | xargs rm -rf）；别的段里有变量、反引号时也都留下，
  * 免得前面读到、存下的名字被拿去写（D=.git; rm -rf $D、ls .git; rm -rf $_）。分不了段的原样返回。
  */
-function writableText(command: string): string {
+function writableText(command: string, shell: CommandShell | undefined): string {
   const parts = segments(command);
   if (!parts) return command;
   const pipelines: Segment[][] = [];
@@ -121,7 +124,7 @@ function writableText(command: string): string {
   }
   const textOf = (line: Segment[]) => line.map((p) => p.text).join(' | ');
   // 整条再判一遍：过滤块里的正则要连着前面的 | 才认得出
-  const acting = pipelines.filter((line) => !line.every(readsOnlySegment) && readOnlyCheck(textOf(line)).kind !== 'readonly');
+  const acting = pipelines.filter((line) => !line.every(readsOnlySegment) && readOnlyCheck(textOf(line), shell).kind !== 'readonly');
   const kept = acting.some((line) => /[$`]/.test(textOf(line))) ? pipelines : acting;
   return kept.map((line) => line.map((p) => withoutSkippedDirs(p.text)).join(' | ')).join(' ; ');
 }
@@ -180,8 +183,8 @@ export function protectedWriteHit(
   if (request.kind !== 'command') return null;
   const command = request.command ?? '';
   if (GIT_MANAGE.test(command)) return `要运行管理工作树或引用的 git 命令（${command.slice(0, 120)}）`;
-  if (readOnlyCheck(command).kind === 'readonly') return null;
-  for (const path of commandPaths(writableText(command), request.cwd ?? ctx.cwd, ctx.resolve)) {
+  if (readOnlyCheck(command, ctx.shell).kind === 'readonly') return null;
+  for (const path of commandPaths(writableText(command, ctx.shell), request.cwd ?? ctx.cwd, ctx.resolve)) {
     // 2026-12-01 P4-08 F3：hitOf 返回 { full, root }，原因里写受保护目录的路径（以前显示成 [object Object]）
     const hit = hitOf(path);
     if (hit) return `命令要动受保护的位置 ${hit.full}（在 ${hit.root} 里）`;

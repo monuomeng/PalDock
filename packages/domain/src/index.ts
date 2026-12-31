@@ -3,6 +3,7 @@ export * from './state-machine.js';
 export * from './approval-policy.js';
 export * from './command-policy.js';
 export * from './delegable-shape.js';
+export type { CommandShell } from './filter-patterns.js';
 export * from './test-shape.js';
 export * from './package-scripts.js';
 export * from './text-tools.js';

@@ -1,6 +1,9 @@
 import { segments } from './delegable-shape.js';
 import { hasConfusableChars } from './shell-words.js';
 
+/** 命令由哪种 shell 解释。只有执行器说得清时才给。 */
+export type CommandShell = 'powershell' | 'posix';
+
 /**
  * PowerShell 过滤块里的匹配模式不是路径（2026-12-31 基线第 8 格：Where-Object { $_.FullName -notmatch '\\(\.git|node_modules)\\' }
  * 里的正则以两个反斜杠开头，被当成网络路径问了 Willem）。
@@ -20,11 +23,13 @@ const LITERAL = new RegExp(PATTERN, 'g');
 const QUOTES_UNSURE = /`|\\["']|\$["']|#|<<|@["']/;
 
 /**
+ * 只在确知由 PowerShell 解释时处理：同样的字 bash 会当成别的程序的参数，sed s/a/b/ f \| where { $_ -ilike '/etc/hosts' }
+ * 真的会改写那个文件（监督线程 2026-12-31 审 39b91bd8）。
  * 过滤块里的模式串换成空串，别的一个字不动。只认引号外面的 |：写在字符串里的
  * echo "a | where { $_ -match '" ; cat /etc/passwd ; echo "' }" 中间那条在 bash 里真的会跑（监督线程 2026-12-31 审 da644a2a）。
  */
-export function maskFilterPatterns(command: string): string {
-  if (!/\|\s*(?:Where-Object|where|\?)\s*\{/i.test(command) || command.includes('`') || hasConfusableChars(command) || !segments(command)) return command;
+export function maskFilterPatterns(command: string, shell: CommandShell | undefined): string {
+  if (shell !== 'powershell' || !/\|\s*(?:Where-Object|where|\?)\s*\{/i.test(command) || command.includes('`') || hasConfusableChars(command) || !segments(command)) return command;
   let out = '';
   let quote: string | null = null;
   for (let i = 0; i < command.length; ) {

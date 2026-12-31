@@ -59,6 +59,8 @@ export function segments(command: string): Segment[] | null {
       current += ch;
       continue;
     }
+    // 引号外面转义了分隔符、引号或空白：bash（\）、cmd（^）读到的不是分隔符，分出来的段就不对
+    if ((ch === '\\' || ch === '^') && /[;&|<>()"'\s]/.test(command[i + 1] ?? '')) return null;
     const two = command.slice(i, i + 2);
     if (two === '&&' || two === '||') {
       cut(two);
