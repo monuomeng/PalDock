@@ -151,6 +151,9 @@ describe('Key 不落盘、只手动输入', () => {
     const { key, shown } = await say(`\u001b[200~${KEY}\u001b[201~\r`);
     expect(key).toBe(KEY);
     expect(shown).not.toContain('sk-ant-api03');
+    for (const kind of ['usr', 'svc01', 'api03']) expect((await say(`sk-ant-${kind}-unit-test-not-a-real-key\r`)).key).toContain(kind);
+    for (const kind of ['oat01', 'ort01', 'admin01']) await expect(say(`sk-ant-${kind}-unit-test-not-a-real-key\r`)).rejects.toThrow('不能用');
+    await expect(say('sk-ant-usr-short\r')).rejects.toThrow('16 个字符');
     await expect(say('hello\r')).rejects.toThrow('不像');
     await expect(say('\u0003')).rejects.toThrow('取消');
     await expect(askKey(new PassThrough() as unknown as typeof process.stdin)).rejects.toThrow('终端');

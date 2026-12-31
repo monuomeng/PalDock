@@ -19,16 +19,17 @@
 Willem 在 Console 做的（要用领取赠送额度的那个组织）：
 
 1. 打开 Billing 页，记下赠送额度的余额、充值余额；确认自动充值是关的。
-2. 新建一个工作区（例如 `paldock-acceptance`），花费上限设 5 美元；在这个工作区里新建一个 API Key，先不要关页面。
+2. 新建一个工作区（例如 `paldock-acceptance`），花费上限设 5 美元；新建一个 API Key：Linked account 选自己（个人 Key，`sk-ant-usr-` 开头），Scope 选这个工作区，不要选整个组织（整个组织的 Key 每个请求都要另写工作区编号，会被 400 拒绝）。先不要关页面。
 
 Willem 在 PowerShell 里跑的（不用 Git Bash，它不能隐藏输入）：
 
 ```powershell
 cd D:\PalDock-api
+$env:PATH = "$env:USERPROFILE\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin;$env:PATH"
 node scripts/ux/api-probe.mjs --real --max-usd 1
 ```
 
-看到提示后粘贴 Key，回车。约半分钟出结果，屏幕上只有数字，可以整段发回来。
+第二行让这个窗口用 Node 24（假 Key 核对用的就是它；直接敲 `node` 是 26，没核对过）。看到提示后粘贴 Key，回车。约半分钟出结果，屏幕上只有数字，可以整段发回来。
 
 核对：
 

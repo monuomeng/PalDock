@@ -24,7 +24,7 @@ const startedAt = Date.now();
 const out = { ok: false };
 try {
   const r = await askOnce({ work, relay, prompt: '只回复两个字：收到', model: opt('--model', 'claude-opus-5-6'), env: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4000' } });
-  Object.assign(out, { ok: r.end.type === 'completed', version: r.version, source: r.source, ...(r.end.type === 'completed' ? {} : { why: String(r.end.message ?? r.end.type).slice(0, 200) }) });
+  Object.assign(out, { ok: r.end.type === 'completed', version: r.version, source: r.source, ...(r.end.type === 'completed' ? {} : { why: String(r.end.message ?? r.end.type).slice(0, 400) }) });
 } catch (error) {
   out.why = error.message.slice(0, 200);
 } finally {
@@ -33,5 +33,6 @@ try {
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 }
 console.log(JSON.stringify(out, null, 1));
+if (/anthropic-workspace-id/.test(out.why ?? '')) console.log('这个 Key 的范围是整个组织：在 Console 新建一个，Scope 选那个有花费上限的工作区。没有花钱。');
 console.log(out.ok ? '通了。美元是按价目表算的；去 Console 的 Billing 页看余额少了多少、扣的是不是赠送额度。' : '没通，没有改用套餐。');
 process.exitCode = out.ok && out.keyScan.hits === 0 ? 0 : 1;

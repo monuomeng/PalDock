@@ -198,7 +198,9 @@ export async function askKey(input = process.stdin, output = process.stderr) {
   }
   // 有的终端粘贴时前后带控制序列（ESC[200~ … ESC[201~）
   const key = text.replace(/\u001b\[20[01]~/g, '').trim();
-  if (!/^sk-ant-api[\w-]{20,}$/.test(key)) throw new Error('这不像 Console 的 API Key（要以 sk-ant-api 开头）');
+  // Console 的 Key 有几种开头（旧的工作区 Key 是 sk-ant-api，个人 Key 是 sk-ant-usr，服务账号的是 sk-ant-svc）；套餐登录令牌、管理 Key 不收
+  if (/^sk-ant-(oat|ort|sid|admin)/.test(key)) throw new Error('这是套餐登录令牌或管理 Key，不能用；要 Console 里新建的 API Key');
+  if (!/^sk-ant-[\w-]{20,}$/.test(key)) throw new Error(`这不像 Console 的 API Key（要以 sk-ant- 开头，收到 ${key.length} 个字符），看看是不是没有粘全`);
   return key;
 }
 
