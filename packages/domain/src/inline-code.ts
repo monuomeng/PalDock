@@ -11,6 +11,8 @@ const CODE_OPTION: readonly [RegExp, RegExp][] = [
 const STRING = /'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`/gs;
 /** 两个字符串之间只有逗号、括号和一个键名：是同一次调用的程序和参数（execFileSync('npm', ['publish'])）。 */
 const BETWEEN = /^[\s,[\](){}]*(?:\w+\s*[:=]\s*)?[\s,[\](){}]*$/;
+/** 直接打印的一段文字（console.log('…')、print("…")）：不会运行。反引号的在 ruby、perl 里会运行，不算。 */
+const PRINTED = /(?<![\w$.])(?:console\.(?:log|info|warn|error|debug)|print|puts)\s*\(\s*$/;
 
 /** 解释器带着的内联代码（node -e、python -c、ruby -e、perl -e、php -r、deno eval）；没有返回 null。 */
 export function inlineCode(program: string, args: readonly string[]): string | null {
@@ -35,6 +37,7 @@ export function commandLiterals(code: string): string[] {
     run = [];
   };
   for (const m of code.matchAll(STRING)) {
+    if (m[3] === undefined && PRINTED.test(code.slice(0, m.index))) continue;
     const text = (m[1] ?? m[2] ?? m[3] ?? '').replace(/\\(["'`\\])/g, '$1');
     if (/\s/.test(text.trim())) out.push(text);
     if (!BETWEEN.test(code.slice(end, m.index))) flush();

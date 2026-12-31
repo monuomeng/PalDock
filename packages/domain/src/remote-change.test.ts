@@ -78,6 +78,7 @@ const BYPASS: readonly string[] = [
   'Start-Process -NoN npm -ArgumentList publish', 'Start-Process -Wa npm publish', 'Start-Process -Pass npm -Args publish', 'Start-Process -Wait:$false npm -ArgumentList publish', 'Start-Process -WindowSt Hidden npm publish',
   'start -ea Stop npm publish', 'start -wa SilentlyContinue npm -ArgumentList publish', 'Start-Process -ea Stop -Wa npm publish', 'Start-Process -Verb open npm publish', "Start-Process npm -ArgumentList @('publish')", "Start-Process npm @('publish','--tag','x') -Wait",
   'Start-Process powershell "-Command npm publish"', 'powershell Start-Process -ea Stop npm publish',
+  'node -e "console.log(require(\'child_process\').execSync(\'npm publish\')+\'\')"', 'ruby -e "print(`npm publish`)"', `python -c "print(os.popen('ssh host').read())"`,
   'start -WindowStyle Hidden npm publish', "start npm 'publish','--tag','x'", "start -Wait npm publish,'--tag','x'",
   'start "" npm publish', 'xargs -n1 npm publish', 'wsl npm publish', 'wsl -e npm publish', 'nice -n 5 ssh host',
 ];
@@ -103,6 +104,7 @@ const NOT_REMOTE: readonly string[] = [
   'firebase --version', 'ssh -V', 'rsync -a src/ dst/', 'rsync -a C:\\a C:\\b', 'command -v ssh', 'Invoke-Command -ScriptBlock { dir }', 'Copy-Item a.txt b.txt',
   'http https://x', 'xh GET https://x', 'git credential.md', 'cat credential-notes.txt', 'twine check dist/*', 'gem build x.gemspec', 'poetry build', 'uv sync',
   'bash -c "npm test"', 'powershell -Command "npm run build"', 'echo $(date)',
+  `node -e "console.log('npm publish')"`, `python3 -c "print('ssh host')"`,
   `node -e "console.log(1+1)"`, `node -e "console.log(require('./package.json').version, 'npm', x, 'publish')"`, `python -c "import json; print(json.load(open('a.json'))['publish'])"`, `node -e "require('child_process').execSync('npm test')"`,
   `python a.py -c 'npm publish'`, `node a.mjs -e 'npm publish'`,
 ];
