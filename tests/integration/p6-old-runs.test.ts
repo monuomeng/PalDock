@@ -157,11 +157,14 @@ function where(): string {
 async function until(ok: () => boolean, what: string): Promise<void> {
   for (const end = Date.now() + 10_000; !ok(); await new Promise((r) => setTimeout(r, 10))) if (Date.now() > end) throw new Error(`等不到：${what}。${where()}`);
 }
+/** 上次的执行器正在核实，结论还没出来。 */
+const checking = () => (service as unknown as { oldRuns: { checking?: Promise<void> } }).oldRuns.checking !== undefined;
 /**
- * 等到不会再有新的起来：先让排着的那一下过去，再等已经决定要起的都起完。决定起的那一刻就写了一条 starting 的运行，
+ * 等到不会再有新的起来：先等核实出了结论（第二次打开时，恢复跑完的记录可能是上一次留下的），再让排着的那一下过去，再等已经决定要起的都起完。决定起的那一刻就写了一条 starting 的运行，
  * 后面读 git 才慢，所以慢机器上也不会漏看一个多起的。
  */
 async function settle(): Promise<void> {
+  await until(() => !checking(), '核实完');
   await new Promise((r) => setTimeout(r, 150));
   const handed = () => new Set([...runtime.started, ...runtime.talks].map((r) => r.runId));
   await until(() => store().db.all<{ id: string }>(`SELECT id FROM runs WHERE status = 'starting'`).every(({ id }) => handed().has(id)), '正在起的都交给执行器');
@@ -457,6 +460,7 @@ describe('上次的执行器没退干净', () => {
     voidAfterRestore(s, new Date(), null);
     s.close();
     await start();
+    await settle();
     expect(await call('oldRun.list', {})).toHaveLength(1);
     ps.table = [];
     await until(() => states().at(-1) === 'released', '解开');
