@@ -283,15 +283,22 @@ function parseJq(tokens: Token[]): Parsed | null {
 
 const PARSERS: Record<TextTool, (tokens: Token[]) => Parsed | null> = { awk: parseAwk, cut: parseCut, sort: parseSort, uniq: parseUniq, grep: parseGrep, tr: parseTr, sed: parseSed, jq: parseJq };
 
-/** 一段是不是认得的文本工具写法；piped：这一段接在管道后面（没有文件操作数时读的是上一段的输出）。 */
-export function textStepOf(segment: string, piped: boolean): TextStep | null {
-  const tokens = tokenize(segment);
+/** 写明的绝对路径，没有 .. 和点开头的段。 */
+const OUTSIDE_FILE = /^(?:[A-Za-z]:)?(?:\/(?!\.)[\p{L}\p{N}_.+,@-]+)+$/u;
+/**
+ * 一段是不是认得的文本工具写法；piped：这一段接在管道后面（没有文件操作数时读的是上一段的输出）。
+ * anywhere：文件写成绝对路径的也认（在不在项目里由调用方核对），缺省不认。
+ */
+export function textStepOf(segment: string, piped: boolean, anywhere = false): TextStep | null {
+  const outside: string[] = [];
+  const tokens = tokenize(segment)?.map((t) => (anywhere && !t.quoted && OUTSIDE_FILE.test(t.value) ? { ...t, value: `outside-${outside.push(t.value) - 1}` } : t));
+  if (outside.length > 0 && /(?<!\S)outside-\d+(?!\S)/.test(segment)) return null;
   const name = tokens?.[0];
   if (!tokens || !name || name.quoted || !TOOLS.has(name.value)) return null;
   const tool = name.value as TextTool;
   const parsed = PARSERS[tool](tokens);
   if (!parsed || (parsed.files.length === 0 && !piped)) return null;
-  return { tool, ...parsed };
+  return { tool, ...parsed, files: parsed.files.map((f) => outside[Number(/^outside-(\d+)$/.exec(f)?.[1])] ?? f) };
 }
 
 /** 段的第一个词是不是这几个文本工具之一（认不出的写法不再退回去按只读命令认）。 */

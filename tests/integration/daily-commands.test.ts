@@ -86,6 +86,18 @@ describe('日常命令', () => {
       await h.close();
     }
   });
+  // 看自己刚写到临时目录的输出：在项目外，每一种能干活的轮次都交代批，不直接问用户
+  it.each<[Who, Executor]>((['单人', '开发', '调研', '审阅', '协调助手'] as const).flatMap((who) => [[who, 'claude'], [who, 'codex']] as [Who, Executor][]))('%s（%s）：看临时目录里的输出', async (who, executor) => {
+    const { h, run } = await start(who, executor);
+    try {
+      const tmp = join(h.root, 'tmp').replaceAll('\\', '/');
+      mkdirSync(tmp);
+      for (const f of ['build.log', 'out.txt']) writeFileSync(join(tmp, f), 'ERROR\n');
+      for (const c of [`grep -n ERROR ${tmp}/build.log`, `tail -50 ${tmp}/out.txt`, `cat ${tmp}/out.txt | head -20`]) expect(await h.handling(run, executor === 'codex' ? codexCommand(c, h.repo) : command(c, undefined as never)), c).toBe('交协调助手:read_outside');
+    } finally {
+      await h.close();
+    }
+  });
   // Codex 在沙箱里能跑的不来问；Windows 上沙箱用不了时每条都来，所以同样不能变成问用户
   const codexSeat: Record<string, number> = {};
   it.each<Who>(['单人', '开发', '调研', '审阅', '协调助手'])('Codex %s：认得全的查看和测试问用户 0 次，别的开发命令先交代批', { timeout: 60_000 }, async (who) => {

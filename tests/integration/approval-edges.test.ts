@@ -1,11 +1,12 @@
 // 审批判断里容易漏的地方：同时有人在改文件时跑测试、通配符匹配到怪名字和指到外面的链接、嵌套仓库的远端地址、
 // 换一份 package.json 跑脚本、给席位看的是原文、建了审批以后才出错。
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { REQUEST_IS_DATA } from '../../packages/application/src/coordinator.js';
 import { command, harness, until, type FakeRun, type Harness } from './approval-harness.js';
+import { dirLink, fileLink, NO_FILE_LINKS } from '../links.js';
 
 let h: Harness;
 afterEach(() => h.close());
@@ -16,6 +17,13 @@ async function start(who: Who): Promise<FakeRun> {
   return who === '审阅' ? h.roundOf('review', 'reviewer', 'claude') : who === '开发' ? h.roundOf('work', 'developer', 'claude') : h.coordinatorTurn('claude');
 }
 const put = (path: string, text = 'x\n') => (mkdirSync(dirname(join(h.repo, path)), { recursive: true }), writeFileSync(join(h.repo, path), text));
+/** 项目外的一个普通文件。 */
+const outside = () => {
+  const file = join(h.root, 'elsewhere/plain.txt');
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, 'x\n');
+  return file;
+};
 /** Claude 不报目录。 */
 const ask = (run: FakeRun, text: string) => h.handling(run, command(text, undefined as never));
 
@@ -36,14 +44,12 @@ describe('协调助手跑测试时有没有人在改文件', () => {
   });
 });
 
-describe.skipIf(process.platform === 'win32')('通配符按现在匹配到的判', () => {
+describe.skipIf(NO_FILE_LINKS)('通配符按现在匹配到的判', () => {
   it.each<Who>(['单人', '开发', '审阅'])('%s：写着项目里、其实指到项目外的链接不放行；cd 以后按去了的目录展开', async (who) => {
     const run = await start(who);
     put('ok/a.txt'), put('odd/a.txt'), put('odd/#n.txt'), put('packages/report/src/b.js');
-    mkdirSync(join(h.repo, 'out'));
-    symlinkSync('/etc/hosts', join(h.repo, 'out/notes.txt'));
-    mkdirSync(join(h.repo, 'packages/report/lib'));
-    symlinkSync('/etc/hosts', join(h.repo, 'packages/report/lib/notes.txt'));
+    fileLink(outside(), join(h.repo, 'out/notes.txt'));
+    fileLink(outside(), join(h.repo, 'packages/report/lib/notes.txt'));
     expect(await ask(run, 'cat ok/*.txt')).toMatch(/^放行/);
     for (const c of ['cat out/notes.txt', 'cat out/*', 'cat out/*.txt | head', 'grep -n x out/*', 'cat out/"no"*', 'cd packages/report && cat lib/*', 'grep -rn x out/n*', 'rg x out/*', "sed -n '1,5p' out/*", 'find out/n* -name x', 'cd out && grep -n x *', 'file out/*']) expect(await ask(run, c), c).not.toMatch(/^放行/);
     // 怪名字由 Shell 原样当文件名，不会再拆：照样是看项目里的文件
@@ -58,10 +64,35 @@ describe.skipIf(process.platform === 'win32')('通配符按现在匹配到的判
     for (const d of ['node_modules/dep', '.venv/lib', 'odd']) {
       put(`${d}/a.txt`), put(`${d}/#n.txt`), put(`${d}/a&b.txt`);
       expect(await h.handling(run, command('cat *', join(h.repo, d))), d).toMatch(/^放行/);
-      symlinkSync('/etc/hosts', join(h.repo, d, 'notes.txt'));
+      fileLink(outside(), join(h.repo, d, 'notes.txt'));
       for (const c of ['cat *', 'head -2 *', 'cat notes.txt', 'cat < notes.txt']) expect(await h.handling(run, command(c, join(h.repo, d))), `${d}: ${c}`).not.toMatch(/^放行/);
       expect(await h.handling(run, command(`cat ${d}/notes.txt`, h.repo)), d).not.toMatch(/^放行/);
     }
+  });
+});
+
+it.each<Who>(['单人', '开发', '审阅'])('%s：目录联接指到项目外的不放行（Windows 上建它不要权限，是那边最容易出现的）', async (who) => {
+  const run = await start(who);
+  dirLink(dirname(outside()), join(h.repo, 'junc'));
+  for (const c of ['cat junc/plain.txt', 'cat junc/*', 'ls junc', 'grep -rn x junc', 'cd junc && cat plain.txt']) {
+    expect(await ask(run, c), c).not.toMatch(/^放行/);
+    expect(await h.handling(run, command(c, h.repo)), c).not.toMatch(/^放行/);
+  }
+});
+
+describe('查看项目外的普通文件', () => {
+  it.each<Who>(['单人', '开发', '审阅'])('%s：认得的查看工具和 cat 一样交代批；会执行、会写的和敏感的照旧问用户', async (who) => {
+    const run = await start(who);
+    const file = outside().replaceAll('\\', '/');
+    const dir = dirname(file);
+    for (const c of [`cat ${file}`, `grep -n x README.md ${file}`, `grep -rn x ${dir}`, `rg x ${dir}`, `find ${dir} -type f`, `du -sh ${dir}`, `diff README.md ${file}`, `sed -n '1,5p' ${file}`, `git status --short; grep -n x ${file} | head`])
+      for (const cwd of [h.repo, undefined as never]) expect(await h.handling(run, command(c, cwd)), c).toBe('交协调助手:read_outside');
+    for (const c of [`find ${dir} -delete`, `find ${dir} -exec rm {} +`, `rg --pre ./x.sh x ${dir}`, `sort -o ${file} README.md`, `sed -i s/a/b/ ${file}`, `grep x ${file} > ${dir}/y`, `grep -n x ${file}; rm ${file}`]) expect(await ask(run, c), c).toMatch(/^(?:问你|拒绝)/);
+    // 目录里有凭据的不搜
+    writeFileSync(join(dir, '.env'), 'A=1\n');
+    for (const c of [`grep -rn x ${dir}`, `rg x ${dir}`]) expect(await ask(run, c), c).toMatch(/^(?:问你|拒绝)/);
+    h.store.grants.setProject(h.workspaceId, h.store.grants.project(h.workspaceId).version, { approver: 'me' });
+    expect(await ask(run, `grep -n x ${file}`)).toBe('问你:read_outside');
   });
 });
 
@@ -89,9 +120,23 @@ describe('远端地址', () => {
     expect(await ask(run, 'git remote -v')).toBe('拒绝:deny:git_remote_redacted');
     expect(run.notes.at(-1)).toContain('example.com/inner.git');
     expect(run.notes.at(-1)).not.toContain('s3cret');
+    expect(run.notes.at(-1)).toMatch(/^远端地址里带着凭据/);
     expect(await h.handling(run, command('git remote -v', join(h.repo, 'vendor/inner')))).toBe('拒绝:deny:git_remote_redacted');
     expect(await h.handling(run, command('git remote -v', h.repo))).toMatch(/^放行/);
   });
+});
+
+it.each<Who>(['开发', '审阅'])('%s：不知道停在哪，项目里另一个仓库的远端带凭据：说清楚为什么拦、给的是哪个目录的结果', async (who) => {
+  const run = await start(who);
+  const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', join(h.repo, dir), ...args]);
+  mkdirSync(join(h.repo, 'vendor/tool'), { recursive: true });
+  git('vendor/tool', 'init', '-q');
+  git('vendor/tool', 'remote', 'add', 'origin', 'https://u:s3cret@example.com/tool.git');
+  expect(await ask(run, 'git remote -v')).toBe('拒绝:deny:git_remote_redacted');
+  expect(run.notes.at(-1)).toMatch(/^不确定你的 Shell 现在停在哪个仓库.*（vendor\/tool）/);
+  expect(run.notes.at(-1)).toContain('项目根目录的远端：这个目录的仓库没有配置远端');
+  expect(run.notes.at(-1)).not.toContain('s3cret');
+  expect(await h.handling(run, command('git remote -v', h.repo))).toMatch(/^放行/);
 });
 
 describe('换一份 package.json 跑脚本', () => {

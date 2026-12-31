@@ -43,26 +43,26 @@ export function testShape(command: string): TestStep[] | null {
   return steps?.some((s) => s.kind === 'test') ? steps : null;
 }
 
-/** 同样的形状，不要求跑测试：cd 进项目再看几样东西也算（cd x && git status && cat a）。 */
-export function lookSteps(command: string): TestStep[] | null {
+/** 同样的形状，不要求跑测试：cd 进项目再看几样东西也算（cd x && git status && cat a）。anywhere：文本工具的文件写成绝对路径的也认，由调用方核对位置。 */
+export function lookSteps(command: string, anywhere = false): TestStep[] | null {
   if (hasConfusableChars(command)) return null;
   const parts = segments(command);
   if (!parts || parts.some((p) => p.text === '')) return null;
   const steps: TestStep[] = [];
   for (const [i, part] of parts.entries()) {
     const text = withoutTail(part.text);
-    const step = lookStepOf(text, part.piped);
+    const step = lookStepOf(text, part.piped, anywhere);
     if (!step || (step.kind === 'cd' && !cdAlwaysRuns(parts, i))) return null;
     steps.push(step);
   }
   return steps;
 }
 
-export function lookStepOf(text: string, piped: boolean): TestStep | null {
+export function lookStepOf(text: string, piped: boolean, anywhere = false): TestStep | null {
   const dir = cdTarget(text);
   if (dir !== null) return dir.split(/[\\/]/).some((p) => p.toLowerCase() === '.git') ? null : { kind: 'cd', dir };
   if (!piped && isTestEntry(withoutPrefix(text))) return { kind: 'test', text: withoutPrefix(text) };
-  const tool = textStepOf(text, piped);
+  const tool = textStepOf(text, piped, anywhere);
   if (tool) return { kind: 'text', files: tool.files };
   const paths = searchStepOf(text);
   if (paths) return { kind: 'search', paths };

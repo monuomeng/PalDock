@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { AgentRole, errorKindOf, REMOTE_CHANGE_PURPOSE, runtimeErrorKind } from '@paldock/contracts';
 import type {
   CheckCommand,
@@ -144,7 +144,7 @@ import { landingSession } from './landing-session.js';
 import { bringsOutsideWords } from './outside-words.js';
 import { firstSnapshot, realProcessOps, rootStartedAt, verifyAndKill, type ProcessOps } from './exit-check.js';
 import { HOST_SOURCE } from './stop-service.js';
-import { credentialRead, envNames, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
+import { credentialRead, envNames, holdsCredentials, isEnvFile, remoteLook, toolRead, withoutExcludes } from './credential-reads.js';
 import { isSensitiveFor, SENSITIVE_GIT } from './sensitive-path.js';
 import { CD_WORD, configSha256, fileState, lookAtScripts, scriptsChanged, statOf, usedFiles, usedScripts, type ScriptLook } from './script-check.js';
 import { claimMismatch, MISMATCH_SOURCE } from './claim-check.js';
@@ -177,8 +177,8 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
   return !!statOf(target)?.isDirectory() && isInsideReal(own, target);
 }
 
-/** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它；script 是 Codex 套在 shell 外壳里的那一段。 */
-type Judged = RuntimeApprovalRequest & { original?: string; script?: string };
+/** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它；script 是 Codex 套在 shell 外壳里的那一段；readsOutside 是每一段都认得是查看、只是看的在项目外。 */
+type Judged = RuntimeApprovalRequest & { original?: string; script?: string; readsOutside?: true };
 const originalOf = (request: Judged): string => request.original ?? request.command ?? '';
 const judgedAs = (request: Judged, command: string): Judged => (command === request.command ? request : { ...request, command, original: originalOf(request) });
 
@@ -192,6 +192,16 @@ const readableWhole = (request: Judged) => {
 const NULL_REDIRECT = /(^|[\s;&|(])(?:[012&]?>>?|0?<)[ \t]*\/dev\/null(?=[\s;&|)]|$)/g;
 /** 常用的开发工具带着 .exe 写，不算「在沙箱外启动一个程序」。 */
 const DEV_TOOL = /^(?:node|npm|npx|pnpm|yarn|bun|deno|python[\d.]*|py|git|tsc|cargo|go|dotnet|java|make|cmake|rg|powershell|pwsh|cmd|bash|sh)\.exe$/i;
+/** 不给看远端地址时的说明：为什么没有执行，哪个目录的结果是什么。 */
+function remoteNote(look: { redacted: string; dir: string; others: string[] }, root: string): string {
+  const name = (path: string) => relative(root, path).replace(/\\/g, '/') || '项目根目录';
+  const why =
+    look.others.length > 0
+      ? `不确定你的 Shell 现在停在哪个仓库，而项目里另有仓库的远端地址带着凭据（${[...new Set(look.others.map((f) => name(dirname(dirname(f)))))].slice(0, 5).join('、')}），这条命令没有执行。`
+      : '远端地址里带着凭据，这条命令没有执行。';
+  return `${why}\n${name(look.dir)}的远端${look.redacted ? `（去掉凭据后）：\n${look.redacted}` : '：这个目录的仓库没有配置远端。'}\n去掉看远端地址的那一段，再运行其余部分。`;
+}
+
 /** 命令里带着要启动的程序（.exe、.app）：第一次在沙箱外启动由用户决定。 */
 const startsProgram = (command: string) => (command.match(/"[^"]+\.(?:exe|app)"|'[^']+\.(?:exe|app)'|[^\s'"=]+\.(?:exe|app)(?![\w.])/gi) ?? []).some((p) => !DEV_TOOL.test(basename(p.replace(/["']/g, '').replace(/\\/g, '/'))));
 /** 同一个程序换参数算同范围，只限整条命令就是启动它；和别的命令写在一起、当参数带着的按整条命令记。 */
@@ -212,15 +222,17 @@ const NO_OPERANDS =
  * 跑测试、只看东西的组合命令（lookSteps，2026-12-31 基线第 6、7 格 npm test 2>&1 | tail -50）：从 base 起按顺序走，cd 的目录、文件操作数、
  * 搜索的位置、只读段碰到的路径（通配符按现在匹配到的文件）都要在 own 里、不敏感。不成立返回 null；成立时 tests 是有没有跑测试，
  * sure 是目录说不说得准。执行器没说现在在哪（cwd 为空）时：Claude 的 Shell 只会停在项目里（出去了会自己退回来），
- * 所以项目根下就有的相对路径算说得准；找不到的说不准，由调用方交代批。
+ * 所以项目根下就有的相对路径算说得准；找不到的说不准，由调用方交代批。roots 是看的东西要在哪些目录里，缺省只有 own。
  */
 interface SafeSteps {
   tests: boolean;
   sure: boolean;
 }
-function safeSteps(command: string, own: string, cwd: string | undefined, shell: RuntimeApprovalRequest['shell'], sensitive: (path: string) => boolean, hint: string = own): SafeSteps | null {
-  const steps = lookSteps(command) ?? lookSteps(expandLooks(command, cwd ?? hint, shell !== 'posix') ?? '');
+function safeSteps(command: string, own: string, cwd: string | undefined, shell: RuntimeApprovalRequest['shell'], sensitive: (path: string) => boolean, hint: string = own, roots: readonly string[] = [own]): SafeSteps | null {
+  const anywhere = roots.length > 1 || roots[0] !== own;
+  const steps = lookSteps(command, anywhere) ?? lookSteps(expandLooks(command, cwd ?? hint, shell !== 'posix') ?? '', anywhere);
   if (!steps) return null;
+  const inside = (path: string) => roots.some((root) => isInsideReal(root, path));
   let dir = cwd ?? hint;
   let known = cwd !== undefined;
   let sure = true;
@@ -228,24 +240,26 @@ function safeSteps(command: string, own: string, cwd: string | undefined, shell:
     if (step.kind === 'cd') {
       known ||= isAbsolute(step.dir);
       dir = resolve(dir, step.dir);
-      if (!statOf(dir)?.isDirectory() || !isInsideReal(own, dir)) return null;
+      if (!statOf(dir)?.isDirectory() || !inside(dir)) return null;
     } else if (step.kind === 'text') {
       if (!known && step.files.some((f) => !existsSync(resolve(dir, f)))) {
         if (step.files.some((f) => isAbsolute(f) || PARENT_DIR.test(f) || sensitive(resolve(dir, f)))) return null;
         sure = false;
-      } else if (!step.files.every((f) => existsSync(resolve(dir, f)) && isInsideReal(own, resolve(dir, f)) && !sensitive(resolve(dir, f)))) return null;
+      } else if (!step.files.every((f) => existsSync(resolve(dir, f)) && inside(resolve(dir, f)) && !sensitive(resolve(dir, f)))) return null;
     } else if (step.kind === 'search') {
-      if (step.paths.some((p) => !isInsideReal(own, resolve(dir, p)) || sensitive(resolve(dir, p)) || (!known && PARENT_DIR.test(p)))) return null;
+      if (step.paths.some((p) => !inside(resolve(dir, p)) || sensitive(resolve(dir, p)) || (!known && PARENT_DIR.test(p)))) return null;
       if (!known && step.paths.some((p) => !existsSync(resolve(dir, p)))) sure = false;
     } else if (step.kind === 'readonly' && !NO_OPERANDS.test(step.text)) {
       sure &&= known || /^git\s/.test(step.text) || operandsExist(step.text, dir);
       const text = expandGlobs(step.text, dir, { dots: shell !== 'posix' });
-      if (text === null || !coordinatorReadOnly(text, { cwd: dir, roots: [own], shell, sensitive })) return null;
+      if (text === null || !coordinatorReadOnly(text, { cwd: dir, roots, shell, sensitive })) return null;
     }
   }
   return { tests: steps.some((s) => s.kind === 'test'), sure };
 }
 
+/** 会读文件内容的递归搜索工具。 */
+const SEARCHES_TEXT = /(?<![\w.-])(?:[ef]?grep|rg|ag|ack|findstr|Select-String|sls)(?![\w-])/i;
 const PARENT_DIR = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 /**
  * 一条放行的命令跑完，Claude 的 Shell 大概停在哪：写明的 cd 按顺序走；认不出的写法（cd -、变量、子 shell、后台）、走到项目外或不存在的，
@@ -2038,7 +2052,7 @@ export class RunSupervisor {
       if (request.kind === 'command' && SENSITIVE_GIT.test(request.command ?? '')) {
         const look = remoteLook(request.command!, own, request.cwd, live.shellDir);
         if (!look || ('command' in look && SENSITIVE_GIT.test(look.command))) return this.askApproval(live, request, 'sensitive');
-        if ('redacted' in look) return this.refuseWithNote(live, request, 'deny:git_remote_redacted', `远端地址里带着凭据，这条命令没有执行。去掉凭据后的结果：\n${look.redacted}\n去掉看远端地址的那一段，再运行其余部分。`);
+        if ('redacted' in look) return this.refuseWithNote(live, request, 'deny:git_remote_redacted', remoteNote(look, own));
         request = judgedAs(request, look.command);
       }
       // 叫醒看长任务结果的那一轮：只读这个子任务长任务的日志文件（在数据目录里，整个数据目录算敏感），只放行这几个文件本身（AU-14）
@@ -2058,6 +2072,7 @@ export class RunSupervisor {
       if (scripts && operation === 'run_command_in_worktree') operation = scripts.verdict.operation;
       // 写着项目里的路径，其实是指到项目外的链接，或者通配符会把文件名变成选项：按碰了项目外算（按词看的规则只看字面）
       if (operation === 'run_command_in_worktree' && request.kind === 'command' && [...new Set(request.cwd ? [request.cwd] : [live.shellDir ?? own, own])].some((dir) => strayOperand(request.command ?? '', dir, own, this.projectDirs(live)))) operation = 'write_outside_worktree';
+      if (operation === 'write_outside_worktree' && this.looksOutside(live, request)) request = { ...request, readsOutside: true };
       const plainRun = operation === 'run_command_in_worktree';
       // 只读工具要读允许范围之外的路径：按分层处理（2026-11-26 已定），不走下面的通用放行规则
       if (request.readPaths?.length) {
@@ -2344,6 +2359,7 @@ export class RunSupervisor {
     const project = store.grants.project(live.task.workspaceId);
     const scope = tightenScope(base, project);
     let op = grantOpFor(operation, request, { shell: request.shell, sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
+    if (op === 'write_outside' && request.readsOutside) op = 'read_outside';
     const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '', request.shell) ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
     // 盘点也一样：碰到敏感路径（例如别的工作树的 .git/config）只能你批；相对路径、git 的 HEAD:.env、-- .env 也算（2026-12-04）
@@ -2486,6 +2502,16 @@ export class RunSupervisor {
     // 记的目录可能不准（子助手有自己的 Shell）：从那里说不准就再按项目根目录看一遍。带通配符、在那里匹配得到东西的不再看：根目录下没事不等于那里没事
     const here = from(live.shellDir);
     return here?.sure || !live.shellDir || live.shellDir === live.worktree || globsHit(request.command ?? '', live.shellDir) ? here : ((root) => (root?.sure ? root : (here ?? root)))(from());
+  }
+
+  /** 每一段都认得是查看，只是有的看到项目外去了：看的东西都在、都不敏感，搜的目录里没有凭据。 */
+  private looksOutside(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+    if (request.kind !== 'command') return false;
+    const command = request.command ?? '';
+    const anywhere = [...new Set([live.worktree!, homedir(), tmpdir()].map((p) => parse(resolve(p)).root))];
+    const sensitive = (p: string) => this.sensitive(p) || (SEARCHES_TEXT.test(command) && !!statOf(p)?.isDirectory() && !isInsideReal(live.worktree!, p) && holdsCredentials(p, (f) => this.sensitive(f)));
+    const looks = safeSteps(command, live.worktree!, request.cwd, request.shell, sensitive, live.shellDir, anywhere);
+    return !!looks && !looks.tests;
   }
 
   private runsTests(live: LiveRun, request: RuntimeApprovalRequest): boolean {

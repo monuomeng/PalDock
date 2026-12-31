@@ -1,14 +1,19 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { dirLink, fileLink, NO_FILE_LINKS } from '../../../tests/links.js';
 import { expandGlobs, expandLooks, globsHit, strayOperand } from './glob-words.js';
 
 let dir: string;
+/** 项目外的目录，里面有一个普通文件 hosts。 */
+let outside: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'paldock-glob-'));
+  outside = mkdtempSync(join(tmpdir(), 'paldock-out-'));
+  writeFileSync(join(outside, 'hosts'), 'x');
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => [dir, outside].forEach((d) => rmSync(d, { recursive: true, force: true })));
 const put = (f: string) => (mkdirSync(join(dir, f, '..'), { recursive: true }), writeFileSync(join(dir, f), 'x'));
 
 it('匹配到的名字放回命令里要还是一个普通的词，有一个不合就整条不认', () => {
@@ -28,10 +33,10 @@ it('引号和通配符在同一个词里：整条不认；引号里的不展开'
   expect(expandGlobs('grep "a*" sub/lina.txt', dir)).toBe('grep "a*" sub/lina.txt');
 });
 
-it.skipIf(process.platform === 'win32')('工作树里共用的 node_modules 指到项目的主目录：给了那个目录就算项目里', () => {
+it('工作树里共用的 node_modules 指到项目的主目录：给了那个目录就算项目里', () => {
   for (const f of ['main/node_modules/dep/index.js', 'tree/a.ts', 'other/x']) put(f);
-  symlinkSync(join(dir, 'main/node_modules'), join(dir, 'tree/node_modules'));
-  symlinkSync(join(dir, 'other'), join(dir, 'main/node_modules/linked'));
+  dirLink(join(dir, 'main/node_modules'), join(dir, 'tree/node_modules'));
+  dirLink(join(dir, 'other'), join(dir, 'main/node_modules/linked'));
   const [tree, main] = [join(dir, 'tree'), join(dir, 'main')];
   expect(strayOperand('cat node_modules/dep/index.js', tree, tree, [tree, main])).toBe(false);
   expect(strayOperand('cat node_modules/dep/index.js', tree, tree)).toBe(true);
@@ -72,17 +77,24 @@ it('在那里匹配不匹配得到东西；换了目录、说不准的都算会'
   for (const c of ['cat sub/*', 'cd sub && cat *.md', 'cat "s"*', 'cat ../*']) expect(globsHit(c, dir), c).toBe(true);
 });
 
-it.skipIf(process.platform === 'win32')('写着项目里的路径、其实是指到外面的链接', () => {
+it.skipIf(NO_FILE_LINKS)('写着项目里的路径、其实是指到外面的链接', () => {
   for (const f of ['sub/a.txt', 'node_modules/a.txt', 'src/b.ts', '.venv/bin/x']) put(f);
-  for (const f of ['sub/notes', 'node_modules/dep', '.venv/bin/python']) symlinkSync('/etc/hosts', join(dir, f));
-  symlinkSync('/etc', join(dir, 'conf'));
-  symlinkSync(join(dir, 'src'), join(dir, 'inner'));
+  for (const f of ['sub/notes', 'node_modules/dep', '.venv/bin/python']) fileLink(join(outside, 'hosts'), join(dir, f));
+  dirLink(outside, join(dir, 'conf'));
+  dirLink(join(dir, 'src'), join(dir, 'inner'));
   for (const c of ['cat sub/notes', 'cat sub/*', 'cat sub/no?es', 'cat sub/n[o]tes', 'cat sub/{a.txt,notes}', 'cat sub/"no"*', 'cat "sub/notes"', 'cat<sub/notes', 'cd sub && cat *', 'cd sub; cat notes', 'cat conf/hosts', 'ls conf', 'x --file=sub/notes', '<sub/notes cat', 'cat node_modules/dep', 'cat .venv/bin/*', 'X=sub/notes cat a', 'python3 x.py sub/notes']) expect(strayOperand(c, dir, dir), c).toBe(true);
   for (const c of ['cat sub/a.txt', 'cat sub/*.txt', 'cat inner/b.ts', 'cat node_modules/a.txt', '.venv/bin/python -V', 'cd src && ../.venv/bin/python b.ts', 'grep -rn x sub', 'echo notes', 'cat /etc/hosts', "awk '{print $1}' sub/a.txt", 'find sub -name "*"', "grep '[a-z]*' sub/a.txt", 'git status']) expect(strayOperand(c, dir, dir), c).toBe(false);
 });
 
-it.skipIf(process.platform === 'win32')('链接指到项目外的照样展开成那个名字，由调用方按真实路径核对', () => {
+it('目录联接指到项目外（Windows 上不要权限就能建）', () => {
+  put('a.txt');
+  dirLink(outside, join(dir, 'junc'));
+  for (const c of ['cat junc/hosts', 'cat junc/*', 'ls junc', 'grep -rn x junc', 'cd junc && cat hosts']) expect(strayOperand(c, dir, dir), c).toBe(true);
+  expect(strayOperand('cat a.txt', dir, dir)).toBe(false);
+});
+
+it.skipIf(NO_FILE_LINKS)('链接指到项目外的照样展开成那个名字，由调用方按真实路径核对', () => {
   put('sub/a.txt');
-  symlinkSync('/etc/hosts', join(dir, 'sub/notes'));
+  fileLink(join(outside, 'hosts'), join(dir, 'sub/notes'));
   expect(expandGlobs('cat sub/*', dir)).toBe('cat sub/a.txt sub/notes');
 });

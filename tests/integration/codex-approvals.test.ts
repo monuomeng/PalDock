@@ -1,11 +1,12 @@
 // Codex 来问的都是要越过沙箱的（Windows 上沙箱用不了时每条都来）：宿主认得全的和 Claude 一样判，认不全的先交代批，
 // 留给用户的几类照旧问他。命令按 Codex 真的报上来的样子给：整个 shell 进程拼成一行。
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectGrantPatch } from '@paldock/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { REQUEST_IS_DATA } from '../../packages/application/src/coordinator.js';
 import { codexCommand, command, harness, until, type Ask, type FakeRun, type Harness } from './approval-harness.js';
+import { fileLink, NO_FILE_LINKS } from '../links.js';
 
 let h: Harness;
 afterEach(() => h.close());
@@ -95,11 +96,11 @@ it('用户批过「本任务内同范围」的：只管同一条命令、同一�
   expect(await h.handling(run, codexCommand(exe, cwd, 'powershell'))).toMatch(/^问你/);
 });
 
-describe.skipIf(process.platform === 'win32')('写着项目里、其实在外面的', () => {
+describe.skipIf(NO_FILE_LINKS)('写着项目里、其实在外面的', () => {
   it.each(ALL)('%s：不放行', async (who) => {
     const run = await start(who);
-    mkdirSync(join(h.repo, 'out'));
-    symlinkSync('/etc/hosts', join(h.repo, 'out/n.txt'));
+    writeFileSync(join(h.root, 'plain.txt'), 'x\n');
+    fileLink(join(h.root, 'plain.txt'), join(h.repo, 'out/n.txt'));
     for (const c of ['cat out/n.txt', 'cat out/*', 'cd out && head -2 *', 'npm test < out/n.txt']) expect(await ask(run, c), c).not.toMatch(/^放行/);
   });
 });

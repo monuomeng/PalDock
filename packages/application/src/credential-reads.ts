@@ -356,6 +356,12 @@ interface Found {
   complete: boolean;
 }
 
+/** 搜一个目录会不会扫到凭据；太大看不完的也算会。 */
+export function holdsCredentials(dir: string, sensitive: (path: string) => boolean): boolean {
+  const { files, complete } = sensitiveFiles(dir, sensitive);
+  return !complete || files.length > 0;
+}
+
 /** 项目里现在有哪些敏感文件。.git 里只有写着凭据的配置才算（每个仓库都有 .git/config，一般没有凭据）。 */
 function sensitiveFiles(root: string, sensitive: (path: string) => boolean): Found {
   const files: string[] = [];
@@ -438,21 +444,25 @@ const REMOTE_LOOK = /(?<![\w./\\-])git(\s+--no-pager)?\s+remote\s+(?:-v|--verbos
 /**
  * 看远端地址的点名写法（git remote -v、--verbose、get-url 名字）由宿主先在它会跑的目录里跑一遍：
  * 去掉凭据前后一字不差，说明没有凭据，返回换成 git remote（只列名字）的命令去走别的规则；有凭据的返回去掉凭据后的结果。
- * 执行器没报目录时按记下的位置和项目根各跑一遍，项目里别的仓库（子模块、嵌套的仓库）有一份配置带凭据也算有。
+ * 执行器没报目录时按记下的位置和项目根各跑一遍，项目里别的仓库（子模块、嵌套的仓库）有一份配置带凭据也算有；这时 others 是那几份配置，
+ * dir 是给出的结果来自哪个目录。
  * 别的写法、换了目录或环境变量的、宿主跑不成的返回 null，照旧按读 git 凭据问。
  */
-export function remoteLook(command: string, root: string, cwd?: string, hint?: string): { command: string } | { redacted: string } | null {
+export function remoteLook(command: string, root: string, cwd?: string, hint?: string): { command: string } | { redacted: string; dir: string; others: string[] } | null {
   const plain = command.replace(REMOTE_LOOK, 'git$1 remote');
   if (plain === command || /\bGIT_|\bHOME=|\bexport\b|\$env:|(?:^|[;&|]\s*)(?:cd|pushd|chdir|sl|Set-Location)\s/i.test(command)) return null;
   const outs: string[] = [];
-  for (const dir of new Set(cwd !== undefined ? [cwd] : [hint ?? root, root])) {
+  const dirs = [...new Set(cwd !== undefined ? [cwd] : [hint ?? root, root])];
+  for (const dir of dirs) {
     try {
       outs.push(execFileSync('git', ['remote', '-v'], { cwd: dir, encoding: 'utf8', timeout: 5_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }));
     } catch {
       return null;
     }
   }
-  const leaks = outs.find((out) => redactRemote(out) !== out);
-  if (leaks === undefined && (cwd !== undefined || sensitiveFiles(root, () => false).files.length === 0)) return { command: plain };
-  return { redacted: redactRemote(leaks ?? outs[0]!).trim() };
+  const leaks = outs.findIndex((out) => redactRemote(out) !== out);
+  const others = leaks >= 0 || cwd !== undefined ? [] : sensitiveFiles(root, () => false).files;
+  if (leaks < 0 && others.length === 0) return { command: plain };
+  const at = Math.max(leaks, 0);
+  return { redacted: redactRemote(outs[at]!).trim(), dir: dirs[at]!, others };
 }
