@@ -61,6 +61,7 @@ import {
   launchTarget,
   routeByGrant,
   scopeBrief,
+  tightenScope,
   scopeFingerprint,
   isAutoApproved, isGitWrite, outOfScope, readonlyDelegateBlock, delegableShape, type ShapeStep, testCommandOf, P1_DEFAULTS,
   commandWords,
@@ -1232,7 +1233,8 @@ export class RunSupervisor {
           ...(mcpServer ? { mcpServer } : {}),
           ...(live.run.model ? { model: live.run.model } : {}),
           ...(request.instructions ? { instructions: request.instructions } : {}),
-          ...(live.policy.isolation === 'readonly' ? { readOnly: true } : {}),
+          // 项目设成只读：可写角色也按只读沙箱起（Codex 沙箱里的改动不来问宿主，只能在这里挡）
+          ...(live.policy.isolation === 'readonly' || this.projectReadOnly(live) ? { readOnly: true } : {}),
           // 评估开关开着时协调助手那一轮不给 PowerShell：宿主的只读判断只认得 Bash 那种写法（监督线程 2026-12-09 定）；
           // Codex 不起自己的子代理（multi_agent）：子代理不走 PalDock 的派工，审批和沙箱都没验证过（重跑 B 第二段之后定）
           ...(this.coordinatorReadOnlyRound(live) ? { disallowedTools: ['PowerShell'], disabledFeatures: ['multi_agent'] } : {}),
@@ -1878,13 +1880,16 @@ export class RunSupervisor {
       }
       // 只读角色（调研、审阅）的 Claude 命令：宿主判定只读的、跑测试的才直接放行；别的命令可能写文件，
       // 按改文件走授权（能代批的交协调助手，否则问你；审阅没有任务授权，一律问你）（Willem 2026-12-04 09:46Z 选定）
-      const readonlyWrites = live.policy.isolation === 'readonly' && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !runsTestsIn(request.command ?? '', own, request.cwd ?? own);
+      // 项目设成只读时，所有角色和运行方式都一样（2026-12-31 Willem：项目授权是上限，自动放行不能绕过）
+      const locked = this.projectReadOnly(live);
+      const readonly = locked || live.policy.isolation === 'readonly';
+      const readonlyWrites = readonly && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !runsTestsIn(request.command ?? '', own, request.cwd ?? own);
       const auto =
         !uncertain &&
         !readonlyWrites &&
         live.policy.approval === 'worktree_auto' &&
         isAutoApproved(operation, { commandsAreSandboxEscapes: live.run.runtime !== 'claude' });
-      if (auto && !(live.policy.isolation === 'readonly' && operation === 'write_in_worktree')) {
+      if (auto && !(readonly && operation === 'write_in_worktree')) {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), `allow:${operation}`);
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
@@ -1892,9 +1897,12 @@ export class RunSupervisor {
       // 决定 83（评估开关后面）：这类命令里宿主排除不了的，交协调助手判；调研（有授权）和审阅（没有授权）一样走这里
       // 决定 84：awk 的 ~ 和 /正则/ 让整条命令按词看像碰项目外（write_outside_worktree），这种也进来，由 readonlyCommandAsk 的第二层去掉认出的字面量再判项目外
       const delegable = operation === 'run_command_in_worktree' || operation === 'write_outside_worktree';
-      const delegated = readonlyWrites && delegable && check === 'no' ? this.readonlyCommandAsk(live, request) : null;
+      const delegated = !locked && readonlyWrites && delegable && check === 'no' ? this.readonlyCommandAsk(live, request) : null;
       if (delegated) return this.askApproval(live, request, undefined, delegated);
-      if (live.grant) return this.routeByGrant(live, request, readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation);
+      const effective = readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation;
+      if (live.grant) return this.routeByGrant(live, request, effective);
+      // 单人、审阅没有任务授权：只读项目里的写同样问你，写明是项目设置，不能按「本任务内同范围」记住
+      if (locked && effective === 'write_in_worktree') return this.askApproval(live, request, undefined, this.readOnlyProjectAsk(live, request));
     }
     if (this.asksRemoteChange(live, request)) return;
     // 协调助手那一轮不跑测试（评估中，监督线程 2026-12-09）：测试会执行项目代码、可能在项目目录里写文件；
@@ -1989,7 +1997,8 @@ export class RunSupervisor {
    */
   private routeByGrant(live: LiveRun, request: RuntimeApprovalRequest, operation: OperationKind): void {
     const { store } = this.deps;
-    const scope = live.grant!;
+    // 开工以后项目授权收紧了，这一轮跟着收紧（放宽的等下一轮）
+    const scope = tightenScope(live.grant!, store.grants.project(live.task.workspaceId));
     let op = grantOpFor(operation, request, { sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
     const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '') ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
@@ -2015,6 +2024,17 @@ export class RunSupervisor {
     }
     const ask = { op, tier: scope.tiers[op], role: scope.role, goal: live.task.title, who: this.whoOf(live), target, upload, previous: exceptions };
     this.askApproval(live, request, undefined, { op, fingerprint, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: route === 'coordinator' && this.coordinatorAvailable(live) });
+  }
+
+  /** 项目授权现在是不是「只读」。每次都读最新的：干活途中改成只读，下一个请求就按只读判。 */
+  private projectReadOnly(live: LiveRun): boolean {
+    return this.deps.store.grants.project(live.task.workspaceId).access === 'readonly';
+  }
+
+  private readOnlyProjectAsk(live: LiveRun, request: RuntimeApprovalRequest): GrantAsk {
+    const target = request.kind === 'file_change' ? (request.paths ?? []).join('\n') : (request.command ?? request.summary);
+    const ask = { op: 'write', tier: 'ask_user', role: live.role, goal: live.task.title, who: this.whoOf(live), target, upload: false, previous: [] } as const;
+    return { op: 'write', fingerprint: null, purpose: grantPurpose(ask), content: grantContent(ask), toCoordinator: false };
   }
 
   /** 运行目标是一个现有文件时的内容哈希（同一个 EXE 才算同范围）；读不到或太大时为 null。 */

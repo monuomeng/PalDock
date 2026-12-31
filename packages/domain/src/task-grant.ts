@@ -59,6 +59,20 @@ export function deriveScope(
   };
 }
 
+const STRICTNESS: readonly GrantTier[] = ['allowed', 'delegable', 'ask_user'];
+
+/** 开工时算好的范围按项目现在的授权收紧：每一类取两边更严的；只收紧、不放宽。 */
+export function tightenScope(scope: TaskGrantScope, project: Pick<ProjectGrant, 'access' | 'approver' | 'network'>): TaskGrantScope {
+  const now = grantScope(project, scope.role);
+  const stricter = (a: GrantTier, b: GrantTier) => (STRICTNESS.indexOf(a) >= STRICTNESS.indexOf(b) ? a : b);
+  return {
+    ...scope,
+    tiers: Object.fromEntries((Object.keys(scope.tiers) as GrantOp[]).map((op) => [op, stricter(scope.tiers[op], now.tiers[op])])) as Record<GrantOp, GrantTier>,
+    writeDirs: project.access === 'readonly' ? [] : scope.writeDirs,
+    network: project.network === 'off' ? 'off' : scope.network,
+  };
+}
+
 /**
  * 一次审批请求按授权属于哪类操作（P4-15）。在现有分类上补三条：
  * - 只读盘点本仓库已登记的工作树（git worktree list / status / log、Get-Content … 只碰登记过的目录）→ inventory_worktrees；
