@@ -88,14 +88,13 @@ function deletes(command: string, from: readonly string[], hits: (word: string, 
 
 const DELETERS = /^(?:rm|rmdir|rd|del|erase|remove-item|ri|rimraf|del-cli|trash|unlink|shred)$/;
 const COPIERS = /^(?:cp|copy|copy-item|cpi|mv|move|move-item|mi)$/;
-/** cp、mv 写到哪：点明的 -Destination、-t，否则是最后一个操作数；那是个目录时，写的是里面同名的文件。 */
+/** cp、mv 写到哪：点明的 -Destination、-t 和最后一个操作数都看，不让一种顶掉另一种；那是个目录时，写的是里面同名的文件。 */
 function copiedTo(args: readonly string[]): string[] {
   const redirected = args.findIndex((a) => /^(?:\d|&)?[<>]/.test(a));
-  const valueOf = (option: RegExp) => args.flatMap((a, i) => (a.replace(option, '') === '' ? [args[i + 1] ?? ''] : option.test(a) && /[:=]/.test(a) ? [a.replace(option, '').slice(1)] : []));
-  const named = valueOf(/^-Dest\w*/i);
+  const valueOf = (option: RegExp) => args.flatMap((a, i) => (!option.test(a) ? [] : a.replace(option, '') === '' ? [args[i + 1] ?? ''] : /[:=]/.test(a) ? [a.replace(option, '').slice(1)] : []));
   const words = operands(args.slice(0, redirected < 0 ? undefined : redirected));
   const names = words.map((w) => w.split(/[\\/]/).at(-1)!);
-  return (named.length > 0 ? named : [...valueOf(/^(?:-t$|--target-directory)/), ...words.slice(1).slice(-1)]).flatMap((to) => [to, ...names.map((name) => `${to.replace(/[\\/]+$/, '')}/${name}`)]);
+  return [...valueOf(/^-Dest\w*/i), ...valueOf(/^(?:-t$|--target-directory)/), ...words.slice(1).slice(-1)].filter(Boolean).flatMap((to) => [to, ...names.map((name) => `${to.replace(/[\\/]+$/, '')}/${name}`)]);
 }
 /**
  * 输出重定向写到的文件。引号有几种读法，都算：bash（反斜杠转义，反引号是替换）、PowerShell（反引号转义）、

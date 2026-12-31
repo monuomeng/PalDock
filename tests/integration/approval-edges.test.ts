@@ -291,7 +291,8 @@ describe('换一份 package.json 跑脚本', () => {
     put('package.json', JSON.stringify({ scripts: { clear: 'rm .env', reset: 'cp .env.example .env', fill: 'npm run fill2', fill2: 'echo A=1 >> .env', sample: 'cp .env.example src/sample.txt', key: 'echo "KEY=$(uuidgen)" > ".env"', back: 'cp conf/.env .' } }));
     const asked = async (what: Ask, c: string) => {
       expect.soft(await h.handling(run, what), c).toBe('问你:null');
-      expect.soft(h.lastApproval().routed_to, c).toBeNull();
+      expect.soft(h.lastApproval(), c).toMatchObject({ routed_to: null, risk_level: 'high', purpose: '会删掉或改写真实的凭据文件（.env、密钥这类），一般不在 git 里，原来的内容找不回来。' });
+      expect.soft(h.store.db.get<{ result: string }>(`SELECT result FROM audit_log WHERE action = 'approval.auto' ORDER BY id DESC LIMIT 1`)?.result, c).toBe('ask:delete_credential');
     };
     for (const c of ['echo A=1 > .env', 'echo A=1 >> .env', '> .env', 'npm test > .env 2>&1', 'cat > .env <<EOF\nA=1\nEOF', 'cd conf && echo x > .env', 'bash -c "echo x > conf/.env"', 'cp src/a.ts .env', 'cp .env.example .env', 'mv src/a.ts conf/.env', 'echo "KEY=$(uuidgen)" >> "$PWD/.env"', 'echo "$(date)" > ".env" && echo "done"', 'printf "S=%s\\n" "`date`" > ".env"', 'echo x >& .env', 'cp --target-directory=. conf/.env']) await asked(command(c, h.repo), c);
     for (const c of ['"x" > .env', '"x" >> .env', '"KEY=$(New-Guid)" > ".env"', 'Copy-Item src/a.ts .env', 'cmd /c "echo x > .env"']) await asked({ ...command(c, h.repo), shell: 'powershell' }, c);

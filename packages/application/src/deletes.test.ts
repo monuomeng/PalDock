@@ -62,7 +62,11 @@ describe('改写已有的真实凭据文件', () => {
     ...['echo "KEY=$(uuidgen)" > ".env"', 'echo "KEY=$(uuidgen)" >> "$PWD/.env"', 'echo "KEY=$(uuidgen)" >> "$ROOT/.env"', 'echo "$(date)" > "packages/pa/.env"', 'printf "S=%s\\n" "$(openssl rand -hex 32)" > ".env"', 'echo "`date`" > ".env"', 'echo "a$(date)c" > .env 2> "err.log"', 'echo "$(date)" > .env "x"'],
     ...['echo "${A:-$(date)}" > ".env"', 'echo "$(date "+%F")" > ".env"', '(echo "$(date)" > ".env")', `bash -c 'echo "$(date)" > ".env"'`, 'echo "$(date)" > "$(pwd)/.env"', 'echo x > "$(git rev-parse --show-toplevel)/.env"', 'echo "a" "$(date)" > ".env" && echo "done"', '"KEY=$(New-Guid)" > ".env"', '"a`"$(New-Guid)" >> ".env"'],
     ...['echo x >& .env', 'echo x >&.env', 'cp packages/pa/.env .', 'cp -t . packages/pa/.env', 'cp --target-directory=. packages/pa/.env', 'cp --target-directory packages/pa .env', 'mv -f .env packages/pa/', 'Move-Item .env -Destination packages/pa', 'Copy-Item src/a.ts 2>$null -Destination .env', 'cp -T src/a.ts .env'],
+    // 几种读法都看：空的参数、不成立的选项不能顶掉最后一个操作数
+    ...['cp -Dest=x src/a.ts .env', `cp '' src/a.ts .env`, `cp src/a.ts .env ''`, 'cp -t dist src/a.ts .env', 'Copy-Item src/a.ts -Destination .env'],
     ...['cat > .env <<EOF\nA=1\nEOF', 'cat <<EOF >> .env\nA=1\nEOF', 'cat > src/a.ts <<EOF\nx\nEOF\necho x > .env', 'bash <<EOF\necho x > .env\nEOF', 'cat <<EOF | sh\necho x > .env\nEOF'],
+    // 喂给解释器的代码去跑的命令，和写别的文件的正文里会先跑的替换
+    ...[`python3 - <<'EOF'\nimport os\nos.system("cp src/a.ts .env")\nEOF`, 'cat > src/a.ts <<EOF\n$(cp src/a.ts .env)\nEOF', "@'\ncp src/a.ts .env\n'@ | powershell -Command -"],
     ...['cp src/a.ts .env', 'cp -f src/a.ts ./.env', 'cp .env.example .env', 'cp src/a.ts .env 2>/dev/null', 'cp a b packages/pa/.env', 'mv src/a.ts .env', 'copy /y a .env', 'Copy-Item src/a.ts .env -Force', 'Copy-Item -Destination .env -Path src/a.ts', 'mi src/a.ts -Destination:.env', 'env X=1 cp a .env', 'find . -name x | xargs cp a .env'],
   ])('算：%s', (command) => expect(found(command)).toBe(true));
   it.each([
