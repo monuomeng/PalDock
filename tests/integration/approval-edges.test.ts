@@ -161,11 +161,11 @@ describe('换一份 package.json 跑脚本', () => {
     put('packages/pb/.env', 'A_KEY=1\n');
     return run;
   };
-  const RUN_ALL = (name: string) => [`pnpm -r ${name}`, `pnpm --filter "p*" ${name}`, `pnpm recursive run ${name}`, `pnpm multi run ${name}`, `pnpm m run ${name}`, `pnpm m ${name}`, `npm run ${name} --workspaces`];
+  const RUN_ALL = (name: string) => [`pnpm -r ${name}`, `pnpm --filter "p*" ${name}`, `pnpm recursive run ${name}`, `pnpm multi run ${name}`, `pnpm m run ${name}`, `pnpm m ${name}`, `npm run ${name} --workspaces`, `npx lerna run ${name}`, `npx turbo run ${name}`, `turbo ${name}`, `pnpm turbo run ${name}`, `pnpm exec turbo run lint ${name}`, `npx nx run-many -t ${name}`, `npx nx run-many --target=${name}`, `npx nx run pb:${name}`];
 
   it.each<Who>(['单人', '开发', '审阅'])('%s：在所有包里跑，每种写法都按每个包的脚本判', async (who) => {
     let run = await workspace(who);
-    for (const c of [...RUN_ALL('rel'), 'pnpm --filter nope leak', 'pnpm recursive publish', 'pnpm m publish', 'pnpm m exec npm publish']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    for (const c of [...RUN_ALL('rel'), 'pnpm --filter nope leak', 'pnpm recursive publish', 'pnpm m publish', 'pnpm m exec npm publish', 'npx lerna version', 'npx nx release', 'rush publish']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
     // 每个包的测试都干净：和在一个包里跑测试一样，不问用户
     for (const c of RUN_ALL('test')) expect.soft(await ask(run, c), c).toMatch(who === '审阅' ? /^交协调助手:run_commands$/ : /^放行/);
     await h.close();
@@ -174,6 +174,12 @@ describe('换一份 package.json 跑脚本', () => {
       for (const c of RUN_ALL('test')) expect.soft(await ask(run, c), `${body}：${c}`).toMatch(/^(?:问你|拒绝)/);
       if (body !== 'cat .env') await h.close();
     }
+  });
+
+  it.each<Who>(['单人', '开发', '审阅'])('%s：脚本里再去别的包、别的脚本里跑，接着往里看', async (who) => {
+    const run = await workspace(who);
+    for (const c of ['npm run rel:all', 'npm run rel:turbo', 'npm run rel:m', 'npm run rel:one', 'npm run rel:pa', 'npm run rel:prefix', 'npm run rel:cd', 'npx run-s test rel:all', 'npx npm-run-all "rel:*"', 'npx concurrently "npm:rel:all"', 'npx concurrently "npm run rel:all"']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    for (const c of ['npm run test:all', 'npm run test:turbo']) expect.soft(await ask(run, c), c).toMatch(who === '审阅' ? /^交协调助手:run_commands$/ : /^放行/);
   });
 
   it('认不出去了哪里的 cd 之后：不当成项目根目录', async () => {

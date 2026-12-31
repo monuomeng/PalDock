@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { cdTarget, commandWords, gitAskOf, packageSwitch, remoteChangeOf, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
+import { cdTarget, commandWords, gitAskOf, packageSwitch, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, type CommandContext, type ScriptBody, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 
 /**
@@ -133,6 +133,9 @@ function packageNamed(words: readonly string[]): string | undefined {
   return named.length === 1 && named[0] ? named[0] : undefined;
 }
 
+const wordsIn = (text: string): string[] => text.split(/\s+/).slice(1).map((w) => w.replace(/["']/g, ''));
+const globName = (name: string): RegExp => new RegExp(`^${name.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*')}$`);
+
 /** 按真实路径解析（跟随链接，.. 是真实上级）；还不存在的按最近存在的上级算。 */
 export const realPath = (base: string, path: string): string | null => {
   try {
@@ -153,27 +156,57 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   const verdicts: ScriptsVerdict[] = [];
   const prints: ScriptLook['prints'] = [];
   let unclear: string | undefined;
+  const visited = new Set<string>();
   const run = (found: { path: string; scripts: Record<string, string> }, name: string) => {
+    const key = JSON.stringify([found.path, name]);
+    if (visited.has(key)) return;
+    visited.add(key);
     const at = dirname(found.path);
     const full = scriptBodies(name, found.scripts);
     if (full) verdicts.push(scriptsVerdict(full, { worktree: own, cwd: at, isInside: isInsideReal, realPath, shell }));
     else unclear = '脚本里有展开不了的写法';
     const read = full ?? [`pre${name}`, name, `post${name}`].flatMap((key) => (typeof found.scripts[key] === 'string' ? [{ name: key, body: found.scripts[key] }] : []));
-    bodies.push(...read);
+    for (const one of read) if (!bodies.some((b) => b.name === one.name && b.body === one.body)) bodies.push(one);
     for (const { body } of read) for (const s of segments(body) ?? []) if (PRINTS.test(s.text) || INLINE.test(s.text)) prints.push({ text: s.text, dir: at });
+    // 正文里又去跑别的脚本：换了包的、交给 turbo 这类去跑的，接着看
+    for (const { body } of read) follow(body, at);
   };
   let packages: ReturnType<typeof packagesIn> | undefined;
   /** 项目里每一份有这个脚本的；正文一样的只看一份。 */
-  const runEverywhere = (names: string[], which?: string) => {
-    const seen = new Set<string>();
+  const runEverywhere = (names: string[], which?: string, from: string = dir) => {
     const all = (packages ??= packagesIn(own));
     // 写明了一个包（目录或名字）、找得到的只看那一份
-    const named = which === undefined ? [] : all.filter((p) => p.name === which || (!lost && isInsideReal(dirname(p.path), resolve(dir, which)) && isInsideReal(resolve(dir, which), dirname(p.path))));
-    for (const found of named.length > 0 ? named : all) for (const name of names) {
-      const key = JSON.stringify([name, scriptBodies(name, found.scripts) ?? found.scripts[name]]);
-      if (!Object.hasOwn(found.scripts, name) || seen.has(key)) continue;
-      seen.add(key);
-      run(found, name);
+    const named = which === undefined ? [] : all.filter((p) => p.name === which || (!lost && isInsideReal(dirname(p.path), resolve(from, which)) && isInsideReal(resolve(from, which), dirname(p.path))));
+    for (const found of named.length > 0 ? named : all) runNamed(found, names);
+  };
+  const runNamed = (found: { path: string; scripts: Record<string, string> }, names: readonly string[]) => {
+    for (const script of Object.keys(found.scripts)) if (names.some((n) => n === script || (n.includes('*') && globName(n).test(script)))) run(found, script);
+  };
+  /** turbo、lerna、nx、npm-run-all 这类跑的脚本；是这类返回 true。 */
+  const runTasks = (text: string, at: string, elsewhere: boolean): boolean => {
+    const tasks = runnerTasks(text);
+    if (!tasks) return false;
+    const here = tasks.local && !elsewhere ? packageOf(at, own) : null;
+    if (here) runNamed(here, tasks.names);
+    else runEverywhere(tasks.names);
+    for (const inner of tasks.commands) follow(inner, at);
+    return true;
+  };
+  /** 正文里的一条命令：里面再跑的脚本。at 是它从哪个目录起跑。 */
+  const follow = (body: string, at: string) => {
+    for (const { text } of segments(body) ?? []) {
+      const to = cdTarget(text);
+      if (to !== null) at = resolve(at, to);
+      if (to !== null || runTasks(text, at, false)) continue;
+      const call = scriptCallOf(text);
+      if (call === null) continue;
+      if (call === 'unknown') {
+        const words = wordsIn(text);
+        runEverywhere(words, packageNamed(words), at);
+        continue;
+      }
+      const found = packageOf(at, own);
+      if (found) runNamed(found, [call.name]);
     }
   };
   if (cwd !== undefined) lost = false;
@@ -190,13 +223,14 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
       lost = true;
       continue;
     }
+    if (runTasks(text, dir, lost)) continue;
     const call = scriptCallOf(text);
     if (call === null) continue;
     if (call === 'unknown') {
       unclear = '看不出跑的是哪个包的脚本';
       // 脚本名混在选项和它们的值里认不准：每个词都当脚本名找一遍
-      const words = text.split(/\s+/).slice(1).map((w) => w.replace(/["']/g, ''));
-      runEverywhere([...new Set(words)], packageNamed(words));
+      const words = wordsIn(text);
+      runEverywhere(words, packageNamed(words));
       continue;
     }
     if (lost) {

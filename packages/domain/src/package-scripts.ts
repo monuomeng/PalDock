@@ -127,6 +127,37 @@ export function packageSwitch(segment: string): PackageSwitch | null {
 const MAX_NESTING = 3;
 /** 会再去跑别的脚本、名字从通配或配置里来的工具：展开不了。 */
 const SCRIPT_RUNNERS = /^(?:npm-run-all2?|run-s|run-p|concurrently|turbo|nx|lerna|wireit|rush)(?=\s|$)/i;
+const RUNNER_PREFIX = /^(?:(?:npx|pnpx|bunx|yarn|pnpm|npm)(?:\.cmd)?(?:\s+(?:exec|dlx|run|x|-y|--yes|--))*\s+)?/i;
+
+/** 替你去跑别的脚本的工具跑的是哪些：turbo run a b、lerna run a、nx run-many -t a，和只在本包里跑的 npm-run-all、run-s、concurrently。 */
+export interface RunnerTasks {
+  /** 可能是脚本名的词（只求多不求准，对不上的自然找不到）；带 * 的是通配。 */
+  names: string[];
+  /** 只跑自己这个包的脚本；否则每个包都跑。 */
+  local: boolean;
+  /** 整句写在引号里的命令（concurrently "npm run a"）。 */
+  commands: string[];
+  /** 看得出只是去跑脚本（turbo gen、nx g 这类会写文件的不是）。 */
+  plain: boolean;
+}
+
+export function runnerTasks(segment: string): RunnerTasks | null {
+  const text = withoutPrefix(segment.trim()).replace(RUNNER_PREFIX, '');
+  const tool = SCRIPT_RUNNERS.exec(text)?.[0].toLowerCase();
+  if (!tool) return null;
+  const rest = text.slice(tool.length);
+  const words = (rest.split(/\s--(?=\s|$)/)[0]!.match(WORD) ?? []).map((w) => w.replace(/["']/g, ''));
+  const sub = words.find((w) => !w.startsWith('-')) ?? '';
+  // 名字前后可能连着包名和配置：pa:rel:production、pa#rel、--target=a,b、npm:rel
+  const names = words.flatMap((w) => w.replace(/^-[^=]*=?/, '').split(/[\s,]+/)).flatMap((w) => [w, ...w.split('#').slice(1), ...[...w.matchAll(/:/g)].map((m) => w.slice(m.index + 1)), ...(tool === 'nx' ? w.split(':') : [])]);
+  return {
+    names: [...new Set(names.filter((n) => n !== ''))],
+    local: /^(?:npm-run-all2?|run-s|run-p|concurrently|wireit)$/.test(tool),
+    commands: tool === 'concurrently' ? [...rest.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2]!) : [],
+    plain: /^(?:turbo|lerna|nx)$/.test(tool) && (/^(?:run|run-many|affected)$/.test(sub) || (tool === 'turbo' && /^(?:test|build|lint|check|type-?check)(?::|$)/.test(sub))),
+  };
+}
+
 /**
  * npm 在 Windows 上用 cmd、别处用 sh 跑正文，两边读法不一样的都不认：^ 转义、%变量%、$ 变量和替换、反引号、换行、括号，
  * 反斜杠转义的引号，以及单引号里有分隔符的（cmd 不认单引号，'a && del x' 会真的分成两条）。
@@ -215,7 +246,7 @@ export function checksAsTests(command: string): string | null {
       return `${op ? ` ${op} ` : ''}npm test${tail}`;
     }
     const call = scriptCallOf(head);
-    const check = plainWords(head) && ((call !== null && call !== 'unknown') || (CHECKERS.test(head) && !REWRITES.test(head)));
+    const check = plainWords(head) && (runnerTasks(head)?.plain || (call !== null && call !== 'unknown') || (CHECKERS.test(head) && !REWRITES.test(head)));
     found ||= check;
     return `${op ? ` ${op} ` : ''}${check ? `npm test${tail}` : text}`;
   });

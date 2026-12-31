@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scriptBodies, scriptCallOf, scriptsVerdict } from './package-scripts.js';
+import { runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict } from './package-scripts.js';
 
 describe('scriptCallOf', () => {
   it('认出跑的是哪个脚本', () => {
@@ -19,6 +19,23 @@ describe('scriptCallOf', () => {
     for (const c of ['npm --prefix ../x test', 'npm test --prefix x', 'npm run build -w a', 'npm run build --workspaces', 'npm -C x run build', 'pnpm --filter a build', 'pnpm -r test', 'yarn --cwd x build', 'pnpm build --dir=x', 'npm run', 'npm run $X'])
       expect(scriptCallOf(c), c).toBe('unknown');
     for (const c of ['npm install', 'npm ci', 'pnpm add x', 'yarn install', 'node --test', 'npx vitest', 'npm']) expect(scriptCallOf(c), c).toBeNull();
+  });
+});
+
+describe('runnerTasks', () => {
+  it('替你跑脚本的工具：跑哪些、在哪些包里', () => {
+    const cases: [string, string[], boolean][] = [
+      ['npx turbo run build test --filter=web', ['build', 'test'], false], ['turbo build', ['build'], false], ['pnpm exec lerna run rel', ['rel'], false], ['npx --yes nx run-many -t a,b', ['a', 'b'], false],
+      ['nx run pa:rel:production', ['rel'], false], ['yarn turbo run pa#rel', ['rel'], false], ['run-s a "b:*"', ['a', 'b:*'], true], ['npx concurrently "npm:a" "npm run b"', ['a', 'b'], true],
+    ];
+    for (const [c, names, local] of cases) {
+      const tasks = runnerTasks(c)!;
+      expect(tasks.local, c).toBe(local);
+      expect(tasks.names, c).toEqual(expect.arrayContaining(names));
+    }
+    expect(runnerTasks('concurrently "npm run a" \'x b\'')!.commands).toEqual(['npm run a', 'x b']);
+    expect(['turbo run a', 'nx affected -t a', 'turbo gen a', 'nx g a'].map((c) => runnerTasks(c)!.plain)).toEqual([true, true, false, false]);
+    for (const c of ['npm test', 'node turbo.js', 'npx vitest run', 'cat turbo.json', 'turbocharge x']) expect(runnerTasks(c), c).toBeNull();
   });
 });
 

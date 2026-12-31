@@ -190,7 +190,10 @@ export const TOOL_RULES: Record<string, readonly ToolRule[]> = {
   mix: [subs('publish', 'hex.publish', 'hex.owner', 'hex.retire'), subs('credentials', 'hex.user')],
   deno: [subs('publish', 'publish'), subs('deploy', 'deploy')],
   jsr: [subs('publish', 'publish')],
-  lerna: [subs('publish', 'publish')],
+  // lerna version 默认会打标签并推上去；nx release 会改版本、打标签、发布
+  lerna: [subs('publish', 'publish', 'version')],
+  nx: [subs('publish', 'release')],
+  rush: [subs('publish', 'publish')],
   changeset: [subs('publish', 'publish')],
   'semantic-release': [all('publish')],
   'release-it': [all('publish')],
