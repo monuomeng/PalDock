@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { REQUEST_IS_DATA } from '../../packages/application/src/coordinator.js';
 import { toApprovalRequest as claudeAsks } from '../../packages/runtime-claude/src/event-mapping.js';
 import { toApprovalRequest as codexAsks } from '../../packages/runtime-codex/src/event-mapping.js';
-import { command, harness, until, type Ask, type FakeRun, type Harness } from './approval-harness.js';
+import { codexCommand, command, harness, until, type Ask, type FakeRun, type Harness } from './approval-harness.js';
 import { cdForms, dirLink, fileLink, NO_FILE_LINKS } from '../links.js';
 
 let h: Harness;
@@ -341,6 +341,21 @@ describe('换一份 package.json 跑脚本', () => {
     }
     if (who === '审阅' || who === '协调助手') return;
     for (const c of ['gcc -I/usr/include/x -L/usr/lib -o out src/a.c', 'g++ -isystem/usr/include -c src/a.cpp', 'grep -n -e/api/v1 src/a.ts', 'git log -S/api/v1/users -1', 'npm test -- -t/api/v1', 'tar -xzf a.tar']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+  });
+
+  it.each([['审阅', 'claude', /^问你/], ['开发', 'codex', /^交协调助手/]] as const)('%s（%s）：换了读法才认得是查看的，照原来的读法办，不因此少问', async (who, by, way) => {
+    h = await harness('current', { scripts: { test: 'node --test' } });
+    h.coordinator();
+    const run = who === '审阅' ? await h.roundOf('review', 'reviewer', by) : await h.roundOf('work', 'developer', by);
+    put('src/a.ts'), put('README.md');
+    // 目录写明：前面的 cd 不影响后面的
+    const at = (c: string) => h.handling(run, by === 'codex' ? codexCommand(c, h.repo) : ({ ...command(c, h.repo), shell: 'posix' } as Ask));
+    // Windows 上 //dev/null、//etc/hosts 是网络路径，先问了
+    const posix = process.platform !== 'win32';
+    for (const c of ['rg -g/src/a.ts TODO', 'find . -name/x/y', ...(posix ? ['cat README.md > //dev/null'] : [])]) expect.soft(await at(c), c).toMatch(way);
+    if (who !== '审阅') return;
+    expect.soft(await at('git -C /srv/repo status')).toMatch(/^交协调助手/);
+    for (const c of ['git -C/srv/repo status', 'git -C/srv/repo log -1', 'git -C/srv/repo show HEAD:config.yml', 'git -C//srv/repo status', 'git -C\\/srv/repo status', 'echo ok && git -C/srv/repo log -1', 'cd src && git -C/srv/repo status', "echo it's; git -C/srv/repo status", 'cd // && ls', 'du -sh //', ...(posix ? ['cat<//etc/hosts', 'sed -n 1p //etc/hosts', 'grep -rn TODO //srv/app', 'diff //etc/hosts README.md', 'rg --files //home/u'] : [])]) expect.soft(await at(c), c).toMatch(way);
   });
 
   it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：curl、wget 把输出丢到 /dev/null 的，和不写这个选项判得一样；别的路径照问', async (who) => {
