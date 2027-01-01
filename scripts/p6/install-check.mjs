@@ -38,13 +38,14 @@ async function until(ready, ms) {
   return !!(await ready());
 }
 
+/** 登记着的卸载项（HKCU 是当前用户，HKLM 是整台机器）。 */
+const entries = (hive) => json(`Get-ItemProperty '${hive}:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | ? { $_.DisplayName -like 'PalDock*' } | Select-Object DisplayName, DisplayVersion, Publisher, UninstallString`);
 /** 系统里登记的 PalDock：卸载项（当前用户和整台机器分开）、开机启动项、开始菜单里的快捷方式。 */
 function registered() {
   if (!windows) return { user: [], machine: [], login: null, shortcuts: [] };
-  const uninstall = (hive) => json(`Get-ItemProperty '${hive}:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | ? { $_.DisplayName -like 'PalDock*' } | Select-Object DisplayName, DisplayVersion, Publisher, UninstallString`);
   const [login = null] = json(`(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -ErrorAction SilentlyContinue).PalDock | ? { $_ }`);
   const shortcuts = json(`Get-ChildItem ([Environment]::GetFolderPath('Programs')), ([Environment]::GetFolderPath('Desktop')) -Recurse -Filter 'PalDock*.lnk' | % { $_.FullName }`);
-  return { user: uninstall('HKCU'), machine: uninstall('HKLM'), login, shortcuts };
+  return { user: entries('HKCU'), machine: entries('HKLM'), login, shortcuts };
 }
 const installDir = () => dirname(/^"([^"]+)"/.exec(registered().user[0]?.UninstallString ?? '')?.[1] ?? '');
 
@@ -78,13 +79,36 @@ async function rehearse(h) {
   return { code, seconds: Math.round((Date.now() - started) / 1000) };
 }
 
-/** 静默卸载（别的系统上只有它的第一步：请 PalDock 退出）：卸载程序先把自己拷到临时目录再跑，叫它的那个马上就返回，所以等安装目录没了。 */
+/** 目录里的东西；目录不在（或者正在删）就是没有。 */
+function files(dir) {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return undefined;
+  }
+}
+/** 还在跑的卸载程序：它把自己拷到临时目录再跑，名字是这几个。 */
+const uninstallers = () => json(`Get-Process | ? { $_.Name -in 'Un_A', 'Au_', 'Un' } | % { $_.Name }`);
+
+/**
+ * 静默卸载，返回还剩什么，空的就是卸干净了（别的系统上只有它的第一步：请 PalDock 退出）。
+ * 叫它的那个马上就返回，真正的卸载程序先删目录，再删快捷方式，最后才删登记：目录、登记、卸载程序自己都没了才算完。
+ */
 async function uninstall(dir, h) {
-  if (!windows) return (await rehearse(h)).code === 0;
-  const exe = readdirSync(dir).find((name) => /^Uninstall .*\.exe$/.test(name));
-  if (!exe) return false;
+  if (!windows) return (await rehearse(h)).code === 0 ? '' : 'PalDock 没退出';
+  const left = () => {
+    const found = files(dir);
+    if (found) return `目录 ${dir}（${found.slice(0, 8).join(' ')}）`;
+    return [...entries('HKCU').map((e) => `登记 ${e.UninstallString}`), ...uninstallers().map((name) => `进程 ${name}`)].join('、');
+  };
+  const exe = files(dir)?.find((name) => /^Uninstall .*\.exe$/.test(name));
+  if (!exe) return `没有卸载程序可跑，还剩：${left()}`;
   await wait(join(dir, exe), ['/S', '/currentuser'], h.env);
-  return until(() => !existsSync(dir), 120_000);
+  await until(() => !files(dir), 120_000);
+  let now = left();
+  console.log(`卸载：等完目录以后第一眼看，还剩：${now || '没有'}`);
+  await until(() => !now || !(now = left()), 60_000);
+  return now;
 }
 
 /** 看得到的窗口和里面的按钮（Win32，不用界面自动化：2026-12-24 第一次在 CI 上跑，它一个框都没点到，也没说为什么）。 */
@@ -386,7 +410,8 @@ const cases = {
     await d.closeMainWindow();
     // 收在托盘里、没有长任务：卸载也先请它退出
     const before = stats(d.dataRoot);
-    check(await uninstall(dir, d), `安装目录还在：${existsSync(dir) ? readdirSync(dir).slice(0, 8).join(' ') : ''}`);
+    const remains = await uninstall(dir, d);
+    check(!remains, `没卸干净：${remains}`);
     check(d.child.exitCode !== null && d.log().includes('quit: installer'), '不是平常那样退出的');
     const left = registered();
     check(left.user.length === 0 && left.shortcuts.length === 0 && !left.login, `留下了：${JSON.stringify(left)}`);
@@ -474,7 +499,8 @@ async function place(d, check, seen, dir) {
     await d.open(dir);
     seen.任务 = await finishTask(d, '写一个改动');
     await d.quit();
-    check(await uninstall(dir, d), '安装目录还在');
+    const remains = await uninstall(dir, d);
+    check(!remains, `没卸干净：${remains}`);
     check(neighbour.exitCode === null && neighbour.signalCode === null, '旁边目录里的程序被结束了');
   } finally {
     neighbour.kill();
@@ -494,15 +520,25 @@ for (const [name, run] of Object.entries(cases)) {
     problems.push(error.message);
   }
   if (problems.length && d.child) problems.push(`桌面日志末尾：${d.log().slice(-600)}`);
-  if (d.child) await stopApp(d.child);
-  // 每种都从没装过开始
-  if (windows) powershell(`Get-Process | ? { $_.Name -in 'Un_A', 'Au_', 'Un' } | Stop-Process -Force -ErrorAction SilentlyContinue`);
-  if (windows && installDir() !== '.') if (!(await uninstall(installDir(), d))) problems.push('收尾时没卸干净');
-  await d.close();
-  failed += problems.length ? 1 : 0;
-  const line = JSON.stringify({ case: name, 秒: Math.round((Date.now() - started) / 1000), ...seen, problems });
-  console.log(line);
-  if (out) writeFileSync(join(out, 'install-check.jsonl'), `${line}\n`, { flag: 'a' });
+  // 先打印这一种的结果，收尾出了什么事都不会把它盖掉
+  const print = (result) => {
+    const line = JSON.stringify({ case: name, ...result });
+    console.log(line);
+    if (out) writeFileSync(join(out, 'install-check.jsonl'), `${line}\n`, { flag: 'a' });
+  };
+  print({ 秒: Math.round((Date.now() - started) / 1000), ...seen, problems });
+  let messy = '';
+  try {
+    if (d.child) await stopApp(d.child);
+    // 每种都从没装过开始
+    if (windows) powershell(`Get-Process | ? { $_.Name -in 'Un_A', 'Au_', 'Un' } | Stop-Process -Force -ErrorAction SilentlyContinue`);
+    if (windows && installDir() !== '.') messy = await uninstall(installDir(), d);
+    await d.close();
+  } catch (error) {
+    messy = error.message;
+  }
+  if (messy) print({ 收尾时没卸干净: messy });
+  failed += problems.length || messy ? 1 : 0;
 }
 removeTemp(work);
 console.log(failed ? `${failed} 种没达到预期` : '都达到预期');
