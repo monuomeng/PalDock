@@ -9,6 +9,13 @@ describe('只能由用户批的几类', () => {
     expect(userOnly('cat //nas/a/b', 'posix')).toBeNull();
     expect(userOnly('cat //nas/a/b', 'posix', true)?.kind).toBe('network_path');
   });
+  it('bash 里用反斜杠写的网络路径：Windows 上和 PowerShell 里一样算，搜索词和打印的字不算', () => {
+    for (const c of ["cat '\\\\nas\\a\\b'", 'cat \\\\\\\\nas\\\\a\\\\b', 'cp a "\\\\\\\\nas\\\\a\\\\"', "bash -c \"ls '\\\\\\\\nas\\\\a'\""]) {
+      expect(userOnly(c, 'posix', true)?.kind, c).toBe('network_path');
+      expect(userOnly(c, 'posix'), c).toBeNull();
+    }
+    for (const c of ["grep '\\\\foo\\bar' a", "sed 's/\\\\a\\b/x/' a", "printf '\\\\n\\tx'", 'cat "\\\\nas\\a"', "cat 'C:\\a\\b'"]) expect(userOnly(c, 'posix', true), c).toBeNull();
+  });
   it('只写了主机名的也算；正则、Git Bash 里写给 Windows 程序的开关不算', () => {
     for (const c of ['gci \\\\nas', 'gci "\\\\nas\\"', 'net view \\\\nas', 'gci //nas']) expect(userOnly(c, 'powershell')?.kind, c).toBe('network_path');
     for (const c of ['rg \\\\bTODO a.md', "'a' -match '\\\\d'", 'sls \\\\w a.md', 'echo //todo']) expect(userOnly(c, 'powershell'), c).toBeNull();

@@ -257,16 +257,20 @@ export interface ScriptsVerdict {
   remote: RemoteChange | null;
   git: GitFinding | null;
   operation: OperationKind;
+  /** 正文里有删目录、删一批东西的，不管在不在项目里（操作类型只报最重的一种，碰到项目外时看不出来）。 */
+  deletes?: true;
 }
 
 /** 几段正文合起来属于哪一类：远程变更、要问的 git、最重的操作类型。ctx.cwd 是 package.json 所在的目录。 */
 export function scriptsVerdict(bodies: readonly ScriptBody[], ctx: CommandContext): ScriptsVerdict {
   const operations = bodies.map(({ body }) => classifyCommand(body, ctx));
+  const anywhere = { ...ctx, isInside: () => true };
   const first = <T>(find: (body: string) => T | null): T | null => bodies.reduce<T | null>((found, { body }) => found ?? find(body), null);
   return {
     remote: first(remoteChangeOf),
     git: first(gitAskOf),
     operation: SEVERITY.find((kind) => operations.includes(kind)) ?? 'run_command_in_worktree',
+    ...(bodies.some(({ body }) => classifyCommand(body, anywhere) === 'delete_in_worktree') ? { deletes: true } : {}),
   };
 }
 

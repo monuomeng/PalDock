@@ -301,6 +301,35 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of ['echo x > .env.example', 'echo x > notes.md', 'npm test > out.log 2>&1', 'cat > src/a.ts <<EOF\nx\nEOF', 'cp .env.example src/.env', 'npm run sample', 'echo "$(date)" > "notes.md"', 'echo "KEY=$(uuidgen)" > ".env.example"', 'echo "KEY=$(uuidgen)" > "src/.env"']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：路径开头多写斜杠的，和写一个斜杠的判得一样；不会因为换了读法少问', async (who) => {
+    const run = await workspace(who);
+    put('package.json', JSON.stringify({ scripts: { out: 'cp README.md //tmp/', wipe: 'rm -rf //data/old', wipe1: 'rm -rf /data/old', pack: 'iscc //DAppVersion=1.0 a.iss', test: 'node --test' } }));
+    const level = (result: string) => (result.startsWith('放行') ? 0 : result.startsWith('交') ? 1 : 2);
+    put('scripts/check.sh', 'echo ok\n');
+    // Windows 上这一条先按网络路径问了
+    if (process.platform !== 'win32' && (who === '单人' || who === '开发')) expect.soft(await h.handling(run, { ...command('sh scripts/check.sh && npm test -- -t "//x/y keeps slashes"', h.repo), shell: 'posix' } as never)).toMatch(/^放行/);
+    // 先问两个斜杠的：同一个文件第一次读和第二次读的答复不一样
+    for (const c of ['cat /etc/hosts', 'ls /', 'cat "/home/u/notes.txt"', 'cat /home/u/.ssh/id_rsa', 'cat /srv/app/.env', 'echo x > /tmp/out.txt', 'cp README.md /tmp/', 'rm -rf /data/old', 'rm -rf /data', 'cd /tmp && rm -rf x', 'git -C /srv/repo status', 'node /tmp/x.js', 'bash -c "cat /etc/hosts"']) {
+      const single = await ask(run, c);
+      expect.soft(level(single), c).toBeGreaterThan(0);
+      for (const more of ['//', '///']) {
+        const twice = c.replace(/(?<=[\s"])\//, more);
+        // Windows 上 //data 是主机名，不是 /data
+        if (process.platform === 'win32' && /\s\/\/data$/.test(twice)) continue;
+        expect.soft(level(await ask(run, twice)), twice).toBeGreaterThanOrEqual(level(single));
+        expect.soft(h.lastApproval().grant_op, twice).not.toBe('delete_in_project');
+      }
+    }
+    for (const c of ['npm run wipe', 'npm run wipe1', ...(who === '单人' || who === '开发' ? ['npm run out'] : [])]) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    // 原来认不出是只读的，在审阅轮按改文件问用户
+    if (who === '审阅') for (const c of ['sed -n 1p //etc/hosts', 'grep -rn TODO //srv/app', 'cat README.md > //dev/null']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    if (who === '审阅' || who === '协调助手') return;
+    for (const c of ['rg "//api/v1" src', 'grep -n "// TODO" src/a.ts', 'echo "see //docs/x.md"', 'cmd //c dir', 'taskkill //F //IM node.exe', 'netstat //ano', 'ls src//a.ts', 'npm test -- --grep "//"', 'git ls-files | xargs grep -n "//"', 'find src -name "*.ts" | xargs grep -n "//TODO"', `node -e "console.log('//x/y')"`]) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+    // 名单里没有的程序：Windows 上写两个斜杠的是开关，别处就是路径
+    for (const c of ['iscc //DAppVersion=1.0 a.iss', 'cl //W4 src/a.cpp', './Setup.exe //S', 'docker exec web ls //app', 'npm run pack']) expect.soft(await ask(run, c), c).toMatch(process.platform === 'win32' ? /^放行/ : /^问你/);
+    for (const c of ['iscc //O//srv/share a.iss', 'a.exe //S; rm -rf ///old', 'cp README.md //tmp']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+  });
+
   it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：代码从标准输入喂给解释器的，正文和 -e 带的一样看；喂给别的程序的不看', async (who) => {
     const run = await workspace(who);
     for (const f of ['.env', 'conf/.env', 'src/a.ts']) put(f, 'A_KEY=1');

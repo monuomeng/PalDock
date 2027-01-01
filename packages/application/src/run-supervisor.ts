@@ -76,9 +76,11 @@ import {
   readsWithGit,
   withoutHarmlessVars,
   environmentCalls,
+  isGitBashSwitch,
   isNetworkPath,
   networkNote,
   plainPatterns,
+  singleSlashed,
   plainPowershell,
   CD_WORD,
   userOnly,
@@ -196,9 +198,14 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
 }
 
 /** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它；script 是 Codex 套在 shell 外壳里的那一段；readsOutside 是每一段都认得是查看、只是看的在项目外；printsCredentials 是会打印名字像凭据的变量（按脱敏之前的原文看，脱敏会把 ${API_KEY:…} 冒号后面换掉）。 */
-type Judged = RuntimeApprovalRequest & { original?: string; script?: string; readsOutside?: true; printsCredentials?: true; userOnly?: UserOnly; decoded?: string };
+type Judged = RuntimeApprovalRequest & { original?: string; slashed?: string; script?: string; readsOutside?: true; printsCredentials?: true; userOnly?: UserOnly; decoded?: string };
 const originalOf = (request: Judged): string => request.original ?? request.command ?? '';
 const judgedAs = (request: Judged, command: string): Judged => (command === request.command ? request : { ...request, command, original: originalOf(request) });
+/** 去掉路径开头多写的斜杠以前是另一种读法的（slashed）：两种读法都符合才算。 */
+const bothReadings = (request: Judged, test: (request: Judged) => boolean): boolean => {
+  const { slashed, ...one } = request;
+  return test(one) && (slashed === undefined || test({ ...one, command: slashed }));
+};
 
 /** 整条命令一行就能给席位看全：没有换行和看不见的字符，也不超长（席位看到的和要执行的是同一段文字）。 */
 const readableWhole = (request: Judged) => {
@@ -2039,17 +2046,27 @@ export class RunSupervisor {
     if (request.kind === 'command' && request.command) request = judgedAs(request, plainPatterns(request.command, request.shell));
     const his = network !== undefined && !onNetwork ? networkNote(network) : request.kind === 'command' ? (userOnly(plainPatterns(raw, request.shell), request.shell, windows, !onNetwork) ?? userOnly(request.command ?? '', request.shell, windows, !onNetwork) ?? ([raw, request.command ?? ''].some(elevatesBehind) ? { kind: 'elevated' as const, note: '要换成管理员身份运行。' } : null) ?? (encoded?.unread ? { kind: 'encoded' as const, note: '命令是编码过的，解不出里面写的是什么。' } : null)) : null;
     if (his) request = { ...request, userOnly: his };
-    // Windows 上一个文件有好几种写法（短文件名、/c/x）：都换成真名再判
-    if (windows && his?.kind !== 'network_path' && live.ownDir) {
-      const long = (p: string) => (isNetworkPath(p) ? p : longPath(plainNames(p), request.cwd ?? live.ownDir));
-      request = { ...request, ...(request.cwd ? { cwd: long(request.cwd) } : {}), ...(request.readPaths ? { readPaths: request.readPaths.map(long) } : {}), ...(request.paths ? { paths: request.paths.map(long) } : {}) };
-      if (request.kind === 'command' && request.command) request = judgedAs(request, windowsWords(request.command, request.shell, dirsFrom(request.command, [request.cwd ?? live.shellDir ?? live.ownDir, live.ownDir])));
-    }
-    if (request.kind === 'command' && request.command && request.shell !== 'posix') request = judgedAs(request, environmentCalls(request.command));
-    // echo $HOME 这类只打印几个无害变量的，按打印普通文字判
-    if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command, envValue));
+    const plain = (asked: Judged): Judged => {
+      let request = asked;
+      // Windows 上一个文件有好几种写法（短文件名、/c/x）：都换成真名再判
+      if (windows && his?.kind !== 'network_path' && live.ownDir) {
+        const long = (p: string) => (isNetworkPath(p) ? p : longPath(plainNames(p), request.cwd ?? live.ownDir));
+        request = { ...request, ...(request.cwd ? { cwd: long(request.cwd) } : {}), ...(request.readPaths ? { readPaths: request.readPaths.map(long) } : {}), ...(request.paths ? { paths: request.paths.map(long) } : {}) };
+        if (request.kind === 'command' && request.command) request = judgedAs(request, windowsWords(request.command, request.shell, dirsFrom(request.command, [request.cwd ?? live.shellDir ?? live.ownDir, live.ownDir])));
+      }
+      if (request.kind === 'command' && request.command && request.shell !== 'posix') request = judgedAs(request, environmentCalls(request.command));
+      // echo $HOME 这类只打印几个无害变量的，按打印普通文字判
+      if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command, envValue));
+      return request;
+    };
+    // 路径开头多写几个斜杠的，和写一个的是同一个地方：按写一个的判，原来的读法留着，放行的那几条两种读法都要过（bothReadings）。
+    // 网络路径上面已经认过；项目自己就在网络路径上的，那里的路径原样留着；Windows 上写给程序的开关（//S）也留着
+    const single = request.kind === 'command' && request.command ? singleSlashed(request.command, request.shell, (word) => (onNetwork && isNetworkPath(word)) || (windows && isGitBashSwitch(word))) : request.command;
+    const slashed = single === request.command ? undefined : plain(request).command;
+    request = plain(single === undefined ? request : judgedAs(request, single));
     if (live.run.runtime === 'claude' && request.kind === 'command' && request.command && request.cwd === undefined) live.shellAsks.set(request.nativeRequestId, request.command);
-    if (live.ownDir && request.kind === 'command' && request.command) request = judgedAs(request, inPackageDirs(request.command, live.ownDir, request.cwd ?? live.shellDir ?? live.ownDir, request.cwd === undefined && !!live.shellLost));
+    const inDirs = (command: string) => (live.ownDir ? inPackageDirs(command, live.ownDir, request.cwd ?? live.shellDir ?? live.ownDir, request.cwd === undefined && !!live.shellLost) : command);
+    if (request.kind === 'command' && request.command) request = { ...judgedAs(request, inDirs(request.command)), ...(slashed !== undefined ? { slashed: inDirs(slashed) } : {}) };
     // 宿主直接放行（2026-11-25 / 11-26 已定：Windows 上可写角色「不隔离」，不逐条审批）：worktree 内的文件改动，
     // 以及 Claude 在 worktree 内跑的普通命令。Codex 的 workspace-write 沙箱本来就不会为这些来要审批，它来审批的命令
     // 都是要越过沙箱的，照旧审批；不认识的执行器同样按越过沙箱对待。规则见 domain 的 classifyCommand / isAutoApproved。
@@ -2174,7 +2191,7 @@ export class RunSupervisor {
       // 只读命令按协调助手那条判断放行（只碰这一轮的工作目录和项目目录里不敏感的路径），跑测试的放行；
       // 别的命令、读别处的、说不准的和其他种类的权限请求一律问你（改文件上面已拒）
       if (live.reply) {
-        if (request.kind === 'command' && this.staysInProject(live, request) && (this.replyReadsOnly(live, request.command ?? '', request.cwd ?? own, request.shell) || this.justLooks(live, request) || (plainRun && runsTestsIn(request.command ?? '', own, request.cwd ?? own)))) {
+        if (request.kind === 'command' && bothReadings(request, (r) => this.staysInProject(live, r) && (this.replyReadsOnly(live, r.command ?? '', r.cwd ?? own, r.shell) || this.justLooks(live, r) || (plainRun && runsTestsIn(r.command ?? '', own, r.cwd ?? own))))) {
           this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:reply_readonly');
           return this.reply(live, request.nativeRequestId, 'allow_once');
         }
@@ -2185,14 +2202,14 @@ export class RunSupervisor {
       // 项目设成只读时，所有角色和运行方式都一样（2026-12-31 Willem：项目授权是上限，自动放行不能绕过）
       const locked = this.projectReadOnly(live);
       const readonly = locked || live.policy.isolation === 'readonly';
-      const readonlyWrites = readonly && live.run.runtime === 'claude' && request.kind === 'command' && check !== 'readonly' && !this.runsTests(live, request) && !this.looks(live, request)?.sure;
+      const readonlyWrites = readonly && live.run.runtime === 'claude' && request.kind === 'command' && !bothReadings(request, (r) => readOnlyCheck(r.command ?? '', r.shell).kind === 'readonly' || this.runsTests(live, r) || !!this.looks(live, r)?.sure);
       // 只读的轮次跑测试：脚本展开不全、或和任务开始时不一样的，交代批看一眼
       if (readonly && plainRun && scripts && !readonlyWrites && live.run.runtime === 'claude') {
         const why = scripts.unclear ?? (scriptsChanged(own, request.cwd ?? live.shellDir, live.subtask.baseCommit) ? 'package.json 里的脚本和任务开始时不一样' : undefined);
         if (why && manyLines(request) && this.askToSplit(live, request)) return;
         if (why) return this.askApproval(live, request, undefined, { op: 'run_commands', fingerprint: null, purpose: `${READONLY_COMMAND_PURPOSE(this.whoOf(live))}（${why}）${scriptText(scripts)}`, toCoordinator: !locked && this.coordinatorAvailable(live, request) && this.deps.store.grants.project(live.task.workspaceId).approver !== 'me' && readableWhole(request) });
       }
-      const writerTests = live.run.runtime === 'codex' && !readonly && plainRun && operation === 'run_command_in_worktree' && !scripts?.unclear && this.runsTests(live, request);
+      const writerTests = live.run.runtime === 'codex' && !readonly && plainRun && operation === 'run_command_in_worktree' && !scripts?.unclear && bothReadings(request, (r) => this.runsTests(live, r));
       const auto =
         !uncertain &&
         !readonlyWrites &&
@@ -2206,7 +2223,8 @@ export class RunSupervisor {
       if (readonlyWrites && READONLY_ROLE_OTHER_COMMANDS === 'ask_user') return this.askApproval(live, request, undefined);
       // 决定 83（评估开关后面）：这类命令里宿主排除不了的，交协调助手判；调研（有授权）和审阅（没有授权）一样走这里
       // 决定 84：awk 的 ~ 和 /正则/ 让整条命令按词看像碰项目外（write_outside_worktree），这种也进来，由 readonlyCommandAsk 的第二层去掉认出的字面量再判项目外
-      const delegable = operation === 'run_command_in_worktree' || operation === 'write_outside_worktree';
+      // 正文里删一批东西、又碰到项目外的：和只删项目里的一样问用户
+      const delegable = operation === 'run_command_in_worktree' || (operation === 'write_outside_worktree' && !scripts?.verdict.deletes);
       const scope = this.scopeOf(live);
       // 对话里只读的助手（团队的协调助手、只读的单人助手）：确定只读、只碰项目里不敏感的，宿主放行
       if (this.coordinatorRunsTests(live, request)) {
@@ -2220,10 +2238,12 @@ export class RunSupervisor {
         this.deps.store.audit.append(actor, 'approval.auto', request.summary.slice(0, 200), 'allow:coordinator_readonly');
         return this.reply(live, request.nativeRequestId, 'allow_once');
       }
-      const delegated = !locked && scope && readonlyWrites && delegable && check === 'no' ? this.readonlyCommandAsk(live, request, scripts) : null;
+      const delegated = !locked && scope && readonlyWrites && delegable && check === 'no' && bothReadings(request, (r) => this.readonlyCommandAsk(live, r, scripts) !== null) ? this.readonlyCommandAsk(live, request, scripts) : null;
       if (delegated) return this.askApproval(live, request, undefined, delegated);
       if (readonlyWrites && delegable && manyLines(request) && this.askToSplit(live, request)) return;
       const effective = readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation;
+      // 不去掉斜杠就认不出是只读的，原来按改文件问用户：不因为换了读法改成交代批
+      if (readonlyWrites && request.slashed !== undefined) delete (request = { ...request }).readsOutside;
       if (scope) return this.routeByGrant(live, request, effective, scope, scripts);
     }
     if (this.asksRemoteChange(live, request)) return;
@@ -2334,6 +2354,7 @@ export class RunSupervisor {
    * 代批席位、开工会这些什么都不能批的轮次也放行它。
    */
   private justLooks(live: LiveRun, request: Judged): boolean {
+    if (request.slashed !== undefined) return bothReadings(request, (r) => this.justLooks(live, r));
     const root = live.ownDir;
     if (!root || request.beyondCommand || request.userOnly) return false;
     const sensitive = (p: string) => this.sensitive(p);
@@ -2449,7 +2470,8 @@ export class RunSupervisor {
   }
 
   /** 评估开关开着、协调助手的对话 Run（没有任务授权、不是个人空间）要跑的命令，按 coordinatorReadOnly 判断能不能直接放行。 */
-  private coordinatorReadsProject(live: LiveRun, request: RuntimeApprovalRequest): boolean {
+  private coordinatorReadsProject(live: LiveRun, request: Judged): boolean {
+    if (request.slashed !== undefined) return bothReadings(request, (r) => this.coordinatorReadsProject(live, r));
     if (request.kind !== 'command' || !request.command || !this.readsOnlyRound(live)) return false;
     const root = longPath(this.deps.store.tasks.getWorkspace(live.task.workspaceId)?.rootPath ?? '');
     if (!root || !this.staysInProject(live, request)) return false;
@@ -2468,10 +2490,12 @@ export class RunSupervisor {
     // 开工以后项目授权收紧了，这一轮跟着收紧（放宽的等下一轮）
     const project = store.grants.project(live.task.workspaceId);
     const scope = tightenScope(base, project);
-    let op = grantOpFor(operation, request, { shell: request.shell, sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal });
+    const judging = { shell: request.shell, sandboxEscape: live.run.runtime !== 'claude', worktrees: scope.readDirs, isInside: isInsideReal };
+    let op = grantOpFor(operation, request, judging);
     if (op === 'write_outside' && request.readsOutside) op = 'read_outside';
     // 目录写着在项目里、真实位置在外面：不是盘点自己的工作树
     if (op === 'inventory_worktrees' && !this.staysInProject(live, request)) op = 'read_outside';
+    if (op === 'inventory_worktrees' && request.slashed !== undefined && grantOpFor(operation, { ...request, command: request.slashed }, judging) !== op) op = 'read_outside';
     const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '', request.shell) ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
     // 盘点也一样：碰到敏感路径（例如别的工作树的 .git/config）只能你批；相对路径、git 的 HEAD:.env、-- .env 也算（2026-12-04）

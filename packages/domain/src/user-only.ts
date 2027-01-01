@@ -83,10 +83,20 @@ function scriptsIn(text: string): WrappedScript[] {
   });
 }
 
+/** bash 读出来的词：单引号里原样，双引号里和引号外的反斜杠是转义。 */
+const unescaped = (word: string, quote: string): string => (quote === "'" ? word : word.replace(quote === '"' ? /\\(["\\$`])/g : /\\(.)/g, '$1'));
+
 function networkIn(command: string, shell: CommandShell | undefined): string | undefined {
   const text = maskFilterPatterns(command, shell);
   for (const m of text.matchAll(/"[^"]*"|'[^']*'|[^\s;|&<>(),='"]+/g)) {
-    const word = m[0].replace(/^["']|["']$/g, '').replace(/^(?:[\w.]+\\)?FileSystem::/i, '');
+    const written = m[0].replace(/^["']|["']$/g, '');
+    const word = shell === 'posix' && /\\/.test(written) ? unescaped(written, m[0][0]!) : written.replace(/^(?:[\w.]+\\)?FileSystem::/i, '');
+    if (shell === 'posix' && word.startsWith('\\')) {
+      // 搜索词、要打印的格式里也常有反斜杠：只认别的命令的参数，还要写到共享名
+      const program = text.slice(0, m.index).split(/[;|&\n({]/).at(-1)!.trimStart();
+      if (isNetworkPath(word) && !HOST_ONLY.test(word) && !/\s/.test(word.split('\\')[2]!) && !SEARCHERS.test(program) && !/^(?:echo|printf|node|python[\d.]*|perl|ruby|php)\b/i.test(program)) return word;
+      continue;
+    }
     if (!isNetworkPath(word) || /\s/.test(word.split(/[\\/]/)[2] ?? '') || (shell === 'posix' && !word.startsWith('//'))) continue;
     if (HOST_ONLY.test(word)) {
       const head = text.slice(0, m.index).split(/[;|&\n({]/).at(-1)!.trimStart();
@@ -99,7 +109,7 @@ function networkIn(command: string, shell: CommandShell | undefined): string | u
 
 /** network 为 false：项目自己就在网络路径上，那一类不问，剪贴板和提权照旧。 */
 export function userOnly(command: string, shell?: CommandShell, windows = false, network = true, depth = 0): UserOnly | null {
-  // bash 里 \\ 是转义出来的一个反斜杠，//a/b 只有在 Windows 上才是网络路径
+  // bash 写的网络路径（//a/b、'\\\\a\\b'）只有在 Windows 上才是，Linux 上是本机的位置
   const found = network && (shell !== 'posix' || windows) ? networkIn(command, shell) : undefined;
   if (found) return networkNote(found);
   const readings = plainQuotes(command).map(code);

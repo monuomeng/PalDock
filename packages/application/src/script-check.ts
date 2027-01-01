@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { CD_WORD, cdTarget, commandWords, fedCommands, gitAskOf, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
+import { CD_WORD, cdTarget, commandWords, fedCommands, gitAskOf, isGitBashSwitch, listsDependencies, ownWords, packageSwitch, programsOf, remoteChangeOf, runnerTasks, scriptBodies, scriptCallOf, scriptsVerdict, segments, singleSlashed, withoutPrefix, wrappedScripts, type CommandContext, type ScriptBody, type ScriptCall, type ScriptsVerdict } from '@paldock/domain';
 import { isInsideReal, realOrNearest } from '@paldock/platform';
 import { dynamicNames, isComputed } from './dynamic-names.js';
 import { deletesCredentials, deletesRoot, overwritesCredentials } from './deletes.js';
@@ -35,6 +35,9 @@ const PRINTS = /^(?:cat|type|head|tail|less|more|printenv|env|set|grep|sed|awk|b
 
 /** 启动时另给目录的：env -C D、Start-Process -WorkingDirectory D、start /d D。 */
 const STARTS_ELSEWHERE = /(?:^|[\s;&|({"'])(?:(?:env|mise|uv|poetry|conda|mamba|micromamba)\s(?:[^;|&]*\s)?(?:-C|--chdir|--cwd|--cd|--directory)(?![\w-])|(?:saps|start|Start-Process)\s(?:[^;|&]*\s)?(?:-wo[a-z]*|\/d)(?=[\s:"]))/i;
+
+/** 判断用的正文：路径开头多写的斜杠去掉。给人看的、算哈希的还是原文。 */
+const judged = (one: ScriptBody): ScriptBody => ({ ...one, body: singleSlashed(one.body, 'posix', (word) => process.platform === 'win32' && isGitBashSwitch(word)) });
 
 /** 在当前 shell 里跑那段文字的，里面的 cd 留得下来。 */
 const EVALUATES = /^(?:eval|iex|Invoke-Expression)\s/i;
@@ -200,13 +203,14 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
     visited.add(key);
     const at = dirname(found.path);
     const full = scriptBodies(name, found.scripts);
-    if (full) verdicts.push(scriptsVerdict(full, { worktree: own, cwd: at, isInside: isInsideReal, realPath, shell }));
+    if (full) verdicts.push(scriptsVerdict(full.map(judged), { worktree: own, cwd: at, isInside: isInsideReal, realPath, shell }));
     else unclear = '脚本里有展开不了的写法';
     const read = full ?? [`pre${name}`, name, `post${name}`].flatMap((key) => (typeof found.scripts[key] === 'string' ? [{ name: key, body: found.scripts[key] }] : []));
     for (const one of read) if (!bodies.some((b) => b.name === one.name && b.body === one.body)) bodies.push(one);
-    for (const { body } of read) for (const s of segments(body) ?? []) if (PRINTS.test(s.text) || INLINE.test(s.text)) prints.push({ text: s.text, dir: at });
+    const seen = read.map(judged);
+    for (const { body } of seen) for (const s of segments(body) ?? []) if (PRINTS.test(s.text) || INLINE.test(s.text)) prints.push({ text: s.text, dir: at });
     // 正文里又去跑别的脚本：换了包的、交给 turbo 这类去跑的，接着看
-    for (const { body } of read) {
+    for (const { body } of seen) {
       wipes ||= deletesRoot(body, own, [at]);
       loses ||= deletesCredentials(body, [at], sensitive) || overwritesCredentials(body, [at], sensitive);
       inside(body, at);
@@ -373,7 +377,7 @@ export function lookAtScripts(command: string, own: string, cwd: string | undefi
   if (bodies.length === 0 && unclear === undefined) return null;
   const pick = <T>(find: (body: string) => T | null): T | null => bodies.reduce<T | null>((hit, { body }) => hit ?? find(body), null);
   return {
-    verdict: { remote: pick(remoteChangeOf), git: pick(gitAskOf), operation: verdicts.map((v) => v.operation).find((o) => o !== 'run_command_in_worktree') ?? 'run_command_in_worktree' },
+    verdict: { remote: pick(remoteChangeOf), git: pick(gitAskOf), operation: verdicts.map((v) => v.operation).find((o) => o !== 'run_command_in_worktree') ?? 'run_command_in_worktree', ...(verdicts.some((v) => v.deletes) ? { deletes: true } : {}) },
     ...(unclear ? { unclear } : {}),
     prints,
     deletesRoot: wipes,

@@ -6,6 +6,8 @@ export * from './delegable-shape.js';
 export * from './dependency-lists.js';
 export * from './delegable-form.js';
 export * from './user-only.js';
+export * from './leading-slashes.js';
+export { isGitBashSwitch } from './root-paths.js';
 export * from './powershell-plain.js';
 export * from './search-patterns.js';
 export type { CommandShell } from './filter-patterns.js';

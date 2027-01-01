@@ -75,15 +75,59 @@ function isExempt(call: ProgramCall, i: number, fed: boolean): boolean {
     const left = i === 0 ? (call.word === 'expr' ? '' : call.word) : before;
     if (name === null && (program === 'expr' || OPERAND.test(call.word)) && OPERAND.test(left) && OPERAND.test(args[i + 1] ?? '')) return true;
   }
-  if (runsTests(call) && TEST_FILTER.test(option)) return true;
-  if (program === 'git') {
-    const verb = args.findIndex((a) => !a.startsWith('-'));
-    if (verb >= 0 && verb < i && GIT_TEXT[args[verb]!]?.test(option)) return true;
-    if (args[verb] === 'grep' && verb < i) return !fed && isPattern(args.slice(verb + 1), i - verb - 1, 'grep');
-  }
-  if (fed) return false;
-  return (PRINTS.has(program) && name === null) || (SEARCHES.has(program) && isPattern(args, i, program));
+  if (isText(call, i, fed)) return true;
+  const verb = program === 'git' ? args.findIndex((a) => !a.startsWith('-')) : -1;
+  if (args[verb] === 'grep' && verb < i) return !fed && isPattern(args.slice(verb + 1), i - verb - 1, 'grep');
+  return !fed && SEARCHES.has(program) && isPattern(args, i, program);
 }
+
+/** 这个参数是一段文字：测试名、提交说明、git log 要找的字、打印出来的字。 */
+const isText = (call: ProgramCall, i: number, fed: boolean): boolean => isLabel(call, i) || (!fed && PRINTS.has(call.program) && valueOf(call.args[i]!).name === null);
+
+/** 测试名、提交说明、git log 要找的字：同一条命令里别的程序怎么用输出，它们都不会被当成命令跑。 */
+function isLabel(call: ProgramCall, i: number): boolean {
+  const { program, args } = call;
+  const option = valueOf(args[i]!).name ?? args[i - 1] ?? '';
+  if (runsTests(call) && TEST_FILTER.test(option)) return true;
+  const verb = program === 'git' ? args.findIndex((a) => !a.startsWith('-')) : -1;
+  return verb >= 0 && verb < i && !!GIT_TEXT[args[verb]!]?.test(option);
+}
+
+/** 这段引号里的文字是不是处处都只当测试名、提交说明、git log 要找的字用。 */
+export function labelsOf(calls: readonly ProgramCall[]): (text: string) => boolean {
+  const all = new Map<string, boolean>();
+  for (const call of calls) call.args.forEach((arg, i) => all.set(valueOf(arg).value, (all.get(valueOf(arg).value) ?? true) && isLabel(call, i)));
+  return (text) => all.get(text) === true;
+}
+
+/** 搜索程序里带值的短选项，分大小写（连写的看最后一个字母）；-f、--files 这几个写了，后面就全是路径，没有搜索词。 */
+const SHORT_VALUES: Record<string, RegExp> = { rg: /^-[a-zA-Z0-9]*[ABCdEgjmMrtT]$/, sed: /^-[a-zA-Z]*l$/, awk: /^-[Fvi]$/, gawk: /^-[Fvi]$/ };
+const GREP_VALUES = /^-[a-zA-Z0-9]*[ABCdDm]$/;
+const NO_PATTERN = /^(?:-[a-zA-Z]*f.*|--(?:file|files|type-list)(?:=.*)?)$/;
+const WORD_OPTION = /^(?:-[a-zA-Z]*e|--(?:regexp|expression))$/;
+/** 这个参数是不是搜索程序（rg、grep、git grep 这些）的搜索词。比 isPattern 严：分选项的大小写，拿不准的不算。 */
+function isSearchWord({ program, args }: ProgramCall, i: number): boolean {
+  const verb = program === 'git' ? args.findIndex((a) => !a.startsWith('-')) : -1;
+  const grep = args[verb] === 'grep' && verb < i;
+  if (!grep && !/^(?:rg|[ef]?grep|sed|g?awk)$/.test(program)) return false;
+  const from = grep ? verb + 1 : 0;
+  const end = args.indexOf('--', from);
+  const options = args.slice(from, end < 0 ? undefined : end);
+  if (options.some((a) => NO_PATTERN.test(a))) return false;
+  if (options.some((a) => WORD_OPTION.test(a) || /^(?:-e.|--(?:regexp|expression)=)/.test(a))) return WORD_OPTION.test(args[i - 1] ?? '') || /^(?:-e|--regexp|--expression)$/.test(valueOf(args[i]!).name ?? '');
+  const values = (!grep && SHORT_VALUES[program]) || GREP_VALUES;
+  const takes = (a: string) => values.test(a) || (a.startsWith('--') && SEARCH_VALUE.test(a));
+  return i === args.findIndex((a, k) => k >= from && a !== '--' && ((end >= 0 && k > end) || (!a.startsWith('-') && !(k > from && takes(args[k - 1]!)))));
+}
+
+/** 两个斜杠、只有一段，没有通配和变量。 */
+const DOUBLE_SEGMENT = /^\/\/(?:\?|[^/\\*?[\]{}$`%]+)$/;
+const WINDOWS_ROOT_DIRS = set('windows programdata temp');
+/**
+ * Windows 的 Git Bash 里，恰好两个斜杠、只有一段的词（//S、//W4、//DName=1.0、//app）原样留着：它不是本机根目录下的路径，
+ * 传给 Windows 程序时是开关，在 cat、rm 这些自带的程序里是主机名。不看是哪个程序，开关的写法列不全。常见的根目录名照样当路径。
+ */
+export const isGitBashSwitch = (word: string): boolean => DOUBLE_SEGMENT.test(word) && !ROOT_DIRS.has(word.slice(2).toLowerCase()) && !WINDOWS_ROOT_DIRS.has(word.slice(2).toLowerCase());
 
 /** 搜索程序的模式参数：写了 -e、-Pattern 就只有它们的值，没写就是第一个不是选项的词。 */
 function isPattern(args: readonly string[], i: number, program: string): boolean {
@@ -93,16 +137,54 @@ function isPattern(args: readonly string[], i: number, program: string): boolean
   return i === args.findIndex((a, j) => !a.startsWith('-') && !SEARCH_VALUE.test(args[j - 1] ?? '') && !(program === 'findstr' && isLongSwitch(a) && j < args.length - 2));
 }
 
+/** 只在 Windows 上有、开关写成 /x 的程序，上面的名单里没有的。 */
+const WINDOWS_ONLY = set('netstat ping tracert pathping systeminfo driverquery wmic whoami gpresult gpupdate chkdsk sfc dism nbtstat getmac setx choice clip nmake lib dumpbin rc csc');
+/** 和 PEELED 一样，开关是两个斜杠的：cmd //c、start //wait、timeout //t 3。 */
+const PEELED_DOUBLE = /\b(?:start|timeout|runas|cmd|powershell|pwsh)(?:\.exe)?((?:\s+"[^"]*")?(?:\s+(?:\/\/[a-z?][a-z-]*(?::\S*)?|\d+))+)(?=\s|$)/gi;
+const isSwitch = (program: string, word: string): boolean => (SHORT_SWITCHES.has(program) && SHORT_SWITCH.test(word)) || ((LONG_SWITCHES.has(program) || WINDOWS_ONLY.has(program)) && isLongSwitch(word));
+
+/**
+ * 开头写了两个斜杠的词（//F、//IM、"//x/y"）是不是哪一处都不当路径：Git Bash 里写给 Windows 程序的开关，或者一段文字。
+ * 认程序时剥掉的开关（cmd //c）不在参数里，按 cmd 的开关认。搜索词只有一段的才算（"//TODO"、"//"），后面接着 xargs 也一样。
+ */
+export function doubleSlashTexts(command: string): (word: string) => boolean {
+  const calls = programsOf(command).filter((c) => !c.guessed);
+  const fed = isFedOn(command, calls);
+  const peeled = new Set([...command.matchAll(PEELED_DOUBLE)].flatMap((m) => m[1]!.trim().split(/\s+/)).filter((w) => w.startsWith('//') && isLongSwitch(w.slice(1))));
+  const users = new Map<string, { call: ProgramCall; i: number }[]>();
+  for (const call of calls) {
+    call.args.forEach((arg, i) => {
+      const { value } = valueOf(arg);
+      if (!value.startsWith('//')) return;
+      const found = users.get(value);
+      if (found) found.push({ call, i });
+      else users.set(value, [{ call, i }]);
+    });
+  }
+  return (word) => {
+    // 带通配、变量的会展开成路径
+    if (/[*?[\]{}$`]/.test(word)) return false;
+    const uses = users.get(word) ?? [];
+    if (uses.length === 0) return peeled.has(word);
+    return uses.every(({ call, i }) => !REDIRECTS.test(call.args[i - 1] ?? '') && !/^(?:\d+|&)?[<>]/.test(call.args[i]!) && (isSwitch(call.program, word.slice(1)) || isText(call, i, fed) || (/^\/\/[^/]*$/.test(word) && isSearchWord(call, i))));
+  };
+}
+/** 参数是要打印、要搜索的字，不是命令。 */
+export const printsOrSearches = (program: string): boolean => PRINTS.has(program) || SEARCHES.has(program);
+
+/** 印出来、搜出来的字会不会被接着当路径或命令用。引号里的管道多半是正则；套了一层 shell 的看原文。 */
+function isFedOn(command: string, calls: readonly ProgramCall[]): boolean {
+  const nested = calls.some((c) => /^(?:(?:ba|z|da|k|fi)?sh|pwsh|powershell|cmd|eval|iex|invoke-expression)$/.test(c.program));
+  return FED_ON.test(nested ? command : command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '_')) || SUBSTITUTED.test(command.replace(/'[^']*'/g, nested ? '$&' : '_'));
+}
+
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** 命令里只有一段的绝对路径（去重）；在不在项目里由调用方看。 */
 export function oneSegmentPaths(command: string): string[] {
   if (!command.includes('/')) return [];
-  const bare = command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '_');
   const calls = programsOf(command);
-  // 引号里的管道多半是正则；套了一层 shell 的看原文
-  const nested = calls.some((c) => /^(?:(?:ba|z|da|k|fi)?sh|pwsh|powershell|cmd|eval|iex|invoke-expression)$/.test(c.program));
-  const fed = FED_ON.test(nested ? command : bare) || SUBSTITUTED.test(command.replace(/'[^']*'/g, nested ? '$&' : '_'));
+  const fed = isFedOn(command, calls);
   const peeled = new Set([...command.matchAll(PEELED)].flatMap((m) => m[1]!.trim().split(/\s+/)).filter(isLongSwitch));
   if (XARGS_DELIMITER.test(command)) peeled.add('/');
   /** 词 → 是不是处处都被放过。 */
