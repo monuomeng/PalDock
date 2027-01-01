@@ -7,6 +7,7 @@ export * from './dependency-lists.js';
 export * from './delegable-form.js';
 export * from './user-only.js';
 export * from './leading-slashes.js';
+export * from './null-output.js';
 export { isGitBashSwitch } from './root-paths.js';
 export * from './powershell-plain.js';
 export * from './search-patterns.js';

@@ -75,6 +75,7 @@ import {
   printedCredentials,
   readsWithGit,
   withoutHarmlessVars,
+  withoutNullOutput,
   environmentCalls,
   isGitBashSwitch,
   isNetworkPath,
@@ -2059,6 +2060,8 @@ export class RunSupervisor {
       if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command, envValue));
       return request;
     };
+    // curl -o /dev/null 这类丢掉输出的，没有写项目外的文件
+    if (request.kind === 'command' && request.command) request = judgedAs(request, withoutNullOutput(request.command, request.shell));
     // 路径开头多写几个斜杠的，和写一个的是同一个地方；和短选项连着写的（-C/srv/repo），和分开写的一样：按平常的写法判，原来的读法留着，放行的那几条两种读法都要过（bothReadings）。
     // 网络路径上面已经认过；项目自己就在网络路径上的，那里的路径原样留着；Windows 上写给程序的开关（//S）也留着
     const single = request.kind === 'command' && request.command ? singleSlashed(request.command, request.shell, (word) => (onNetwork && isNetworkPath(word)) || (windows && isGitBashSwitch(word))) : request.command;

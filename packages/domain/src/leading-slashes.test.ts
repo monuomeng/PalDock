@@ -51,11 +51,17 @@ describe('路径开头多写的斜杠换成一个', () => {
       ['tar -cf//tmp/b.tar . && ssh -i/home/u/.ssh/id_rsa h', 'tar -cf /tmp/b.tar . && ssh -i /home/u/.ssh/id_rsa h'],
       ['gcc -I/usr/include -o/tmp/a/b x.c', 'gcc -I/usr/include -o /tmp/a/b x.c'],
       ['env -C/srv/x ls | xargs -a/srv/list.txt cat', 'env -C /srv/x ls | xargs -a /srv/list.txt cat'],
+      ['FOO="-x" git -C/srv/repo status; LDFLAGS="-L/a/b -R/a/b" make -C/srv/x', 'FOO="-x" git -C /srv/repo status; LDFLAGS="-L/a/b -R/a/b" make -C /srv/x'],
       ['bash -c "git -C/srv/repo status" `git -C/srv/r log`', 'bash -c "git -C /srv/repo status" `git -C /srv/r log`'],
+      ['-x; git -C/srv/repo status', '-x; git -C /srv/repo status'],
+      ['bash -c "-x; git -C/srv/repo status"', 'bash -c "-x; git -C /srv/repo status"'],
+      ['bash -c "$NOTHING git -C/srv/repo status"', 'bash -c "$NOTHING git -C /srv/repo status"'],
+      ['bash -c "-x $(git -C/srv/repo status)"', 'bash -c "-x $(git -C /srv/repo status)"'],
       [`echo it's; git -C/srv/r status`, `echo it's; git -C /srv/r status`],
     ])('拆开：%s', (command, apart) => expect(singleSlashed(command, 'posix')).toBe(apart));
     it.each([
-      ...['gcc -I/usr/include -L/usr/lib -o out a.c', 'g++ -isystem/usr/include -B/usr/bin -c a.cpp', 'aarch64-linux-gnu-gcc -B/usr/lib/x a.c', 'python3 setup.py build_ext -I/usr/include/x', 'LDFLAGS="-R/usr/lib -L/usr/lib" make', 'LDFLAGS=-R/usr/lib make'],
+      ...['gcc -I/usr/include -L/usr/lib -o out a.c', 'g++ -isystem/usr/include -B/usr/bin -c a.cpp', 'aarch64-linux-gnu-gcc -B/usr/lib/x a.c', 'python3 setup.py build_ext -I/usr/include/x', 'LDFLAGS="-R/usr/lib -L/usr/lib" make', 'LDFLAGS="-L/usr/lib/x -R/usr/lib/x" make', "make CFLAGS='-O2 -F/Library/Frameworks/x'", 'export CFLAGS="-O2 -B/usr/lib/x" && make', 'LDFLAGS=-R/usr/lib make'],
+      ...['LDFLAGS="$LDFLAGS -R/usr/lib/x" make', 'CFLAGS="${CFLAGS} -B/usr/lib/x" make', 'make CFLAGS="$CFLAGS -F/Library/Frameworks/x"', 'export LDFLAGS="-R/usr/lib/x $LDFLAGS"'],
       ...['git commit -m "use tar -C/srv/x here"', 'git log -S/api/v1/x', 'grep -rn -e/api/v1 src', 'npm test -- -t/api/v1', 'echo -C/srv/x', 'sed -e/a/b/d x', 'ls a-C/srv/x', 'git -C"/srv/my repo" log', 'ls # -C/srv/x', 'cat > a.md <<EOF\ntar -C/srv/x\nEOF', 'tar -C/tmp -xf a.tar'],
     ])('不拆：%s', (command) => expect(singleSlashed(command, 'posix')).toBe(command));
   });

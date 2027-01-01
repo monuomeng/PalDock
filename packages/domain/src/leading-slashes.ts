@@ -29,6 +29,8 @@ export function singleSlashed(command: string, shell: CommandShell | undefined, 
   const isText = doubleSlashTexts(command);
   const isLabel = labelsOf(calls);
   const isAttachedText = attachedTexts(command, calls);
+  /** 整段是一串选项的（LDFLAGS="$LDFLAGS -L/usr/lib -R/usr/lib"）不是命令，里面哪一个都不拆，和先后无关：没有命令分隔符，每个词都以 - 或 $ 开头。 */
+  const isOptions = !/[;|&\n`]|\$\(/.test(command) && command.trim().split(/\s+/).every((word) => /^[-$]/.test(word));
   const isCommand = (text: string) => {
     if (!/\s/.test(text) || !text.includes('/') || isLabel(text)) return false;
     const programs = [...(users.get(text) ?? [])];
@@ -58,7 +60,7 @@ export function singleSlashed(command: string, shell: CommandShell | undefined, 
       }
     }
     if (!/["'\\]/.test(ch)) dropped = 0;
-    if (start && ch === '-' && dropped === 0 && /^-[A-Za-z]{1,5}\\?\//.test(command.slice(i, i + 12))) {
+    if (start && ch === '-' && dropped === 0 && !isOptions && /^-[A-Za-z]{1,5}\\?\//.test(command.slice(i, i + 12))) {
       const word = wordFrom(command, i, quoted ? top : '', open.includes('`'));
       const option = ATTACHED.exec(word)?.[1];
       if (option !== undefined && !(isAttachedText(word) ?? !standsAlone(command, quoted ? i - 1 : i, quoted, word))) {
@@ -149,9 +151,9 @@ export function singleSlashed(command: string, shell: CommandShell | undefined, 
 
 /**
  * 没认出是哪个程序的参数时（env -C/srv/x、xargs -a/srv/list 剥掉了），看着像不像单独的一个选项：
- * 赋值后面的（X=-R/usr/lib）、整段文字就是一串选项的（LDFLAGS="-R/usr/lib -O2"）、引号里带空格的、头文件和库的目录都不像。
+ * 赋值后面的（X=-R/usr/lib）、引号里带空格的、头文件和库的目录都不像。
  */
-const standsAlone = (command: string, at: number, quoted: boolean, word: string): boolean => /^$|[\s;|&(`]/.test(command[at - 1] ?? '') && !/^\s*-/.test(command) && !/^-[IL]\//.test(word) && !(quoted && /\s/.test(word));
+const standsAlone = (command: string, at: number, quoted: boolean, word: string): boolean => /^$|[\s;|&(`]/.test(command[at - 1] ?? '') && !/^-[IL]\//.test(word) && !(quoted && /\s/.test(word));
 
 /** 从这里到这个词结束写了什么，去掉引号和转义。quote：这里已经在哪种引号里；ticked：这里在一对反引号里。 */
 function wordFrom(command: string, at: number, quote = '', ticked = false): string {

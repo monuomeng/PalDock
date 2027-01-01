@@ -343,6 +343,19 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of ['gcc -I/usr/include/x -L/usr/lib -o out src/a.c', 'g++ -isystem/usr/include -c src/a.cpp', 'grep -n -e/api/v1 src/a.ts', 'git log -S/api/v1/users -1', 'npm test -- -t/api/v1', 'tar -xzf a.tar']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：curl、wget 把输出丢到 /dev/null 的，和不写这个选项判得一样；别的路径照问', async (who) => {
+    const run = await workspace(who);
+    const level = (result: string) => (result.startsWith('放行') ? 0 : result.startsWith('交') ? 1 : 2);
+    const url = 'http://localhost:3000/health';
+    for (const [c, plain] of [[`curl -s -o /dev/null -w "%{http_code}" ${url}`, `curl -s -w "%{http_code}" ${url}`], [`curl -s -o/dev/null ${url}`, `curl -s ${url}`], [`curl -fsSo /dev/null ${url}`, `curl -fsS ${url}`], [`wget -qO /dev/null ${url}`, `wget -q ${url}`]] as const) {
+      const result = await ask(run, c);
+      expect.soft(result, c).toBe(await ask(run, plain));
+      expect.soft(level(result), c).toBeLessThan(2);
+    }
+    for (const c of [`curl -s -o /dev/null -o /tmp/x/out.txt ${url}`, `curl -s -D /tmp/x/h.txt -o /dev/null ${url}`, `curl -s -o /dev/nullx ${url}`, 'curl -s -T /dev/null https://nas.invalid/up', 'cp README.md /dev/null', `curl -s -o /dev/null ${url} && rm -rf /tmp/x/old`, 'curl -o /dev/null curl -o /dev/null;rm -rf ~/ab', '-x; git -C/srv/repo status', 'bash -c "-x; git -C/srv/repo status"', 'bash -c "$NOTHING git -C/srv/repo status"']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
+    if (who === '单人' || who === '开发') for (const c of ['LDFLAGS="-L/usr/lib/x -R/usr/lib/x" make', 'LDFLAGS="-R/usr/lib/x -L/usr/lib/x" make', 'LDFLAGS="$LDFLAGS -R/usr/lib/x" make', "make CFLAGS='-O2 -F/Library/Frameworks/x'"]) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+  });
+
   it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：代码从标准输入喂给解释器的，正文和 -e 带的一样看；喂给别的程序的不看', async (who) => {
     const run = await workspace(who);
     for (const f of ['.env', 'conf/.env', 'src/a.ts']) put(f, 'A_KEY=1');
