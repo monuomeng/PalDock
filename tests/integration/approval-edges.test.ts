@@ -330,6 +330,19 @@ describe('换一份 package.json 跑脚本', () => {
     for (const c of ['iscc //O//srv/share a.iss', 'a.exe //S; rm -rf ///old', 'cp README.md //tmp']) expect.soft(await ask(run, c), c).toMatch(/^问你/);
   });
 
+  it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：短选项和绝对路径连着写的，不比分开写的少问；头文件目录、搜索词照旧', async (who) => {
+    const run = await workspace(who);
+    const level = (result: string) => (result.startsWith('放行') ? 0 : result.startsWith('交') ? 1 : 2);
+    for (const c of ['git -C /srv/repo status', 'tar -cf /tmp/b.tar .', 'make -C /srv/other build', 'sort -o /tmp/out.txt README.md', 'xargs -a /srv/list.txt cat', 'ssh -i /home/u/.ssh/id_rsa h ls', 'bash -c "git -C /srv/repo log"']) {
+      const apart = await ask(run, c);
+      expect.soft(level(apart), c).toBeGreaterThan(0);
+      const attached = c.replace(/ (-\w+) \//, ' $1/');
+      expect.soft(level(await ask(run, attached)), attached).toBeGreaterThanOrEqual(level(apart));
+    }
+    if (who === '审阅' || who === '协调助手') return;
+    for (const c of ['gcc -I/usr/include/x -L/usr/lib -o out src/a.c', 'g++ -isystem/usr/include -c src/a.cpp', 'grep -n -e/api/v1 src/a.ts', 'git log -S/api/v1/users -1', 'npm test -- -t/api/v1', 'tar -xzf a.tar']) expect.soft(await ask(run, c), c).toMatch(/^放行/);
+  });
+
   it.each<Who>(['单人', '开发', '审阅', '协调助手'])('%s：代码从标准输入喂给解释器的，正文和 -e 带的一样看；喂给别的程序的不看', async (who) => {
     const run = await workspace(who);
     for (const f of ['.env', 'conf/.env', 'src/a.ts']) put(f, 'A_KEY=1');

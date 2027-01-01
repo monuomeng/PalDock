@@ -120,6 +120,27 @@ function isSearchWord({ program, args }: ProgramCall, i: number): boolean {
   return i === args.findIndex((a, k) => k >= from && a !== '--' && ((end >= 0 && k > end) || (!a.startsWith('-') && !(k > from && takes(args[k - 1]!)))));
 }
 
+const COMPILERS = /^(?:[\w.-]+-)?(?:gcc|g\+\+|cc|c\+\+|clang|clang\+\+|cpp|ld|lld|gfortran|rustc|swiftc|nasm|emcc|em\+\+)(?:-[\d.]+)?$/;
+const CODE_PROGRAMS = /^(?:node|deno|bun|tsx|python[\d.]*|ruby|perl|php)$/;
+/**
+ * 短选项和后面的绝对路径连着写的（-C/srv/repo、-o/tmp/out.txt），哪些不拆开看。返回的函数收整个词（-C/srv/repo）：
+ * true 不拆；false 拆；undefined 命令里没有认出这个参数。
+ * 不拆的：头文件和库的搜索目录（-I、-L 不分程序，编译器除了 -o 都算）、-e 后面的搜索词和代码、分隔符、测试名、提交说明、要打印的字。
+ */
+export function attachedTexts(command: string, calls: readonly ProgramCall[]): (word: string) => boolean | undefined {
+  const fed = isFedOn(command, calls);
+  const all = new Map<string, boolean>();
+  const keeps = (call: ProgramCall, i: number) => {
+    const { program, args } = call;
+    const option = /^-[A-Za-z]+/.exec(args[i]!)![0];
+    if (/^-[IL]$/.test(option) || (COMPILERS.test(program) && option !== '-o')) return true;
+    if (option.endsWith('e') && (CODE_PROGRAMS.test(program) || SEARCHES.has(program) || program === 'git')) return true;
+    return !!DELIMITERS[program]?.test(option) || (PRINTS.has(program) && !fed) || isLabel(call, i);
+  };
+  for (const call of calls) call.args.forEach((arg, i) => /^-[A-Za-z]+\//.test(arg) && all.set(arg, (all.get(arg) ?? true) && keeps(call, i)));
+  return (word) => all.get(word);
+}
+
 /** 两个斜杠、只有一段，没有通配和变量。 */
 const DOUBLE_SEGMENT = /^\/\/(?:\?|[^/\\*?[\]{}$`%]+)$/;
 const WINDOWS_ROOT_DIRS = set('windows programdata temp');

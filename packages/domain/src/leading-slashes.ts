@@ -1,6 +1,6 @@
 import type { CommandShell } from './filter-patterns.js';
 import { programsOf } from './remote-change.js';
-import { doubleSlashTexts, labelsOf, printsOrSearches } from './root-paths.js';
+import { attachedTexts, doubleSlashTexts, labelsOf, printsOrSearches } from './root-paths.js';
 
 /** 正文是代码的程序：引号里的文字按代码看，不当成又一条命令。 */
 const CODE = /^(?:node|deno|bun|tsx|ts-node|python[\d.]*|py|ruby|perl|php|git|jq|yq)$/;
@@ -8,10 +8,13 @@ const CODE = /^(?:node|deno|bun|tsx|ts-node|python[\d.]*|py|ruby|perl|php|git|jq
 const RUNS_TEXT = /^(?:(?:ba|z|da|k|fi)?sh|eval|xargs|parallel|cmd|pwsh|powershell)$/;
 const HEREDOC = /^<<-?[ \t]*\\?(["']?)([\w.-]+)\1/;
 const MAX_DEPTH = 4;
+/** 短选项后面直接跟着绝对路径，至少两段；只有一段的（-C/tmp）后面的规则本来就认。 */
+const ATTACHED = /^(-[A-Za-z]{1,5})\/+[^/]+\/+[^/]/;
 
 /**
  * 路径开头写了几个斜杠的，换成一个（//etc/hosts、///etc/hosts → /etc/hosts）：在 bash 里是同一个地方，后面的规则只认一个斜杠的写法。
  * 只管 shell 会当成一个词的，引号可加可不加；引号里又是一条命令的（bash -c "cat //etc/hosts"）里面也换。
+ * 短选项和绝对路径连着写的（-C/srv/repo）拆成两个词：后面的规则只认分开写的。不拆哪些见 attachedTexts；路径另加引号的（-C"/srv/repo"）后面本来就认。
  * 不动的：词中间的（src//a.ts、http://x）、后面跟着空格的引号文字（"// TODO"）、代码和写进文件的正文，
  * 测试名、提交说明、打印出来的字，和 Git Bash 里写给 Windows 程序的开关（cmd //c、taskkill //F）。
  * keep：照原文写的这个词（去掉引号）要原样留着：项目自己就在网络路径上，或者在 Windows 上是开关（isGitBashSwitch）。
@@ -25,6 +28,7 @@ export function singleSlashed(command: string, shell: CommandShell | undefined, 
   for (const { program, args } of calls) for (const arg of args) if (/\s/.test(arg)) users.set(arg, (users.get(arg) ?? new Set()).add(program));
   const isText = doubleSlashTexts(command);
   const isLabel = labelsOf(calls);
+  const isAttachedText = attachedTexts(command, calls);
   const isCommand = (text: string) => {
     if (!/\s/.test(text) || !text.includes('/') || isLabel(text)) return false;
     const programs = [...(users.get(text) ?? [])];
@@ -54,6 +58,15 @@ export function singleSlashed(command: string, shell: CommandShell | undefined, 
       }
     }
     if (!/["'\\]/.test(ch)) dropped = 0;
+    if (start && ch === '-' && dropped === 0 && /^-[A-Za-z]{1,5}\\?\//.test(command.slice(i, i + 12))) {
+      const word = wordFrom(command, i, quoted ? top : '', open.includes('`'));
+      const option = ATTACHED.exec(word)?.[1];
+      if (option !== undefined && !(isAttachedText(word) ?? !standsAlone(command, quoted ? i - 1 : i, quoted, word))) {
+        out += option + (quoted ? `${top} ${top}` : ' ');
+        i += option.length - 1;
+        continue;
+      }
+    }
     if (start && top !== "'" && /^\\\/["'\\]*\//.test(command.slice(i))) continue;
     if (!quoted && ch === '$' && command[i + 1] === "'") {
       // $'…' 里的 \' 不收尾
@@ -130,8 +143,15 @@ export function singleSlashed(command: string, shell: CommandShell | undefined, 
   }
   // 引号不成对的分不清哪里是词：看着像词开头的都换
   if (!open.some((c) => c === '"' || c === "'")) return out;
-  return command.replace(/(?<=^|[\s'"`=])\/{2,}(?=[^\s/])/g, (slashes, at: number) => (keep(wordFrom(command, at, /["']/.exec(command[at - 1] ?? '')?.[0], command[at - 1] === '`')) ? slashes : '/'));
+  const apart = command.replace(/(?<=^|\s)(-(?![IL]\/)[A-Za-z]{1,5})(?=\/+[^/\s]+\/+[^/\s])/g, '$1 ');
+  return apart.replace(/(?<=^|[\s'"`=])\/{2,}(?=[^\s/])/g, (slashes, at: number) => (keep(wordFrom(apart, at, /["']/.exec(apart[at - 1] ?? '')?.[0], apart[at - 1] === '`')) ? slashes : '/'));
 }
+
+/**
+ * 没认出是哪个程序的参数时（env -C/srv/x、xargs -a/srv/list 剥掉了），看着像不像单独的一个选项：
+ * 赋值后面的（X=-R/usr/lib）、整段文字就是一串选项的（LDFLAGS="-R/usr/lib -O2"）、引号里带空格的、头文件和库的目录都不像。
+ */
+const standsAlone = (command: string, at: number, quoted: boolean, word: string): boolean => /^$|[\s;|&(`]/.test(command[at - 1] ?? '') && !/^\s*-/.test(command) && !/^-[IL]\//.test(word) && !(quoted && /\s/.test(word));
 
 /** 从这里到这个词结束写了什么，去掉引号和转义。quote：这里已经在哪种引号里；ticked：这里在一对反引号里。 */
 function wordFrom(command: string, at: number, quote = '', ticked = false): string {

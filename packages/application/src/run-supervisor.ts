@@ -197,11 +197,11 @@ function runsTestsIn(command: string, own: string, base: string): boolean {
   return !!statOf(target)?.isDirectory() && isInsideReal(own, target);
 }
 
-/** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它；script 是 Codex 套在 shell 外壳里的那一段；readsOutside 是每一段都认得是查看、只是看的在项目外；printsCredentials 是会打印名字像凭据的变量（按脱敏之前的原文看，脱敏会把 ${API_KEY:…} 冒号后面换掉）。 */
-type Judged = RuntimeApprovalRequest & { original?: string; slashed?: string; script?: string; readsOutside?: true; printsCredentials?: true; userOnly?: UserOnly; decoded?: string };
+/** 宿主判断时换过几个字的命令（去掉排除的名字、把看远端地址换成只列名字）：original 是要执行的原文，给人和席位看的都是它；script 是 Codex 套在 shell 外壳里的那一段；readsOutside 是每一段都认得是查看、只是看的在项目外；asWrite 是换了读法才认出是查看的，只读的轮次照旧按改文件问；printsCredentials 是会打印名字像凭据的变量（按脱敏之前的原文看，脱敏会把 ${API_KEY:…} 冒号后面换掉）。 */
+type Judged = RuntimeApprovalRequest & { original?: string; slashed?: string; script?: string; readsOutside?: true; asWrite?: true; printsCredentials?: true; userOnly?: UserOnly; decoded?: string };
 const originalOf = (request: Judged): string => request.original ?? request.command ?? '';
 const judgedAs = (request: Judged, command: string): Judged => (command === request.command ? request : { ...request, command, original: originalOf(request) });
-/** 去掉路径开头多写的斜杠以前是另一种读法的（slashed）：两种读法都符合才算。 */
+/** 去掉路径开头多写的斜杠、拆开连着写的选项和路径以前是另一种读法的（slashed）：两种读法都符合才算。 */
 const bothReadings = (request: Judged, test: (request: Judged) => boolean): boolean => {
   const { slashed, ...one } = request;
   return test(one) && (slashed === undefined || test({ ...one, command: slashed }));
@@ -2059,7 +2059,7 @@ export class RunSupervisor {
       if (request.kind === 'command' && request.command) request = judgedAs(request, withoutHarmlessVars(request.command, envValue));
       return request;
     };
-    // 路径开头多写几个斜杠的，和写一个的是同一个地方：按写一个的判，原来的读法留着，放行的那几条两种读法都要过（bothReadings）。
+    // 路径开头多写几个斜杠的，和写一个的是同一个地方；和短选项连着写的（-C/srv/repo），和分开写的一样：按平常的写法判，原来的读法留着，放行的那几条两种读法都要过（bothReadings）。
     // 网络路径上面已经认过；项目自己就在网络路径上的，那里的路径原样留着；Windows 上写给程序的开关（//S）也留着
     const single = request.kind === 'command' && request.command ? singleSlashed(request.command, request.shell, (word) => (onNetwork && isNetworkPath(word)) || (windows && isGitBashSwitch(word))) : request.command;
     const slashed = single === request.command ? undefined : plain(request).command;
@@ -2242,8 +2242,11 @@ export class RunSupervisor {
       if (delegated) return this.askApproval(live, request, undefined, delegated);
       if (readonlyWrites && delegable && manyLines(request) && this.askToSplit(live, request)) return;
       const effective = readonlyWrites && operation === 'run_command_in_worktree' ? 'write_in_worktree' : operation;
-      // 不去掉斜杠就认不出是只读的，原来按改文件问用户：不因为换了读法改成交代批
-      if (readonlyWrites && request.slashed !== undefined) delete (request = { ...request }).readsOutside;
+      // 不换读法就认不出是只读的，原来按改文件问用户：不因为换了读法改成交代批
+      if (readonlyWrites && request.slashed !== undefined) {
+        request = { ...request, asWrite: true };
+        delete request.readsOutside;
+      }
       if (scope) return this.routeByGrant(live, request, effective, scope, scripts);
     }
     if (this.asksRemoteChange(live, request)) return;
@@ -2498,6 +2501,7 @@ export class RunSupervisor {
     if (op === 'inventory_worktrees' && request.slashed !== undefined && grantOpFor(operation, { ...request, command: request.slashed }, judging) !== op) op = 'read_outside';
     const outsideRead = op === 'read_outside' ? (readOnlyPaths(request.command ?? '', request.shell) ?? []).filter((p) => !scope.readDirs.some((root) => isInsideReal(root, p))) : [];
     if (outsideRead.some((p) => this.sensitive(p))) op = 'read_sensitive';
+    if (op === 'read_outside' && request.asWrite) op = 'write_outside';
     // 盘点也一样：碰到敏感路径（例如别的工作树的 .git/config）只能你批；相对路径、git 的 HEAD:.env、-- .env 也算（2026-12-04）
     if (op === 'inventory_worktrees' && this.touchesSensitive(live, request)) op = 'read_sensitive';
     // 给人看的、记指纹的都用原文，不用去掉排除项、换过写法的那一份
