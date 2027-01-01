@@ -303,7 +303,7 @@ describe('从备份恢复以后', () => {
     quiet();
     const notice = (await call('restore.notice', {}))!;
     const text = notice.lines.join('\n');
-    expect(text).toMatch(/这份数据和上次用的不是同一份，最后一条记录在 \d+ 月 \d+ 日/);
+    expect(text).toMatch(/这份数据和上次用的不是同一份，最后一条记录在 (?:\d+ 年 )?\d+ 月 \d+ 日/);
     expect(text).toContain('有 2 条提醒的时间已过，没有补发：「交周报」「浇花」。');
     expect(text).toContain('1 张没发出的卡片作废了；1 句没处理完的话没有接着处理。');
     expect(text).toContain('6 步计划里的活停下来等你选');
@@ -377,7 +377,7 @@ describe('从备份恢复以后', () => {
       await start(more);
       await pause(700);
       quiet();
-      expect((await call('restore.notice', {}))!.lines[0]).toMatch(/^这份数据你说是旧备份，最后一条记录在 \d+ 月 \d+ 日/);
+      expect((await call('restore.notice', {}))!.lines[0]).toMatch(/^这份数据你说是旧备份，最后一条记录在 (?:\d+ 年 )?\d+ 月 \d+ 日/);
       await quit();
     }
     await withStore((s) => {
