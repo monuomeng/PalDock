@@ -48,6 +48,7 @@ export * from './fed-text.js';
 export * from './inline-code.js';
 export * from './shell-wrapper.js';
 export * from './remote-change.js';
+export * from './system-settings.js';
 export * from './git-command.js';
 export * from './printed-vars.js';
 export * from './todo-time.js';

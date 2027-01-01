@@ -2,6 +2,7 @@ import type { OperationKind } from './approval-policy.js';
 import { commandReadings, gitCallsOf, gitVerbIsVariable, gitVerbUnknown, typographicReadings, hasConfusableChars, optionValue, shellWords, touchesProvider } from './shell-words.js';
 import { cdAlwaysRuns, cdTarget, segments, type ShapeStep } from './delegable-shape.js';
 import { remoteChangeOf } from './remote-change.js';
+import { installsGlobally } from './system-settings.js';
 import { oneSegmentPaths } from './root-paths.js';
 import { maskFilterPatterns, type CommandShell } from './filter-patterns.js';
 import { maskLiterals } from './text-tools.js';
@@ -206,7 +207,7 @@ export function classifyCommand(command: string, ctx: CommandContext): Operation
   if (gitHit(MERGE, MERGE_VERB, ['merge'])) return 'merge_branch';
   if (gitHit(REWRITE_HISTORY, REWRITE_VERB, ['rebase', 'reset'])) return 'rewrite_git_history';
   if (touchesOutsideAny(command, ctx)) return 'write_outside_worktree';
-  if (hit(INSTALL)) return 'install_dependencies';
+  if (hit(INSTALL) || installsGlobally(command)) return 'install_dependencies';
   if (hit(NETWORK)) return 'network_in_worktree';
   if (hit(WIDE_DELETE)) return 'delete_in_worktree';
   return 'run_command_in_worktree';
