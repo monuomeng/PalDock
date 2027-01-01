@@ -23,6 +23,9 @@ const CHANGES: [Shell, string][] = [
   ['powershell', 'npm test; New-Service -Name x -BinaryPathName y.exe'],
   ['powershell', "[Environment]::SetEnvironmentVariable('FOO','x','User')"],
   ['powershell', 'Set-ExecutionPolicy RemoteSigned'],
+  // 原文和按 PowerShell 改写过的两份都要看：前一条只有改写过的认得出，后一条只有原文认得出
+  ['powershell', "[Environment]::SetEnvironment`Variable('FOO','x','User')"],
+  ['powershell', "bash -c 'cron\\tab jobs.txt'"],
 ];
 const LOOKS: [Shell, string][] = [
   ['posix', 'crontab -l'],

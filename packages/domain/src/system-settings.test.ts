@@ -34,6 +34,15 @@ describe('改这台电脑或这个账号的设置', () => {
   it('套了一层、连着写的也认', () => {
     all(['cmd /c setx A b', 'cmd /c "schtasks /create /tn x"', 'bash -c "crontab jobs.txt"', "bash -lc 'npm test && crontab jobs.txt'", 'powershell -NoProfile -Command "New-Service -Name x"', 'powershell -Command "[Environment]::SetEnvironmentVariable(\'A\',\'b\',\'User\')"', 'powershell -Command "[Environment]::SetEnvironmentVariable(\\"A\\",\\"b\\",\\"User\\")"', 'cmd /c "powershell -Command "setx A b""', 'npm test && timeout 30 setx A b', 'env X=1 setx A b', 'npm test; setx A b', 'a | xargs setx A', '"setx" A b', 'set""x A b', '/usr/bin/crontab a', 'C:\\Windows\\System32\\setx.exe A b', 'Start-Process schtasks -ArgumentList "/create /tn x"', '$r = New-Service -Name x', 'bash <<EOF\ncrontab a\nEOF', "bash <<'EOF'\ncrontab a\nEOF", 'cat <<EOF\n$(crontab a)\nEOF', "cat > a.md <<'EOF'\nx\nEOF\ncrontab a", "powershell -Command @'\nsetx A b\n'@"], changesSettings, true);
   });
+  it("@'…'@ 的正文里有单个引号：正文照旧不算，后面那条照旧认", () => {
+    all(["@'\nit's a note\ncrontab -e\n'@ | Set-Content a.md", '@"\nsay "hi\ncrontab -e\n"@ | Set-Content a.md'], changesSettings, false);
+    all(["@'\nit's\n'@ | Set-Content a.md\nsetx A b"], changesSettings, true);
+    all(["@'\nit's a note\nbrew install x\n'@ | Set-Content a.md"], installsGlobally, false);
+    all(["@'\nit's\n'@ | Set-Content a.md\nbrew install x"], installsGlobally, true);
+  });
+  it('套了两层的也认', () => {
+    all([`bash -c "powershell -Command '[Environment]::SetEnvironmentVariable(\\"A\\",\\"b\\",\\"User\\")'"`], changesSettings, true);
+  });
   it('名字只是碰巧出现的不算', () => {
     all(['cat at.txt', 'node at.js', 'echo reg add x', 'echo "schtasks /create /tn x" > notes.txt', 'grep -rn "schtasks" docs', 'rg "Register-ScheduledTask" src', 'git log --grep "crontab" -3', 'npm run service', 'npm run crontab', 'npm test -- crontab', './batch', 'scripts\\at.cmd now', 'tools/crontab a', 'which crontab', 'man crontab', "grep -rn \"SetEnvironmentVariable('A','b','User')\" docs", 'git commit -m "x\nsetx A b\n"', "cat > notes.md <<'EOF'\ncrontab -e\n`setx A b`\nEOF", 'cat > a.md <<EOF\ncrontab -e\nEOF', "@'\ncrontab -e\n'@ | Set-Content a.md", 'docker run x crontab a'], changesSettings, false);
   });
